@@ -1,0 +1,36 @@
+# Maintainer: d4ruerk <https://github.com/d4ruerk>
+# Arch Linux / CachyOS native package recipe for IlPanda Must Browser
+pkgname=ilpanda
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Privacy-first Rust web browser powered by the Must architecture (adaptive auto-hiding UI, Chrome & Firefox extensions)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/d4ruerk/IlPanda"
+license=('GPL-3.0-or-later')
+depends=('gtk3' 'webkit2gtk-4.1')
+makedepends=('cargo' 'rust')
+
+build() {
+  cd "${startdir}/.."
+  cargo build --release --locked --workspace
+}
+
+check() {
+  cd "${startdir}/.."
+  cargo test --workspace
+}
+
+package() {
+  cd "${startdir}/.."
+  install -Dm755 "target/release/ilpanda" "${pkgdir}/usr/bin/ilpanda"
+  install -Dm755 "target/release/ilpanda-vaultd" "${pkgdir}/usr/bin/ilpanda-vaultd"
+  install -Dm755 "target/release/ilpanda-mcp" "${pkgdir}/usr/bin/ilpanda-mcp"
+
+  install -Dm644 "io.github.d4ruerk.IlPanda.desktop" "${pkgdir}/usr/share/applications/io.github.d4ruerk.IlPanda.desktop"
+  install -Dm644 "io.github.d4ruerk.IlPanda.metainfo.xml" "${pkgdir}/usr/share/metainfo/io.github.d4ruerk.IlPanda.metainfo.xml"
+  install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+
+  for SIZE in 16 32 48 64 128 256 512; do
+    install -Dm644 "assets/icons/ilpanda-${SIZE}x${SIZE}.png" "${pkgdir}/usr/share/icons/hicolor/${SIZE}x${SIZE}/apps/io.github.d4ruerk.IlPanda.png"
+  done
+}

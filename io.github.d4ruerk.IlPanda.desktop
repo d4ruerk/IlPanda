@@ -1,0 +1,21 @@
+[Desktop Entry]
+Name=IlPanda
+GenericName=Web Browser
+Comment=Privacy-first, zero-trust web browser with hybrid profiles
+Exec=ilpanda %U
+Terminal=false
+Type=Application
+Icon=io.github.d4ruerk.IlPanda
+StartupWMClass=io.github.d4ruerk.IlPanda
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/panda;
+StartupNotify=true
+Actions=NewWindow;NewIncognitoWindow;
+
+[Desktop Action NewWindow]
+Name=New Window
+Exec=ilpanda --new-window
+
+[Desktop Action NewIncognitoWindow]
+Name=New Private Window
+Exec=ilpanda --incognito

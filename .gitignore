@@ -1,0 +1,28 @@
+# Rust
+target/
+source/target/
+Cargo.lock
+source/Cargo.lock
+
+# Build staging directories
+build-flatpak/
+build-dir/
+repo/
+dist/
+.flatpak-builder/
+
+# Binaries and archives
+*.flatpak
+*.tar.gz
+*.zip
+*.dmg
+*.sha256
+
+# IDE & OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.bak
+*~

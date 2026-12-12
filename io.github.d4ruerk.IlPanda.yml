@@ -1,0 +1,66 @@
+app-id: io.github.d4ruerk.IlPanda
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: ilpanda
+
+finish-args:
+  # IPC and display sockets
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --share=network
+  - --device=dri
+
+  # Filesystem permissions
+  - --filesystem=xdg-download
+  - --filesystem=~/.local/share/ilpanda:create
+  - --filesystem=xdg-data/ilpanda:create
+  - --filesystem=xdg-config/ilpanda:create
+
+  # Freedesktop Portals (DynamicLauncher for WebApps, Update Notifications)
+  - --talk-name=org.freedesktop.portal.DynamicLauncher
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.portal.Flatpak
+  - --talk-name=org.freedesktop.Flatpak
+
+  # Nested Sandbox Architecture (zypak support for sub-sandboxing web tabs)
+  - --allow=devel
+
+build-options:
+  append-path: /usr/lib/sdk/rust/bin
+  env:
+    CARGO_HOME: /run/build/ilpanda/cargo
+
+modules:
+  - name: zypak
+    buildsystem: cmake-ninja
+    sources:
+      - type: git
+        url: https://github.com/refi64/zypak.git
+        tag: v2024.03
+
+  - name: ilpanda
+    buildsystem: simple
+    build-commands:
+      # Build release binaries from workspace root
+      - cargo build --release --workspace
+      # Install executables
+      - install -Dm755 target/release/ilpanda /app/bin/ilpanda
+      - install -Dm755 target/release/ilpanda-vaultd /app/bin/ilpanda-vaultd
+      - install -Dm755 target/release/ilpanda-mcp /app/bin/ilpanda-mcp
+      # Install desktop file and metainfo
+      - install -Dm644 io.github.d4ruerk.IlPanda.desktop /app/share/applications/io.github.d4ruerk.IlPanda.desktop
+      - install -Dm644 io.github.d4ruerk.IlPanda.metainfo.xml /app/share/metainfo/io.github.d4ruerk.IlPanda.metainfo.xml
+      # Install icons
+      - install -Dm644 assets/icons/ilpanda-16x16.png /app/share/icons/hicolor/16x16/apps/io.github.d4ruerk.IlPanda.png
+      - install -Dm644 assets/icons/ilpanda-32x32.png /app/share/icons/hicolor/32x32/apps/io.github.d4ruerk.IlPanda.png
+      - install -Dm644 assets/icons/ilpanda-48x48.png /app/share/icons/hicolor/48x48/apps/io.github.d4ruerk.IlPanda.png
+      - install -Dm644 assets/icons/ilpanda-64x64.png /app/share/icons/hicolor/64x64/apps/io.github.d4ruerk.IlPanda.png
+      - install -Dm644 assets/icons/ilpanda-128x128.png /app/share/icons/hicolor/128x128/apps/io.github.d4ruerk.IlPanda.png
+      - install -Dm644 assets/icons/ilpanda-256x256.png /app/share/icons/hicolor/256x256/apps/io.github.d4ruerk.IlPanda.png
+      - install -Dm644 assets/icons/ilpanda-512x512.png /app/share/icons/hicolor/512x512/apps/io.github.d4ruerk.IlPanda.png
+    sources:
+      - type: dir
+        path: .

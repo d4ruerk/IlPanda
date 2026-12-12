@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.d4ruerk.IlPanda</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>IlPanda</name>
+  <summary>Privacy-focused Rust web browser powered by the Must architecture</summary>
+  <description>
+    <p>
+      IlPanda is a next-generation web browser engineered in Rust on the original Must architecture, combining the strongest isolation, speed, and low-RAM principles with an adaptive auto-hiding sidebar workspace interface.
+    </p>
+    <ul>
+      <li>Must Architecture in Rust: Container-like per-tab sandboxing, zero-copy filtering, and minimal RAM footprint</li>
+      <li>Must Adaptive UI: Auto-hiding animated sidebar, quick tiles, Spaces, and rounded floating viewport</li>
+      <li>Native Chrome (.crx) &amp; Firefox (.xpi) WebExtension support with unified chrome.*/browser.* compatibility</li>
+      <li>Must Shield: First-party Rust ad/tracker blocker with cosmetic CSS filtering and anti-tracking protection</li>
+      <li>Memory Saver engine: zero page cache in RAM, tab suspension, and one-click heap compaction</li>
+      <li>Out-of-Process Vault daemon with protected memory isolation and Canary honeypot traps</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.d4ruerk.IlPanda.desktop</launchable>
+  <developer id="io.github.d4ruerk">
+    <name>d4ruerk</name>
+  </developer>
+  <url type="homepage">https://github.com/d4ruerk/IlPanda</url>
+  <url type="donation">https://ko-fi.com/d4ruerk</url>
+  <url type="bugtracker">https://github.com/d4ruerk/IlPanda/issues</url>
+  <provides>
+    <binary>ilpanda</binary>
+    <binary>ilpanda-vaultd</binary>
+    <binary>ilpanda-mcp</binary>
+  </provides>
+  <releases>
+    <release version="1.0.0" date="2026-12-12">
+      <description>
+        <p>IlPanda Browser powered by the Must Rust architecture, adaptive auto-hiding sidebar UI, and native Chrome &amp; Firefox extensions.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1" />
+</component>
