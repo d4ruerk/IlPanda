@@ -1,8 +1,6 @@
 # Rust
 target/
 source/target/
-Cargo.lock
-source/Cargo.lock
 
 # Build staging directories
 build-flatpak/

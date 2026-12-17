@@ -18,13 +18,14 @@ fi
 
 # 2. Build Rust Release Binaries
 echo "🦀 Compiling IlPanda optimized release binaries..."
-cargo build --release --workspace
+VERSION="$(grep -m1 '^version' "${SOURCE_DIR}/Cargo.toml" | cut -d'"' -f2)"
+cargo build --release --locked --workspace
 
 # 3. Prepare Flatpak staging directories (strictly inside source/target)
 STAGING_DIR="${SOURCE_DIR}/target/flatpak-staging"
 BUILD_DIR="${STAGING_DIR}/build"
 REPO_DIR="${STAGING_DIR}/repo"
-BUNDLE_FILE="${ROOT_DIR}/IlPanda-1.1.0.flatpak"
+BUNDLE_FILE="${ROOT_DIR}/IlPanda-${VERSION}.flatpak"
 
 rm -rf "${STAGING_DIR}"
 mkdir -p "${BUILD_DIR}/files/bin"

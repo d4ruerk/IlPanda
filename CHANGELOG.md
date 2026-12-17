@@ -1,26 +1,15 @@
 # Changelog
 
-Tutte le modifiche rilevanti a **IlPanda** sono documentate in questo file in formato [Keep a Changelog](https://keepachangelog.com/it/1.1.0/) e seguono il versionamento semantico [SemVer](https://semver.org/lang/it/).
+All notable changes to **IlPanda** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/lang/en/).
 
-## [1.1.0] - 2026-12-15
+## [1.1.0] - 2026-12-17
 
-### Added
-- **Confinamento FFI (`crates/must-sys`):** Centralizzati syscall OS, `getrandom`/CSPRNG, Landlock LSM, `mlock`, `malloc_trim`, `inotify`, `dlopen`/`dlsym` e wrapper opachi WebKit2GTK; aggiunto `#![forbid(unsafe_code)]` su `ilpanda-core`, `ilpanda-engine`, `ilpanda-sandbox`, `ilpanda-vaultd`, `ilpanda-mcp`, `ilpanda-ui`, `ilpanda-updater`, `ilpanda-webapp`, `must-extensions`, `must-render-api`, `must-backend-webkit`, `must-ipc`.
-- **Astrazione Rendering & Router Strangler:** Nuovi crate `must-render-api` (`Surface`, `ContentBackend`, `NullBackend`, `compat` con `probe` & `LfrTracker`, `dom::Node <= 32B`), `must-backend-webkit` (`WebKitAdapter`, `WebKitSandboxReport`) e `must-ipc` (framing binario versionato con cap `4 MiB`).
-- **Site Isolation Schemeful (`PSL-1..4`):** Integrati `public_suffix_list.dat` canonico (MPL-2.0, ICANN + PRIVATE), `test_psl.txt` (CC0) e parser clean-room `crates/ilpanda-engine/src/psl.rs` (78/78 vettori ufficiali verdi).
-- **Documentazione & Governance:** Aggiunti `docs/design-notes/*.md`, `docs/SPEC_CRITIQUE_AND_IMPROVEMENTS.md`, `docs/ARCHITECTURE_SPEC_MUST_v1.1.md`, `docs/THREAT_MODEL.md`, `docs/UNSAFE_AUDIT.md`, `docs/DEPENDENCIES.md`, `docs/EXCEPTIONS.md`, `docs/ARCHITECTURE.md`, `docs/IP_PROVENANCE.md`, `docs/extensions-compat.md`, `NOTICE`, `scripts/bench.sh` e `.github/workflows/ci.yml`.
-- **Impostazioni UI & Accessibilità v1.1.0:** Aggiunti `compact_mode`, `ambient_gradient`, `remote_newtab_wallpaper` (opt-in, `false` di default) e `reduced_motion` (EAA / Legge Stanca L. 4/2004).
-
-### Changed
-- **Nuova Scheda Zero-Egress di Default (GDPR / INV-6):** `panda://newtab` usa ora uno sfondo gradiente CSS 100% locale; gli sfondi remoti (`images.unsplash.com`) sono disattivati di default e attivabili solo esplicitamente in `panda://settings`.
-- **Shell `ilpanda-app/src/gui.rs`:** Consolidati i 29 puntatori statici `AtomicPtr` in `UiShellHandles`, unificati i punti di montaggio del viewport (`mount_viewport_widget`), rimossi tutti i simboli `webkit_` da `ilpanda-app` e rimossi `libc` e `tempfile` dalle dipendenze release.
-- **Ottimizzazione Hot-Path (`ilpanda-engine`):** Sostituito il loop $O(N)$ con `format!` in `MustEngine::should_block_request` con lookup suffissi zero-alloc unificato e fast-path in `strip_tracking_parameters` e `MustShieldEngine::should_block`.
-- **Schermate Interne (`ilpanda-ui`):** Rinnovate `panda://newtab`, `panda://settings`, `panda://shield` e `panda://about` con stato sandbox live, LFR locale, disclosure CRY-6 e migliore ergonomia tastiera.
-
-### Security
-- **CRY-1..6:** Rimossa la fallback debole (`SystemTime` + indirizzo stack) in `crypto.rs::generate_random_bytes`; ora usa esclusivamente il CSPRNG del sistema operativo (`getrandom` / `/dev/urandom` / `SecRandomCopyBytes` / `BCryptGenRandom`). Aggiunta suite `crypto_vectors_tests.rs`.
-- **Daemon Confinement & Sandbox Verification:** Applicato `Landlock` + `PR_SET_NO_NEW_PRIVS` in `ilpanda-vaultd` e `ilpanda-mcp`; verificato `webkit_web_context_get_sandbox_enabled` + `bwrap` fuori da Flatpak e segnalato chiaramente in `panda://shield`.
-- **Anti-Fingerprinting (`T4`):** Esteso `MustAntiFingerprintEngine` con protezione `CanvasRenderingContext2D.prototype.getImageData` e mascheramento `Function.prototype.toString`.
+### New Features & Improvements
+- **Architecture, FFI Confinement & Rendering Abstraction:** Centralized OS syscalls and WebKit FFI in `must-sys`, added `#![forbid(unsafe_code)]` across workspace crates, and introduced `must-render-api`, `must-backend-webkit`, `must-ipc`, and schemeful PSL Site Isolation (`crates/must-sys/`, `crates/must-render-api/`, `crates/must-backend-webkit/`, `crates/must-ipc/`, `crates/ilpanda-engine/src/psl.rs`).
+- **Cohesive UI Redesign, Smart Startup & Native WebApps:** Unified dark surface theme across all screens, first-run onboarding and multi-profile startup logic, URL-bar site permissions lock, AdBlock naming, zero-junk default profiles/bookmarks, and chromeless native desktop WebApp runtime (`crates/ilpanda-ui/`, `crates/ilpanda-app/src/gui.rs`, `crates/ilpanda-webapp/`, `crates/ilpanda-core/src/profile.rs`).
+- **Low-RAM Optimization & 15-Tab Active Suspension:** Added configurable active tab limit (`max_active_tabs = 15`), automatic LRU background tab suspension, compact release profile (`opt-level = "s"`, LTO), and stricter WebKit memory pressure controls (`crates/ilpanda-engine/`, `crates/ilpanda-core/src/config.rs`, `crates/must-sys/src/webkit.rs`, `Cargo.toml`).
+- **Local DOM Page Translator & Free RSS News Dock:** Built privacy-first in-place DOM `TreeWalker` translation preserving original URLs (built-in English plus downloadable language packs in settings) and optional zero-cost RSS/Atom news dock on `panda://newtab` (`crates/ilpanda-core/src/translator.rs`, `crates/ilpanda-core/src/news.rs`, `crates/ilpanda-ui/`, `crates/ilpanda-app/src/gui.rs`).
+- **Security Hardening & Multi-Platform Release Automation:** Enforced OS CSPRNG (`CRY-1..6`), Landlock/`PR_SET_NO_NEW_PRIVS` daemon confinement, anti-fingerprinting hardening, and automated GitHub Actions builds for Linux/CachyOS Flatpak, Windows 11 Portable, and macOS (`crates/ilpanda-core/src/crypto.rs`, `crates/ilpanda-vaultd/`, `crates/ilpanda-sandbox/`, `.github/workflows/release.yml`, `scripts/generate_release_notes.py`).
 
 ## [1.0.0] - 2026-12-12
-- Rilascio iniziale di IlPanda Browser con architettura Must, UI adattiva e runtime estensioni `.crx`/`.xpi`.
+- Initial release of IlPanda Browser with the Must architecture, adaptive UI, and `.crx`/`.xpi` extension runtime.
