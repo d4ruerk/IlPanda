@@ -15,12 +15,15 @@
 #![allow(clippy::missing_transmute_annotations)]
 #![allow(clippy::useless_format)]
 
-use ilpanda_core::config::{MasterConfig, SidebarPosition, TabLayout, ThemeMode, VaultUnlockMode};
+use ilpanda_core::config::{
+    MasterConfig, SearchEngine, SidebarPosition, TabLayout, ThemeMode, VaultUnlockMode,
+    WebSecurityProfile,
+};
 use ilpanda_core::crypto::{
     decrypt_profile_data, encrypt_profile_data, generate_random_bytes, SecureKey, NONCE_LEN,
 };
-use ilpanda_core::downloads::DownloadManager;
-use ilpanda_core::news::{fetch_news_sync, NewsItem};
+use ilpanda_core::downloads::{is_dangerous_download_url, DownloadManager};
+use ilpanda_core::news::{fetch_news_cached, NewsItem};
 use ilpanda_core::permissions::{PermissionInterceptor, PermissionState, PermissionType};
 use ilpanda_core::translator::LocalTranslatorManager;
 use ilpanda_core::workspace::WorkspaceStore;
@@ -64,8 +67,13 @@ struct UiShellHandles {
     hover_hbox: *mut c_void,
     edge_sensor: *mut c_void,
     revealer: *mut c_void,
+    tab_bar: *mut c_void,
     pin_btn: *mut c_void,
     popover: *mut c_void,
+    lock_btn: *mut c_void,
+    site_popover: *mut c_void,
+    site_main_box: *mut c_void,
+    site_sec_box: *mut c_void,
     zoom_label: *mut c_void,
     seg_pinned: *mut c_void,
     seg_auto: *mut c_void,
@@ -102,7 +110,12 @@ impl UiShellHandles {
             edge_sensor: ptr::null_mut(),
             revealer: ptr::null_mut(),
             pin_btn: ptr::null_mut(),
+            tab_bar: ptr::null_mut(),
             popover: ptr::null_mut(),
+            lock_btn: ptr::null_mut(),
+            site_popover: ptr::null_mut(),
+            site_main_box: ptr::null_mut(),
+            site_sec_box: ptr::null_mut(),
             zoom_label: ptr::null_mut(),
             seg_pinned: ptr::null_mut(),
             seg_auto: ptr::null_mut(),
@@ -131,6 +144,7 @@ static SIDEBAR_MODE: AtomicU8 = AtomicU8::new(SidebarMode::AutoHide as u8);
 static ENTRY_FOCUSED: AtomicBool = AtomicBool::new(false);
 static CHROME_VISIBLE: AtomicBool = AtomicBool::new(true);
 static SIDEBAR_DIRTY: AtomicBool = AtomicBool::new(false);
+static SITE_PERMS_UPDATING: AtomicBool = AtomicBool::new(false);
 
 static SESSION: Mutex<Option<BrowserSession>> = Mutex::new(None);
 static LAST_GTK_CSS: Mutex<String> = Mutex::new(String::new());
@@ -168,6 +182,19 @@ struct GdkEventKeyHeader {
     time: u32,
     state: c_uint,
     keyval: c_uint,
+}
+
+#[repr(C)]
+struct GdkEventButtonHeader {
+    event_type: c_int,
+    window: *mut c_void,
+    send_event: i8,
+    time: u32,
+    x: f64,
+    y: f64,
+    axes: *mut f64,
+    state: c_uint,
+    button: c_uint,
 }
 
 #[repr(C)]
@@ -254,6 +281,8 @@ struct BrowserSession {
     permissions_map: HashMap<String, HashMap<PermissionType, PermissionState>>,
     vault_key: Option<SecureKey>,
     vault_entries: Vec<VaultEntryView>,
+    vault_error: Option<String>,
+    last_loaded_url: String,
     tabs: Vec<MustTab>,
     closed_tabs: Vec<String>,
     active_tab_idx: usize,
@@ -326,6 +355,10 @@ struct GtkSymbols {
     gtk_text_view_set_editable: unsafe extern "C" fn(*mut c_void, c_int),
     gtk_text_view_set_wrap_mode: unsafe extern "C" fn(*mut c_void, c_int),
     gtk_text_buffer_set_text: unsafe extern "C" fn(*mut c_void, *const c_char, c_int),
+    gtk_switch_new: Option<unsafe extern "C" fn() -> *mut c_void>,
+    gtk_switch_set_active: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    gtk_switch_get_active: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    gtk_button_set_image: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     gtk_container_add: unsafe extern "C" fn(*mut c_void, *mut c_void),
     gtk_container_get_children: unsafe extern "C" fn(*mut c_void) -> *mut GList,
     gtk_container_remove: unsafe extern "C" fn(*mut c_void, *mut c_void),
@@ -860,6 +893,50 @@ impl GuiRunner {
                 b"gtk_text_buffer_set_text\0",
                 unsafe extern "C" fn(*mut c_void, *const c_char, c_int)
             ),
+            gtk_switch_new: {
+                let sym = must_sys::dlsym(gtk_handle, c"gtk_switch_new");
+                if sym.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn() -> *mut c_void,
+                    >(sym))
+                }
+            },
+            gtk_switch_set_active: {
+                let sym = must_sys::dlsym(gtk_handle, c"gtk_switch_set_active");
+                if sym.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(*mut c_void, c_int),
+                    >(sym))
+                }
+            },
+            gtk_switch_get_active: {
+                let sym = must_sys::dlsym(gtk_handle, c"gtk_switch_get_active");
+                if sym.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(*mut c_void) -> c_int,
+                    >(sym))
+                }
+            },
+            gtk_button_set_image: {
+                let sym = must_sys::dlsym(gtk_handle, c"gtk_button_set_image");
+                if sym.is_null() {
+                    None
+                } else {
+                    Some(std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(*mut c_void, *mut c_void),
+                    >(sym))
+                }
+            },
             gtk_container_add: get_gtk!(
                 b"gtk_container_add\0",
                 unsafe extern "C" fn(*mut c_void, *mut c_void)
@@ -1133,13 +1210,21 @@ impl GuiRunner {
         let webapp_mgr = WebAppManager::new(data_dir.join("webapps"));
         let translator_mgr = LocalTranslatorManager::new(data_dir.join("langpacks"));
         let initial_news = if config.general.news_enabled && !is_webapp {
-            fetch_news_sync(&config.general.news_category, 6)
+            fetch_news_cached(
+                &config.general.news_category,
+                &config.general.news_language,
+                24,
+                false,
+            )
         } else {
             Vec::new()
         };
         let ext_mgr = MustExtensionManager::new(extensions_dir);
 
         if let Some(ref mut webkit) = legacy_adapter {
+            webkit.apply_security_profile(
+                config.privacy.security_profile == WebSecurityProfile::Lockdown,
+            );
             webkit.apply_memory_pressure_settings(96);
             if let Some(ctx) = webkit.default_context() {
                 let search_host = url::Url::parse(&config.search.default_engine.search_url(""))
@@ -1174,6 +1259,8 @@ impl GuiRunner {
                 permissions_map,
                 vault_key: None,
                 vault_entries: Vec::new(),
+                vault_error: None,
+                last_loaded_url: String::new(),
                 tabs: vec![initial_tab],
                 closed_tabs: Vec::new(),
                 active_tab_idx: 0,
@@ -1282,12 +1369,34 @@ impl GuiRunner {
             ptr::null_mut(),
             0,
         );
+        (gtk.g_signal_connect_data)(
+            window,
+            b"button-press-event\0".as_ptr() as *const c_char,
+            std::mem::transmute::<
+                unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int,
+                unsafe extern "C" fn(*mut c_void, *mut c_void),
+            >(Self::on_mouse_button_press),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
         Self::setup_mpris2(gio_syms);
 
         // =====================================================================
-        // ROOT CHROME: Sleek Top Toolbar (Foto 1 & 2) + Docked/Auto-Hide Overlay
+        // ROOT CHROME: Horizontal Tab Bar + Sleek Top Toolbar + Overlay
         // =====================================================================
         let root_vbox = (gtk.gtk_box_new)(1, 0);
+
+        let top_tabbar = (gtk.gtk_box_new)(0, 4);
+        Self::set_shell_handle(|h| h.tab_bar = top_tabbar);
+        let ttb_ctx = (gtk.gtk_widget_get_style_context)(top_tabbar);
+        if !ttb_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                ttb_ctx,
+                b"must-top-tabbar\0".as_ptr() as *const c_char,
+            );
+        }
+        (gtk.gtk_box_pack_start)(root_vbox, top_tabbar, 0, 0, 0);
 
         let topbar = (gtk.gtk_box_new)(0, 4);
         Self::set_shell_handle(|h| h.topbar = topbar);
@@ -1329,7 +1438,12 @@ impl GuiRunner {
             );
         }
 
-        let btn_perms = Self::make_sym_btn(&gtk, "channel-secure-symbolic", "Permessi");
+        let btn_perms = Self::make_sym_btn(
+            &gtk,
+            "channel-secure-symbolic",
+            "Informazioni sito e permessi",
+        );
+        Self::set_shell_handle(|h| h.lock_btn = btn_perms);
         let bp_ctx = (gtk.gtk_widget_get_style_context)(btn_perms);
         if !bp_ctx.is_null() {
             (gtk.gtk_style_context_remove_class)(
@@ -1499,7 +1613,7 @@ impl GuiRunner {
         (gtk.g_signal_connect_data)(
             btn_perms,
             b"clicked\0".as_ptr() as *const c_char,
-            Self::on_permissions_clicked,
+            Self::on_site_info_clicked,
             ptr::null_mut(),
             ptr::null_mut(),
             0,
@@ -1823,7 +1937,34 @@ impl GuiRunner {
         (gtk.gtk_container_add)(window, root_vbox);
 
         // =====================================================================
-        // FOTO 4 TOP-RIGHT ADVANCED MENU POPOVER (GtkPopover anchored to btn_menu)
+        // SITE INFO & PERMISSIONS POPOVER (Images 1 & 2)
+        // =====================================================================
+        let site_popover = (gtk.gtk_popover_new)(btn_perms);
+        Self::set_shell_handle(|h| h.site_popover = site_popover);
+        (gtk.gtk_popover_set_position)(site_popover, 3); // GTK_POS_BOTTOM
+        let sp_ctx = (gtk.gtk_widget_get_style_context)(site_popover);
+        if !sp_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                sp_ctx,
+                b"must-site-popover\0".as_ptr() as *const c_char,
+            );
+        }
+        let site_root = (gtk.gtk_box_new)(1, 0);
+        (gtk.gtk_widget_set_size_request)(site_root, 328, -1);
+        let site_main_box = (gtk.gtk_box_new)(1, 6);
+        let site_sec_box = (gtk.gtk_box_new)(1, 6);
+        Self::set_shell_handle(|h| {
+            h.site_main_box = site_main_box;
+            h.site_sec_box = site_sec_box;
+        });
+        (gtk.gtk_box_pack_start)(site_root, site_main_box, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(site_root, site_sec_box, 0, 0, 0);
+        (gtk.gtk_container_add)(site_popover, site_root);
+        (gtk.gtk_widget_show_all)(site_root);
+        (gtk.gtk_widget_set_visible)(site_sec_box, 0);
+
+        // =====================================================================
+        // IMAGE 3 TOP-RIGHT MENU POPOVER (GtkPopover anchored to btn_menu)
         // =====================================================================
         let popover = (gtk.gtk_popover_new)(btn_menu);
         Self::set_shell_handle(|h| h.popover = popover);
@@ -1834,19 +1975,29 @@ impl GuiRunner {
         }
 
         let menu_vbox = (gtk.gtk_box_new)(1, 2);
-        (gtk.gtk_widget_set_size_request)(menu_vbox, 290, -1);
+        (gtk.gtk_widget_set_size_request)(menu_vbox, 330, -1);
 
         let m_new_tab = Self::make_menu_row(&gtk, "tab-new-symbolic", "Nuova scheda", "Ctrl+T");
+        let m_new_win =
+            Self::make_menu_row(&gtk, "window-new-symbolic", "Nuova finestra", "Ctrl+N");
         let m_temp_prof = Self::make_menu_row(
             &gtk,
             "security-medium-symbolic",
-            "Nuova sessione temporanea",
-            "Solo RAM",
+            "Nuova finestra privata",
+            "Ctrl+Maiusc+N",
         );
         (gtk.g_signal_connect_data)(
             m_new_tab,
             b"clicked\0".as_ptr() as *const c_char,
             Self::on_menu_new_tab_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            m_new_win,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_menu_new_window_clicked,
             ptr::null_mut(),
             ptr::null_mut(),
             0,
@@ -1859,12 +2010,17 @@ impl GuiRunner {
             ptr::null_mut(),
             0,
         );
-        (gtk.gtk_box_pack_start)(menu_vbox, m_new_tab, 0, 0, 0);
-        (gtk.gtk_box_pack_start)(menu_vbox, m_temp_prof, 0, 0, 0);
+        for m in [m_new_tab, m_new_win, m_temp_prof] {
+            (gtk.gtk_box_pack_start)(menu_vbox, m, 0, 0, 0);
+        }
         Self::add_menu_sep(&gtk, menu_vbox);
 
-        // Segmented Sidebar Mode Selector (Bloccata | Auto | Disattivata)
-        let sb_row = (gtk.gtk_box_new)(0, 8);
+        // Segmented Sidebar Mode Selector (Attivato | Nascondi automaticamente | Disattivato)
+        let sb_row = (gtk.gtk_box_new)(0, 6);
+        let sb_row_ico = (gtk.gtk_image_new_from_icon_name)(
+            b"sidebar-show-symbolic\0".as_ptr() as *const c_char,
+            1,
+        );
         let sb_row_lbl = (gtk.gtk_label_new)(b"Barra laterale\0".as_ptr() as *const c_char);
         (gtk.gtk_label_set_xalign)(sb_row_lbl, 0.0);
         let seg_group = (gtk.gtk_box_new)(0, 2);
@@ -1875,17 +2031,18 @@ impl GuiRunner {
                 b"must-seg-group\0".as_ptr() as *const c_char,
             );
         }
-        let seg_pinned = Self::make_seg_btn(&gtk, "Bloccata", false);
-        let seg_auto = Self::make_seg_btn(&gtk, "Auto", true);
-        let seg_hidden = Self::make_seg_btn(&gtk, "Off", false);
+        let seg_pinned = Self::make_seg_btn(&gtk, "Attivato", false);
+        let seg_auto = Self::make_seg_btn(&gtk, "Nascondi automaticamente", true);
+        let seg_hidden = Self::make_seg_btn(&gtk, "Disattivato", false);
         Self::set_shell_handle(|h| h.seg_pinned = seg_pinned);
         Self::set_shell_handle(|h| h.seg_auto = seg_auto);
         Self::set_shell_handle(|h| h.seg_hidden = seg_hidden);
         (gtk.gtk_box_pack_start)(seg_group, seg_pinned, 0, 0, 0);
         (gtk.gtk_box_pack_start)(seg_group, seg_auto, 0, 0, 0);
         (gtk.gtk_box_pack_start)(seg_group, seg_hidden, 0, 0, 0);
-        (gtk.gtk_box_pack_start)(sb_row, sb_row_lbl, 1, 1, 6);
-        (gtk.gtk_box_pack_end)(sb_row, seg_group, 0, 0, 4);
+        (gtk.gtk_box_pack_start)(sb_row, sb_row_ico, 0, 0, 4);
+        (gtk.gtk_box_pack_start)(sb_row, sb_row_lbl, 1, 1, 2);
+        (gtk.gtk_box_pack_end)(sb_row, seg_group, 0, 0, 2);
         (gtk.gtk_box_pack_start)(menu_vbox, sb_row, 0, 0, 2);
         (gtk.g_signal_connect_data)(
             seg_pinned,
@@ -1913,35 +2070,37 @@ impl GuiRunner {
         );
         Self::add_menu_sep(&gtk, menu_vbox);
 
+        let m_vault = Self::make_menu_row(
+            &gtk,
+            "dialog-password-symbolic",
+            "Password e compilazione automatica",
+            "\u{203A}",
+        );
+        let m_history = Self::make_menu_row(
+            &gtk,
+            "document-open-recent-symbolic",
+            "Cronologia",
+            "\u{203A}",
+        );
+        let m_bookmarks = Self::make_menu_row(
+            &gtk,
+            "user-bookmarks-symbolic",
+            "Preferiti ed elenchi",
+            "\u{203A}",
+        );
         let m_downloads =
             Self::make_menu_row(&gtk, "folder-download-symbolic", "Download", "Ctrl+J");
-        let m_pip = Self::make_menu_row(
+        let m_exts = Self::make_menu_row(
             &gtk,
-            "view-fullscreen-symbolic",
-            "Picture-in-Picture",
-            "Alt+P",
+            "application-x-addon-symbolic",
+            "Estensioni",
+            "\u{203A}",
         );
-        let m_vault = Self::make_menu_row(&gtk, "dialog-password-symbolic", "Cassaforte", "");
-        let m_perms = Self::make_menu_row(&gtk, "channel-secure-symbolic", "Permessi", "");
-        let m_profs = Self::make_menu_row(&gtk, "avatar-default-symbolic", "Profili", "");
-        let m_exts = Self::make_menu_row(&gtk, "application-x-addon-symbolic", "Estensioni", "");
-        let m_webapps = Self::make_menu_row(&gtk, "window-new-symbolic", "WebApp", "");
-        let m_shield = Self::make_menu_row(&gtk, "security-high-symbolic", "AdBlock", "");
-        (gtk.g_signal_connect_data)(
-            m_downloads,
-            b"clicked\0".as_ptr() as *const c_char,
-            Self::on_downloads_clicked,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            0,
-        );
-        (gtk.g_signal_connect_data)(
-            m_pip,
-            b"clicked\0".as_ptr() as *const c_char,
-            Self::on_pip_menu_clicked,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            0,
+        let m_clear = Self::make_menu_row(
+            &gtk,
+            "edit-clear-all-symbolic",
+            "Elimina dati di navigazione...",
+            "Ctrl+Maiusc+Canc",
         );
         (gtk.g_signal_connect_data)(
             m_vault,
@@ -1952,17 +2111,25 @@ impl GuiRunner {
             0,
         );
         (gtk.g_signal_connect_data)(
-            m_perms,
+            m_history,
             b"clicked\0".as_ptr() as *const c_char,
-            Self::on_permissions_clicked,
+            Self::on_history_clicked,
             ptr::null_mut(),
             ptr::null_mut(),
             0,
         );
         (gtk.g_signal_connect_data)(
-            m_profs,
+            m_bookmarks,
             b"clicked\0".as_ptr() as *const c_char,
-            Self::on_profiles_clicked,
+            Self::on_bookmarks_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            m_downloads,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_downloads_clicked,
             ptr::null_mut(),
             ptr::null_mut(),
             0,
@@ -1976,37 +2143,29 @@ impl GuiRunner {
             0,
         );
         (gtk.g_signal_connect_data)(
-            m_webapps,
+            m_clear,
             b"clicked\0".as_ptr() as *const c_char,
-            Self::on_webapps_clicked,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            0,
-        );
-        (gtk.g_signal_connect_data)(
-            m_shield,
-            b"clicked\0".as_ptr() as *const c_char,
-            Self::on_shield_clicked,
+            Self::on_clear_browsing_data_clicked,
             ptr::null_mut(),
             ptr::null_mut(),
             0,
         );
         for m in [
-            m_downloads,
-            m_pip,
             m_vault,
-            m_perms,
-            m_profs,
+            m_history,
+            m_bookmarks,
+            m_downloads,
             m_exts,
-            m_webapps,
-            m_shield,
+            m_clear,
         ] {
             (gtk.gtk_box_pack_start)(menu_vbox, m, 0, 0, 0);
         }
         Self::add_menu_sep(&gtk, menu_vbox);
 
-        // Zoom row (- | 100% | +)
+        // Zoom row (- | 100% | + | Fullscreen)
         let zoom_row = (gtk.gtk_box_new)(0, 6);
+        let z_ico =
+            (gtk.gtk_image_new_from_icon_name)(b"zoom-in-symbolic\0".as_ptr() as *const c_char, 1);
         let z_lbl = (gtk.gtk_label_new)(b"Zoom\0".as_ptr() as *const c_char);
         (gtk.gtk_label_set_xalign)(z_lbl, 0.0);
         let btn_z_out = Self::make_sym_btn(&gtk, "zoom-out-symbolic", "Riduci zoom");
@@ -2022,10 +2181,13 @@ impl GuiRunner {
         }
         Self::set_shell_handle(|h| h.zoom_label = zoom_val_lbl);
         let btn_z_in = Self::make_sym_btn(&gtk, "zoom-in-symbolic", "Aumenta zoom");
-        (gtk.gtk_box_pack_start)(zoom_row, z_lbl, 1, 1, 6);
+        let btn_z_fs = Self::make_sym_btn(&gtk, "view-fullscreen-symbolic", "Schermo intero (F11)");
+        (gtk.gtk_box_pack_start)(zoom_row, z_ico, 0, 0, 4);
+        (gtk.gtk_box_pack_start)(zoom_row, z_lbl, 1, 1, 2);
         (gtk.gtk_box_pack_start)(zoom_row, btn_z_out, 0, 0, 0);
         (gtk.gtk_box_pack_start)(zoom_row, zoom_val_lbl, 0, 0, 0);
-        (gtk.gtk_box_pack_start)(zoom_row, btn_z_in, 0, 0, 2);
+        (gtk.gtk_box_pack_start)(zoom_row, btn_z_in, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(zoom_row, btn_z_fs, 0, 0, 2);
         (gtk.gtk_box_pack_start)(menu_vbox, zoom_row, 0, 0, 2);
         (gtk.g_signal_connect_data)(
             btn_z_out,
@@ -2043,28 +2205,83 @@ impl GuiRunner {
             ptr::null_mut(),
             0,
         );
+        (gtk.g_signal_connect_data)(
+            btn_z_fs,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_menu_fullscreen_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
         Self::add_menu_sep(&gtk, menu_vbox);
 
-        let m_settings = Self::make_menu_row(&gtk, "emblem-system-symbolic", "Impostazioni", "");
-        let m_kofi = Self::make_menu_row(
+        let m_print = Self::make_menu_row(&gtk, "document-print-symbolic", "Stampa...", "Ctrl+P");
+        let m_find =
+            Self::make_menu_row(&gtk, "edit-find-symbolic", "Trova e modifica", "\u{203A}");
+        let m_save_share = Self::make_menu_row(
             &gtk,
-            "emblem-favorite-symbolic",
-            "Supporta d4ruerk (Ko-fi)",
-            "",
+            "document-save-symbolic",
+            "Salva e condividi",
+            "\u{203A}",
         );
-        let m_quit = Self::make_menu_row(&gtk, "application-exit-symbolic", "Esci", "Ctrl+Q");
+        let m_more_tools = Self::make_menu_row(
+            &gtk,
+            "applications-utilities-symbolic",
+            "Altri strumenti",
+            "\u{203A}",
+        );
         (gtk.g_signal_connect_data)(
-            m_settings,
+            m_print,
             b"clicked\0".as_ptr() as *const c_char,
-            Self::on_tab_settings_clicked,
+            Self::on_menu_print_clicked,
             ptr::null_mut(),
             ptr::null_mut(),
             0,
         );
         (gtk.g_signal_connect_data)(
-            m_kofi,
+            m_find,
             b"clicked\0".as_ptr() as *const c_char,
-            Self::on_kofi_clicked,
+            Self::on_menu_find_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            m_save_share,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_webapps_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            m_more_tools,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_shield_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        for m in [m_print, m_find, m_save_share, m_more_tools] {
+            (gtk.gtk_box_pack_start)(menu_vbox, m, 0, 0, 0);
+        }
+        Self::add_menu_sep(&gtk, menu_vbox);
+
+        let m_guide = Self::make_menu_row(&gtk, "help-about-symbolic", "Guida", "\u{203A}");
+        let m_settings = Self::make_menu_row(&gtk, "emblem-system-symbolic", "Impostazioni", "");
+        let m_quit = Self::make_menu_row(&gtk, "application-exit-symbolic", "Esci", "");
+        (gtk.g_signal_connect_data)(
+            m_guide,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_guide_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            m_settings,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_tab_settings_clicked,
             ptr::null_mut(),
             ptr::null_mut(),
             0,
@@ -2077,7 +2294,7 @@ impl GuiRunner {
             ptr::null_mut(),
             0,
         );
-        for m in [m_settings, m_kofi, m_quit] {
+        for m in [m_guide, m_settings, m_quit] {
             (gtk.gtk_box_pack_start)(menu_vbox, m, 0, 0, 0);
         }
 
@@ -2101,6 +2318,7 @@ impl GuiRunner {
         }
         Self::load_url_into_active_viewport(effective_target, initial_pre);
         (gtk.gtk_widget_show_all)(window);
+        Self::sync_tab_layout_ui();
         Self::set_browser_chrome_visible(!is_chromeless);
 
         (gtk.g_timeout_add_seconds)(30, Self::on_auto_optimize_tick, ptr::null_mut());
@@ -2119,7 +2337,13 @@ impl GuiRunner {
         } else {
             None
         };
-        webkit.apply_view_settings(webview, ua, config.appearance.page_zoom_percent);
+        webkit.apply_view_settings_hardened(
+            webview,
+            ua,
+            config.appearance.page_zoom_percent,
+            config.privacy.security_profile == WebSecurityProfile::Lockdown,
+            config.privacy.webrtc_ip_leak_protection,
+        );
         (gtk.g_signal_connect_data)(
             webview.as_raw(),
             b"decide-policy\0".as_ptr() as *const c_char,
@@ -2131,21 +2355,59 @@ impl GuiRunner {
             ptr::null_mut(),
             0,
         );
+        (gtk.g_signal_connect_data)(
+            webview.as_raw(),
+            b"notify::uri\0".as_ptr() as *const c_char,
+            std::mem::transmute::<
+                unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+                unsafe extern "C" fn(*mut c_void, *mut c_void),
+            >(Self::on_webview_uri_changed),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            webview.as_raw(),
+            b"load-changed\0".as_ptr() as *const c_char,
+            std::mem::transmute::<
+                unsafe extern "C" fn(*mut c_void, c_int, *mut c_void),
+                unsafe extern "C" fn(*mut c_void, *mut c_void),
+            >(Self::on_webview_load_changed),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            webview.as_raw(),
+            b"button-press-event\0".as_ptr() as *const c_char,
+            std::mem::transmute::<
+                unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int,
+                unsafe extern "C" fn(*mut c_void, *mut c_void),
+            >(Self::on_mouse_button_press),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
     }
 
     fn set_browser_chrome_visible(visible: bool) {
         let handles = Self::shell_handles();
         let effective_visible = visible && !handles.webapp_mode;
         CHROME_VISIBLE.store(effective_visible, Ordering::SeqCst);
-        let (gtk, custom_win_title) = {
+        let (gtk, custom_win_title, is_horizontal) = {
             let guard = SESSION.lock().unwrap();
             match guard.as_ref() {
-                Some(s) => (s.gtk, s.webapp_title.clone()),
+                Some(s) => (
+                    s.gtk,
+                    s.webapp_title.clone(),
+                    s.config.appearance.tab_layout == TabLayout::Horizontal,
+                ),
                 None => return,
             }
         };
         let win = handles.window;
         let topbar = handles.topbar;
+        let tab_bar = handles.tab_bar;
         let hover_box = handles.hover_box;
         let dock_rev = handles.dock_revealer;
         let card_box = handles.card_box;
@@ -2154,6 +2416,16 @@ impl GuiRunner {
         unsafe {
             if !topbar.is_null() {
                 (gtk.gtk_widget_set_visible)(topbar, vis_int);
+            }
+            if !tab_bar.is_null() {
+                (gtk.gtk_widget_set_visible)(
+                    tab_bar,
+                    if effective_visible && is_horizontal {
+                        1
+                    } else {
+                        0
+                    },
+                );
             }
             if !hover_box.is_null() {
                 (gtk.gtk_widget_set_visible)(hover_box, vis_int);
@@ -2635,24 +2907,69 @@ impl GuiRunner {
         url.chars().take(22).collect()
     }
 
+    fn sync_tab_layout_ui() {
+        let handles = Self::shell_handles();
+        let (gtk, is_horizontal) = {
+            let guard = SESSION.lock().unwrap();
+            match guard.as_ref() {
+                Some(s) => (
+                    s.gtk,
+                    s.config.appearance.tab_layout == TabLayout::Horizontal,
+                ),
+                None => return,
+            }
+        };
+        let visible_chrome = CHROME_VISIBLE.load(Ordering::SeqCst);
+        unsafe {
+            if !handles.tab_bar.is_null() {
+                (gtk.gtk_widget_set_visible)(
+                    handles.tab_bar,
+                    if visible_chrome && is_horizontal {
+                        1
+                    } else {
+                        0
+                    },
+                );
+            }
+            if !handles.tabs_container.is_null() {
+                (gtk.gtk_widget_set_visible)(
+                    handles.tabs_container,
+                    if !is_horizontal { 1 } else { 0 },
+                );
+            }
+        }
+    }
+
     fn rebuild_tabs_ui() {
         if !CHROME_VISIBLE.load(Ordering::SeqCst) {
             SIDEBAR_DIRTY.store(true, Ordering::SeqCst);
             return;
         }
-        let container = Self::shell_handles().tabs_container;
-        if container.is_null() {
-            return;
-        }
+        let handles = Self::shell_handles();
         let guard = SESSION.lock().unwrap();
         let session = match guard.as_ref() {
             Some(s) => s,
             None => return,
         };
         let gtk = session.gtk;
+        let is_horizontal = session.config.appearance.tab_layout == TabLayout::Horizontal;
+        let container = if is_horizontal {
+            handles.tab_bar
+        } else {
+            handles.tabs_container
+        };
+        if container.is_null() {
+            return;
+        }
 
         unsafe {
             Self::clear_container(gtk, container);
+            if !is_horizontal && !handles.tab_bar.is_null() {
+                Self::clear_container(gtk, handles.tab_bar);
+            }
+            if is_horizontal && !handles.tabs_container.is_null() {
+                Self::clear_container(gtk, handles.tabs_container);
+            }
 
             for (idx, tab) in session.tabs.iter().enumerate() {
                 if tab.space_id != session.active_space {
@@ -2661,7 +2978,11 @@ impl GuiRunner {
                 let row = (gtk.gtk_box_new)(0, 4);
                 let is_active = idx == session.active_tab_idx;
                 let is_suspended = matches!(tab.state, TabState::Suspended { .. });
-                let raw_title: String = tab.title.chars().take(18).collect();
+                let raw_title: String = tab
+                    .title
+                    .chars()
+                    .take(if is_horizontal { 16 } else { 18 })
+                    .collect();
                 let short_title = if is_suspended {
                     format!("• {}", raw_title)
                 } else {
@@ -2698,7 +3019,13 @@ impl GuiRunner {
                     );
                 }
 
-                (gtk.gtk_box_pack_start)(row, btn_tab, 1, 1, 0);
+                (gtk.gtk_box_pack_start)(
+                    row,
+                    btn_tab,
+                    !is_horizontal as c_int,
+                    !is_horizontal as c_int,
+                    0,
+                );
                 (gtk.gtk_box_pack_end)(row, btn_close, 0, 0, 0);
                 (gtk.gtk_box_pack_start)(container, row, 0, 0, 0);
 
@@ -2716,6 +3043,20 @@ impl GuiRunner {
                     b"clicked\0".as_ptr() as *const c_char,
                     Self::on_close_tab_clicked,
                     idx_ptr,
+                    ptr::null_mut(),
+                    0,
+                );
+            }
+
+            if is_horizontal {
+                let btn_plus =
+                    Self::make_sym_btn(&gtk, "tab-new-symbolic", "Nuova scheda (Ctrl+T)");
+                (gtk.gtk_box_pack_start)(container, btn_plus, 0, 0, 2);
+                (gtk.g_signal_connect_data)(
+                    btn_plus,
+                    b"clicked\0".as_ptr() as *const c_char,
+                    Self::on_new_tab_clicked,
+                    ptr::null_mut(),
                     ptr::null_mut(),
                     0,
                 );
@@ -3059,6 +3400,27 @@ document.body&&document.body.appendChild(b);
         session.last_ext_count = ext_count;
     }
 
+    fn update_lock_icon(gtk: GtkSymbols, url: &str) {
+        let lock_btn = Self::shell_handles().lock_btn;
+        if lock_btn.is_null() {
+            return;
+        }
+        let icon_name = if url.starts_with("http://") {
+            "channel-insecure-symbolic\0"
+        } else {
+            "channel-secure-symbolic\0"
+        };
+        if let Some(set_img) = gtk.gtk_button_set_image {
+            unsafe {
+                let img =
+                    (gtk.gtk_image_new_from_icon_name)(icon_name.as_ptr() as *const c_char, 1);
+                if !img.is_null() {
+                    set_img(lock_btn, img);
+                }
+            }
+        }
+    }
+
     fn load_url_into_active_viewport(destination: &str, pre_rendered_html: Option<&str>) {
         let handles = Self::shell_handles();
         let mut guard = SESSION.lock().unwrap();
@@ -3067,10 +3429,12 @@ document.body&&document.body.appendChild(b);
             None => return,
         };
 
+        session.last_loaded_url = destination.to_string();
         Self::refresh_backend_injections(session, destination);
+        Self::update_lock_icon(session.gtk, destination);
 
         let entry = handles.entry;
-        if !entry.is_null() {
+        if !entry.is_null() && !ENTRY_FOCUSED.load(Ordering::SeqCst) {
             let clean_display = destination.split('?').next().unwrap_or(destination);
             let shown = if destination.starts_with("panda://") {
                 clean_display
@@ -3119,7 +3483,12 @@ document.body&&document.body.appendChild(b);
                     .collect();
                 let runtime_status = RuntimeStatusSnapshot {
                     backend_label: format!(
-                        "WebKit2GTK (transitorio — {})",
+                        "{} (transitorio — {})",
+                        if session.config.privacy.security_profile == WebSecurityProfile::Lockdown {
+                            "Must Lockdown No-JIT + WebKit2GTK"
+                        } else {
+                            "WebKit2GTK Hardened"
+                        },
                         session.lfr_tracker.last_verdict_label
                     ),
                     sandbox_status: session.sandbox_report.status_label.clone(),
@@ -3127,14 +3496,16 @@ document.body&&document.body.appendChild(b);
                     lfr_percent: session.lfr_tracker.lfr_percent(),
                 };
                 let html = pre_rendered_html.map(|s| s.to_string()).unwrap_or_else(|| {
-                    InternalPagesRenderer::render_full_context_v2(
+                    InternalPagesRenderer::render_full_context_v3(
                         destination,
                         &session.config,
                         &exts,
                         session.tabs.len(),
                         &session.permissions_map,
+                        session.config.vault.configured,
                         session.vault_key.is_some(),
                         &session.vault_entries,
+                        session.vault_error.as_deref(),
                         &session.workspace,
                         &downloads_list,
                         &runtime_status,
@@ -3414,7 +3785,41 @@ document.body&&document.body.appendChild(b);
                 } else {
                     format!("panda://settings?tab={}", tab)
                 };
-                Self::apply_theme_css(&updated_cfg, &target);
+                if key.starts_with("appearance.") {
+                    Self::apply_theme_css(&updated_cfg, &target);
+                }
+                if key == "appearance.tab_layout" {
+                    Self::sync_tab_layout_ui();
+                    Self::rebuild_tabs_ui();
+                }
+                if key == "privacy.security_profile" || key == "privacy.webrtc_protection" {
+                    let handles = Self::shell_handles();
+                    if let Some(webview) = handles.webview {
+                        let guard = SESSION.lock().unwrap();
+                        if let Some(session) = guard.as_ref() {
+                            if let Some(ref webkit) = session.webkit {
+                                let lockdown = session.config.privacy.security_profile
+                                    == WebSecurityProfile::Lockdown;
+                                webkit.apply_security_profile(lockdown);
+                                let ua = if session.config.privacy.normalize_user_agent {
+                                    Some(
+                                        MustAntiFingerprintEngine::NORMALIZED_USER_AGENT
+                                            .to_string(),
+                                    )
+                                } else {
+                                    None
+                                };
+                                webkit.apply_view_settings_hardened(
+                                    webview,
+                                    ua,
+                                    session.config.appearance.page_zoom_percent,
+                                    lockdown,
+                                    session.config.privacy.webrtc_ip_leak_protection,
+                                );
+                            }
+                        }
+                    }
+                }
                 if !silent {
                     Self::load_url_into_active_viewport(&target, None);
                 }
@@ -3650,11 +4055,15 @@ document.body&&document.body.appendChild(b);
                 let mut name = String::new();
                 let mut theme = String::new();
                 let mut layout = String::new();
+                let mut search = String::new();
+                let mut engine = String::new();
                 for (k, v) in parsed.query_pairs() {
                     match k.as_ref() {
                         "name" => name = v.into_owned(),
                         "theme" => theme = v.into_owned(),
                         "layout" => layout = v.into_owned(),
+                        "search" => search = v.into_owned(),
+                        "engine" => engine = v.into_owned(),
                         _ => {}
                     }
                 }
@@ -3691,6 +4100,37 @@ document.body&&document.body.appendChild(b);
                                 session.config.appearance.compact_mode = false;
                             }
                         }
+                        if !search.is_empty() {
+                            let se = SearchEngine::from_key(&search);
+                            session.config.privacy.default_search_engine =
+                                se.display_name().to_string();
+                            session.config.search.default_engine = se;
+                        }
+                        if !engine.is_empty() {
+                            let sp = WebSecurityProfile::from_key(&engine);
+                            session.config.privacy.security_profile = sp;
+                            if let Some(ref webkit) = session.webkit {
+                                let lockdown = sp == WebSecurityProfile::Lockdown;
+                                webkit.apply_security_profile(lockdown);
+                                if let Some(webview) = Self::shell_handles().webview {
+                                    let ua = if session.config.privacy.normalize_user_agent {
+                                        Some(
+                                            MustAntiFingerprintEngine::NORMALIZED_USER_AGENT
+                                                .to_string(),
+                                        )
+                                    } else {
+                                        None
+                                    };
+                                    webkit.apply_view_settings_hardened(
+                                        webview,
+                                        ua,
+                                        session.config.appearance.page_zoom_percent,
+                                        lockdown,
+                                        session.config.privacy.webrtc_ip_leak_protection,
+                                    );
+                                }
+                            }
+                        }
                         let _ = session.config.save_to_file(&session.config_path);
                         let mode = if session.config.appearance.compact_mode {
                             SidebarMode::AutoHide
@@ -3701,6 +4141,8 @@ document.body&&document.body.appendChild(b);
                     }
                 }
                 Self::create_and_activate_profile_with_target(&name, false, "panda://newtab", true);
+                Self::sync_tab_layout_ui();
+                Self::rebuild_tabs_ui();
             }
             "webapp-install" => {
                 let mut url_str = String::new();
@@ -3866,6 +4308,61 @@ document.body&&document.body.appendChild(b);
                 }
                 Self::load_url_into_active_viewport("panda://permissions", None);
             }
+            "vault-setup" => {
+                let mut mode = String::new();
+                let mut password = String::new();
+                for (k, v) in parsed.query_pairs() {
+                    match k.as_ref() {
+                        "mode" => mode = v.into_owned(),
+                        "password" => password = v.into_owned(),
+                        _ => {}
+                    }
+                }
+                {
+                    let mut guard = SESSION.lock().unwrap();
+                    if let Some(session) = guard.as_mut() {
+                        let explicit = mode == "explicit_approval";
+                        if !explicit && password.chars().count() < 6 {
+                            session.vault_error = Some(
+                                "La Master Password deve avere almeno 6 caratteri.".to_string(),
+                            );
+                        } else {
+                            session.config.vault.unlock_mode = if explicit {
+                                VaultUnlockMode::ExplicitUserApproval
+                            } else {
+                                VaultUnlockMode::MasterPassword
+                            };
+                            session.config.vault.configured = true;
+                            let salt_hex = session
+                                .config
+                                .vault
+                                .master_password_salt_hex
+                                .get_or_insert_with(|| {
+                                    let mut s = [0u8; 16];
+                                    generate_random_bytes(&mut s);
+                                    s.iter().map(|b| format!("{:02x}", b)).collect()
+                                })
+                                .clone();
+                            let salt_bytes: Vec<u8> = (0..salt_hex.len())
+                                .step_by(2)
+                                .filter_map(|i| u8::from_str_radix(&salt_hex[i..i + 2], 16).ok())
+                                .collect();
+                            let effective_pw = if explicit {
+                                "ilpanda-user-approved"
+                            } else {
+                                password.as_str()
+                            };
+                            let key = SecureKey::derive(effective_pw, &salt_bytes);
+                            session.vault_entries.clear();
+                            session.vault_key = Some(key);
+                            session.vault_error = None;
+                            Self::save_vault_to_disk(session);
+                            let _ = session.config.save_to_file(&session.config_path);
+                        }
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://vault", None);
+            }
             "vault-unlock" => {
                 let mut password = String::new();
                 let mut approve = false;
@@ -3938,13 +4435,23 @@ document.body&&document.body.appendChild(b);
                                     Some(Vec::new())
                                 }
                             } else {
+                                session.config.vault.configured = true;
                                 let _ = session.config.save_to_file(&session.config_path);
                                 Some(Vec::new())
                             };
                             if let Some(entries) = loaded {
                                 session.vault_entries = entries;
                                 session.vault_key = Some(key);
+                                session.vault_error = None;
+                            } else {
+                                session.vault_error = Some(
+                                    "Master Password errata o archivio non decifrabile."
+                                        .to_string(),
+                                );
                             }
+                        } else {
+                            session.vault_error =
+                                Some("Inserisci la Master Password per sbloccare.".to_string());
                         }
                     }
                 }
@@ -3955,6 +4462,7 @@ document.body&&document.body.appendChild(b);
                 if let Some(session) = guard.as_mut() {
                     session.vault_key = None;
                     session.vault_entries.clear();
+                    session.vault_error = None;
                 }
                 drop(guard);
                 Self::load_url_into_active_viewport("panda://vault", None);
@@ -3974,54 +4482,61 @@ document.body&&document.body.appendChild(b);
                 {
                     let mut guard = SESSION.lock().unwrap();
                     if let Some(session) = guard.as_mut() {
-                        if let Some(ref key) = session.vault_key {
+                        if session.vault_key.is_some() {
+                            let next_num = session.vault_entries.len() + 1;
                             session.vault_entries.push(VaultEntryView {
-                                id: format!("v-{}", session.vault_entries.len() + 1),
+                                id: format!("v-{}-{}", Self::chrono_fallback_id(), next_num),
                                 domain,
                                 username: user,
                                 password: pass,
                             });
-                            if let Some(prof) = session
-                                .workspace
-                                .active_profile()
-                                .filter(|p| !p.is_temporary)
-                            {
-                                if let Ok(json) = serde_json::to_vec(&session.vault_entries) {
-                                    let mut nonce = [0u8; NONCE_LEN];
-                                    generate_random_bytes(&mut nonce);
-                                    let ct = encrypt_profile_data(key, &json, &nonce);
-                                    let mut blob = Vec::with_capacity(NONCE_LEN + ct.len());
-                                    blob.extend_from_slice(&nonce);
-                                    blob.extend_from_slice(&ct);
-                                    let vp = session
-                                        .data_dir
-                                        .join("profiles")
-                                        .join(&prof.id)
-                                        .join("vault.enc");
-                                    if let Some(parent) = vp.parent() {
-                                        let _ = std::fs::create_dir_all(parent);
-                                        #[cfg(unix)]
-                                        {
-                                            use std::os::unix::fs::PermissionsExt;
-                                            let _ = std::fs::set_permissions(
-                                                parent,
-                                                std::fs::Permissions::from_mode(0o700),
-                                            );
-                                        }
-                                    }
-                                    if std::fs::write(&vp, blob).is_ok() {
-                                        #[cfg(unix)]
-                                        {
-                                            use std::os::unix::fs::PermissionsExt;
-                                            let _ = std::fs::set_permissions(
-                                                &vp,
-                                                std::fs::Permissions::from_mode(0o600),
-                                            );
-                                        }
-                                    }
-                                }
-                            }
+                            Self::save_vault_to_disk(session);
+                            session.vault_error = None;
                         }
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://vault", None);
+            }
+            "vault-remove" => {
+                let id = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "id")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                {
+                    let mut guard = SESSION.lock().unwrap();
+                    if let Some(session) = guard.as_mut() {
+                        if session.vault_key.is_some() && !id.is_empty() {
+                            session.vault_entries.retain(|e| e.id != id);
+                            Self::save_vault_to_disk(session);
+                        }
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://vault", None);
+            }
+            "vault-reset" => {
+                {
+                    let mut guard = SESSION.lock().unwrap();
+                    if let Some(session) = guard.as_mut() {
+                        if let Some(prof) = session
+                            .workspace
+                            .active_profile()
+                            .filter(|p| !p.is_temporary)
+                        {
+                            let vp = session
+                                .data_dir
+                                .join("profiles")
+                                .join(&prof.id)
+                                .join("vault.enc");
+                            let _ = std::fs::remove_file(vp);
+                        }
+                        session.vault_key = None;
+                        session.vault_entries.clear();
+                        session.vault_error = None;
+                        session.config.vault.configured = false;
+                        session.config.vault.master_password_salt_hex = None;
+                        session.config.vault.master_password_verifier_hex = None;
+                        let _ = session.config.save_to_file(&session.config_path);
                     }
                 }
                 Self::load_url_into_active_viewport("panda://vault", None);
@@ -4165,10 +4680,69 @@ document.body&&document.body.appendChild(b);
                         } else {
                             session.config.general.news_enabled = true;
                             session.config.apply_setting("general.news_category", &cat);
-                            session.news_items =
-                                fetch_news_sync(&session.config.general.news_category, 6);
+                            session.news_items = fetch_news_cached(
+                                &session.config.general.news_category,
+                                &session.config.general.news_language,
+                                24,
+                                false,
+                            );
                         }
                         let _ = session.config.save_to_file(&session.config_path);
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://newtab", None);
+            }
+            "news-lang" => {
+                let lang = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "lang")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                {
+                    let mut guard = SESSION.lock().unwrap();
+                    if let Some(session) = guard.as_mut() {
+                        session.config.apply_setting("general.news_language", &lang);
+                        if session.config.general.news_enabled {
+                            session.news_items = fetch_news_cached(
+                                &session.config.general.news_category,
+                                &session.config.general.news_language,
+                                24,
+                                false,
+                            );
+                        }
+                        let _ = session.config.save_to_file(&session.config_path);
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://newtab", None);
+            }
+            "news-activate" => {
+                {
+                    let mut guard = SESSION.lock().unwrap();
+                    if let Some(session) = guard.as_mut() {
+                        session.config.general.news_enabled = true;
+                        session.news_items = fetch_news_cached(
+                            &session.config.general.news_category,
+                            &session.config.general.news_language,
+                            24,
+                            false,
+                        );
+                        let _ = session.config.save_to_file(&session.config_path);
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://newtab", None);
+            }
+            "news-refresh" => {
+                {
+                    let mut guard = SESSION.lock().unwrap();
+                    if let Some(session) = guard.as_mut() {
+                        if session.config.general.news_enabled {
+                            session.news_items = fetch_news_cached(
+                                &session.config.general.news_category,
+                                &session.config.general.news_language,
+                                24,
+                                true,
+                            );
+                        }
                     }
                 }
                 Self::load_url_into_active_viewport("panda://newtab", None);
@@ -4343,6 +4917,17 @@ document.body&&document.body.appendChild(b);
             webkit.decision_use(decision_handle);
             return 0;
         }
+        if (uri.starts_with("http://") || uri.starts_with("https://"))
+            && is_dangerous_download_url(&uri)
+        {
+            webkit.decision_ignore(decision_handle);
+            eprintln!(
+                "🛡️ Anti-Drive-By Download: bloccato eseguibile/script automatico ({})",
+                uri
+            );
+            Self::navigate_to("panda://downloads");
+            return 1;
+        }
         if uri.starts_with("http://") || uri.starts_with("https://") {
             let blocked_by_ext = {
                 let mut guard = SESSION.lock().unwrap();
@@ -4476,14 +5061,65 @@ document.body&&document.body.appendChild(b);
     }
 
     fn popdown_menu() {
-        let pop = Self::shell_handles().popover;
-        if pop.is_null() {
-            return;
-        }
+        let handles = Self::shell_handles();
         let guard = SESSION.lock().unwrap();
         if let Some(session) = guard.as_ref() {
-            unsafe { (session.gtk.gtk_popover_popdown)(pop) };
+            if !handles.popover.is_null() {
+                unsafe { (session.gtk.gtk_popover_popdown)(handles.popover) };
+            }
+            if !handles.site_popover.is_null() {
+                unsafe { (session.gtk.gtk_popover_popdown)(handles.site_popover) };
+            }
         }
+    }
+
+    fn save_vault_to_disk(session: &BrowserSession) {
+        let Some(ref key) = session.vault_key else {
+            return;
+        };
+        let Some(prof) = session
+            .workspace
+            .active_profile()
+            .filter(|p| !p.is_temporary)
+        else {
+            return;
+        };
+        let Ok(json) = serde_json::to_vec(&session.vault_entries) else {
+            return;
+        };
+        let mut nonce = [0u8; NONCE_LEN];
+        generate_random_bytes(&mut nonce);
+        let ct = encrypt_profile_data(key, &json, &nonce);
+        let mut blob = Vec::with_capacity(NONCE_LEN + ct.len());
+        blob.extend_from_slice(&nonce);
+        blob.extend_from_slice(&ct);
+        let vp = session
+            .data_dir
+            .join("profiles")
+            .join(&prof.id)
+            .join("vault.enc");
+        if let Some(parent) = vp.parent() {
+            let _ = std::fs::create_dir_all(parent);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        if std::fs::write(&vp, blob).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&vp, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+
+    fn chrono_fallback_id() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(1)
     }
 
     fn create_and_activate_profile_with_target(
@@ -5040,19 +5676,23 @@ document.body&&document.body.appendChild(b);
                 Some(s) => s,
                 None => return,
             };
-            let mut use_wk = false;
-            if let (Some(webview), Some(webkit)) = (webview_opt, session.webkit.as_ref()) {
-                if let Some(cur) = webkit.current_uri(webview) {
-                    if !cur.starts_with("http://localhost") && session.history_idx == 0 {
-                        use_wk = true;
-                    }
+            let wk_can = match (webview_opt, session.webkit.as_ref()) {
+                (Some(wv), Some(wk)) => {
+                    let is_local = wk
+                        .current_uri(wv)
+                        .map(|u| u.starts_with("http://localhost"))
+                        .unwrap_or(false);
+                    !is_local && wk.can_go_back(wv)
                 }
-            }
-            if !use_wk && session.history_idx > 0 {
+                _ => false,
+            };
+            if wk_can {
+                (None, true)
+            } else if session.history_idx > 0 {
                 session.history_idx -= 1;
                 (Some(session.history[session.history_idx].clone()), false)
             } else {
-                (None, use_wk)
+                (None, false)
             }
         };
 
@@ -5081,21 +5721,40 @@ document.body&&document.body.appendChild(b);
 
     unsafe extern "C" fn on_forward_clicked(_w: *mut c_void, _d: *mut c_void) {
         let webview_opt = Self::shell_handles().webview;
-        let fallback_url = {
+        let (fallback_url, should_go_webkit) = {
             let mut guard = SESSION.lock().unwrap();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
             };
-            if session.history_idx + 1 < session.history.len() {
+            let wk_can = match (webview_opt, session.webkit.as_ref()) {
+                (Some(wv), Some(wk)) => {
+                    let is_local = wk
+                        .current_uri(wv)
+                        .map(|u| u.starts_with("http://localhost"))
+                        .unwrap_or(false);
+                    !is_local && wk.can_go_forward(wv)
+                }
+                _ => false,
+            };
+            if wk_can {
+                (None, true)
+            } else if session.history_idx + 1 < session.history.len() {
                 session.history_idx += 1;
-                Some(session.history[session.history_idx].clone())
+                (Some(session.history[session.history_idx].clone()), false)
             } else {
-                None
+                (None, false)
             }
         };
 
-        if let Some(url) = fallback_url {
+        if should_go_webkit {
+            if let Some(webview) = webview_opt {
+                let guard = SESSION.lock().unwrap();
+                if let Some(webkit) = guard.as_ref().and_then(|s| s.webkit.as_ref()) {
+                    webkit.go_forward(webview);
+                }
+            }
+        } else if let Some(url) = fallback_url {
             let cfg = {
                 let mut guard = SESSION.lock().unwrap();
                 let s = guard.as_mut().unwrap();
@@ -5108,11 +5767,132 @@ document.body&&document.body.appendChild(b);
             Self::apply_theme_css(&cfg, &url);
             Self::rebuild_tabs_ui();
             Self::load_url_into_active_viewport(&url, None);
-        } else if let Some(webview) = webview_opt {
-            let guard = SESSION.lock().unwrap();
-            if let Some(webkit) = guard.as_ref().and_then(|s| s.webkit.as_ref()) {
-                webkit.go_forward(webview);
+        }
+    }
+
+    fn sync_webview_uri_to_bar(record_visit: bool) {
+        let handles = Self::shell_handles();
+        let Some(webview) = handles.webview else {
+            return;
+        };
+        let (uri_opt, gtk, cfg_opt) = {
+            let mut guard = SESSION.lock().unwrap();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let uri_opt = session
+                .webkit
+                .as_ref()
+                .and_then(|wk| wk.current_uri(webview));
+            let Some(uri) = uri_opt else {
+                return;
+            };
+            if uri.is_empty()
+                || uri == "about:blank"
+                || uri.starts_with("http://localhost")
+                || uri.starts_with("panda://action/")
+            {
+                return;
             }
+            let changed = session.last_loaded_url != uri;
+            session.last_loaded_url = uri.clone();
+            if let Some(tab) = session.tabs.get_mut(session.active_tab_idx) {
+                if tab.current_url != uri {
+                    tab.current_url = uri.clone();
+                    tab.title = Self::tab_title_for_url(&uri);
+                }
+            }
+            if record_visit && (uri.starts_with("http://") || uri.starts_with("https://")) {
+                session.workspace.record_site_visit(&uri);
+                if !session
+                    .workspace
+                    .active_profile()
+                    .map(|p| p.is_temporary)
+                    .unwrap_or(true)
+                {
+                    let _ = session.workspace.save_to_file(&session.workspace_path);
+                }
+            }
+            Self::refresh_backend_injections(session, &uri);
+            (
+                Some(uri),
+                session.gtk,
+                if changed {
+                    Some(session.config.clone())
+                } else {
+                    None
+                },
+            )
+        };
+
+        if let Some(uri) = uri_opt {
+            if !handles.entry.is_null() && !ENTRY_FOCUSED.load(Ordering::SeqCst) {
+                if let Ok(c_u) = CString::new(uri.as_str()) {
+                    unsafe { (gtk.gtk_entry_set_text)(handles.entry, c_u.as_ptr()) };
+                }
+            }
+            Self::update_lock_icon(gtk, &uri);
+            let show_web_actions =
+                !handles.webapp_mode && (uri.starts_with("http://") || uri.starts_with("https://"));
+            unsafe {
+                if !handles.webapp_install_btn.is_null() {
+                    (gtk.gtk_widget_set_visible)(
+                        handles.webapp_install_btn,
+                        if show_web_actions { 1 } else { 0 },
+                    );
+                }
+                if !handles.translate_btn.is_null() {
+                    (gtk.gtk_widget_set_visible)(
+                        handles.translate_btn,
+                        if show_web_actions { 1 } else { 0 },
+                    );
+                }
+            }
+            if let Some(cfg) = cfg_opt {
+                Self::apply_theme_css(&cfg, &uri);
+                Self::rebuild_tabs_ui();
+            }
+        }
+    }
+
+    unsafe extern "C" fn on_webview_uri_changed(
+        _webview: *mut c_void,
+        _pspec: *mut c_void,
+        _user_data: *mut c_void,
+    ) {
+        Self::sync_webview_uri_to_bar(false);
+    }
+
+    unsafe extern "C" fn on_webview_load_changed(
+        _webview: *mut c_void,
+        load_event: c_int,
+        _user_data: *mut c_void,
+    ) {
+        // WEBKIT_LOAD_FINISHED = 3
+        if load_event == 3 {
+            Self::sync_webview_uri_to_bar(true);
+        }
+    }
+
+    unsafe extern "C" fn on_mouse_button_press(
+        _widget: *mut c_void,
+        event: *mut c_void,
+        _user_data: *mut c_void,
+    ) -> c_int {
+        if event.is_null() {
+            return 0;
+        }
+        let btn = (*(event as *const GdkEventButtonHeader)).button;
+        match btn {
+            8 => {
+                Self::on_back_clicked(ptr::null_mut(), ptr::null_mut());
+                1
+            }
+            9 => {
+                Self::on_forward_clicked(ptr::null_mut(), ptr::null_mut());
+                1
+            }
+            _ => 0,
         }
     }
 
@@ -5153,6 +5933,584 @@ document.body&&document.body.appendChild(b);
     unsafe extern "C" fn on_tab_settings_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::popdown_menu();
         Self::navigate_to("panda://settings");
+    }
+
+    unsafe extern "C" fn on_menu_new_window_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+    }
+
+    unsafe extern "C" fn on_history_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        Self::navigate_to("panda://history");
+    }
+
+    unsafe extern "C" fn on_bookmarks_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        Self::navigate_to("panda://bookmarks");
+    }
+
+    unsafe extern "C" fn on_clear_browsing_data_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        let handles = Self::shell_handles();
+        {
+            let mut guard = SESSION.lock().unwrap();
+            if let Some(session) = guard.as_mut() {
+                if let Some(prof) = session.workspace.active_profile_mut() {
+                    prof.visited_sites.clear();
+                }
+                let _ = session.workspace.save_to_file(&session.workspace_path);
+                if let Some(ref webkit) = session.webkit {
+                    if let Some(ctx) = handles.current_context.or_else(|| webkit.default_context())
+                    {
+                        webkit.clear_context_cache(ctx);
+                    }
+                }
+                MustMemoryManager::compact_host_heap();
+            }
+        }
+        Self::navigate_to("panda://newtab");
+    }
+
+    unsafe extern "C" fn on_menu_fullscreen_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        Self::toggle_fullscreen();
+    }
+
+    unsafe extern "C" fn on_menu_print_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        Self::run_javascript_on_webview("window.print();");
+    }
+
+    unsafe extern "C" fn on_menu_find_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        if let Some(query) = Self::prompt_text_dialog("Trova nella pagina", "Testo da cercare...") {
+            let escaped = query.replace('\\', "\\\\").replace('\'', "\\'");
+            Self::run_javascript_on_webview(&format!("window.find('{}');", escaped));
+        }
+    }
+
+    unsafe extern "C" fn on_guide_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        Self::navigate_to("panda://about");
+    }
+
+    unsafe fn make_site_nav_row(
+        gtk: GtkSymbols,
+        icon_name: &str,
+        title: &str,
+        trailing: &str,
+    ) -> *mut c_void {
+        Self::make_menu_row(&gtk, icon_name, title, trailing)
+    }
+
+    fn site_perm_for_index(idx: usize) -> PermissionType {
+        match idx {
+            0 => PermissionType::Geolocation,
+            1 => PermissionType::Notifications,
+            2 => PermissionType::Camera,
+            _ => PermissionType::Microphone,
+        }
+    }
+
+    unsafe fn rebuild_site_popover_views() {
+        let handles = Self::shell_handles();
+        if handles.site_main_box.is_null() || handles.site_sec_box.is_null() {
+            return;
+        }
+        let (gtk, cur_url, origin, host_label, perms_snapshot, is_lockdown, sandbox_label) = {
+            let guard = SESSION.lock().unwrap();
+            let Some(session) = guard.as_ref() else {
+                return;
+            };
+            let url = session
+                .tabs
+                .get(session.active_tab_idx)
+                .map(|t| t.current_url.clone())
+                .unwrap_or_else(|| "panda://newtab".to_string());
+            let (origin, host) = if let Ok(p) = url::Url::parse(&url) {
+                if p.scheme() == "https" || p.scheme() == "http" {
+                    let h = p.host_str().unwrap_or("Sito web").to_string();
+                    (
+                        format!("{}://{}", p.scheme(), h.to_lowercase()),
+                        h.trim_start_matches("www.").to_string(),
+                    )
+                } else {
+                    (url.clone(), "IlPanda (Interno)".to_string())
+                }
+            } else {
+                (url.clone(), "IlPanda".to_string())
+            };
+            let pmap = session
+                .permissions_map
+                .get(&origin)
+                .cloned()
+                .unwrap_or_default();
+            (
+                session.gtk,
+                url,
+                origin,
+                host,
+                pmap,
+                session.config.privacy.security_profile == WebSecurityProfile::Lockdown,
+                session.sandbox_report.status_label.clone(),
+            )
+        };
+
+        Self::clear_container(gtk, handles.site_main_box);
+        Self::clear_container(gtk, handles.site_sec_box);
+
+        let is_https = cur_url.starts_with("https://");
+        let is_http = cur_url.starts_with("http://");
+
+        // Header Row (Domain + Close X)
+        let hdr = (gtk.gtk_box_new)(0, 6);
+        let c_host =
+            CString::new(host_label.as_str()).unwrap_or_else(|_| CString::new("Sito").unwrap());
+        let title_lbl = (gtk.gtk_label_new)(c_host.as_ptr());
+        (gtk.gtk_label_set_xalign)(title_lbl, 0.0);
+        let t_ctx = (gtk.gtk_widget_get_style_context)(title_lbl);
+        if !t_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                t_ctx,
+                b"must-site-title\0".as_ptr() as *const c_char,
+            );
+        }
+        let close_btn = Self::make_sym_btn(&gtk, "window-close-symbolic", "Chiudi");
+        (gtk.gtk_box_pack_start)(hdr, title_lbl, 1, 1, 4);
+        (gtk.gtk_box_pack_end)(hdr, close_btn, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(handles.site_main_box, hdr, 0, 0, 2);
+        (gtk.g_signal_connect_data)(
+            close_btn,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_site_close_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+
+        let (sec_icon, sec_label) = if is_http {
+            ("channel-insecure-symbolic", "Connessione non sicura (HTTP)")
+        } else if is_https {
+            ("channel-secure-symbolic", "La connessione \u{00E8} sicura")
+        } else {
+            (
+                "channel-secure-symbolic",
+                "Pagina interna protetta (Zero-Egress)",
+            )
+        };
+        let sec_row = Self::make_site_nav_row(gtk, sec_icon, sec_label, "\u{203A}");
+        (gtk.gtk_box_pack_start)(handles.site_main_box, sec_row, 0, 0, 0);
+        (gtk.g_signal_connect_data)(
+            sec_row,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_site_sec_open_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        Self::add_menu_sep(&gtk, handles.site_main_box);
+
+        // Permission switches (Image 1)
+        let perm_items: &[(usize, &str, &str)] = &[
+            (0, "mark-location-symbolic", "Posizione"),
+            (1, "preferences-system-notifications-symbolic", "Notifiche"),
+            (2, "camera-web-symbolic", "Fotocamera"),
+            (3, "audio-input-microphone-symbolic", "Microfono"),
+        ];
+        SITE_PERMS_UPDATING.store(true, Ordering::SeqCst);
+        for &(idx, ico, lbl_txt) in perm_items {
+            let ptype = Self::site_perm_for_index(idx);
+            let cur_state = perms_snapshot
+                .get(&ptype)
+                .cloned()
+                .unwrap_or(PermissionState::SimulatedFake);
+            let is_allowed = matches!(
+                cur_state,
+                PermissionState::AlwaysAllow | PermissionState::AllowOnce
+            );
+            let sub_txt = match cur_state {
+                PermissionState::AlwaysAllow => "Autorizzazione consentita",
+                PermissionState::AllowOnce => "Consentita per questa visita",
+                PermissionState::TemporarySession
+                | PermissionState::TemporaryOneHour
+                | PermissionState::TemporaryActiveTabOnly(_) => "Consentita temporaneamente",
+                PermissionState::AskEveryTime => "Chiedi ogni volta",
+                PermissionState::AlwaysDeny => "Autorizzazione negata",
+                PermissionState::SimulatedFake => "Autorizzazione negata (Simula dati falsi)",
+            };
+
+            let prow = (gtk.gtk_box_new)(0, 8);
+            let p_ico = (gtk.gtk_image_new_from_icon_name)(CString::new(ico).unwrap().as_ptr(), 1);
+            let txt_col = (gtk.gtk_box_new)(1, 1);
+            let l1 = (gtk.gtk_label_new)(CString::new(lbl_txt).unwrap().as_ptr());
+            (gtk.gtk_label_set_xalign)(l1, 0.0);
+            let l2 = (gtk.gtk_label_new)(CString::new(sub_txt).unwrap().as_ptr());
+            (gtk.gtk_label_set_xalign)(l2, 0.0);
+            let l2_ctx = (gtk.gtk_widget_get_style_context)(l2);
+            if !l2_ctx.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    l2_ctx,
+                    b"must-site-sub\0".as_ptr() as *const c_char,
+                );
+            }
+            (gtk.gtk_box_pack_start)(txt_col, l1, 0, 0, 0);
+            (gtk.gtk_box_pack_start)(txt_col, l2, 0, 0, 0);
+            (gtk.gtk_box_pack_start)(prow, p_ico, 0, 0, 4);
+            (gtk.gtk_box_pack_start)(prow, txt_col, 1, 1, 2);
+
+            if let (Some(sw_new), Some(sw_set)) = (gtk.gtk_switch_new, gtk.gtk_switch_set_active) {
+                let sw = sw_new();
+                sw_set(sw, if is_allowed { 1 } else { 0 });
+                (gtk.gtk_widget_set_valign)(sw, 3);
+                (gtk.gtk_box_pack_end)(prow, sw, 0, 0, 2);
+                (gtk.g_signal_connect_data)(
+                    sw,
+                    b"notify::active\0".as_ptr() as *const c_char,
+                    std::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+                        unsafe extern "C" fn(*mut c_void, *mut c_void),
+                    >(Self::on_site_perm_switch_toggled),
+                    idx as *mut c_void,
+                    ptr::null_mut(),
+                    0,
+                );
+            }
+            (gtk.gtk_box_pack_start)(handles.site_main_box, prow, 0, 0, 3);
+        }
+        SITE_PERMS_UPDATING.store(false, Ordering::SeqCst);
+
+        let reset_btn = (gtk.gtk_button_new_with_label)(
+            b"Reimposta le autorizzazioni\0".as_ptr() as *const c_char
+        );
+        let rb_ctx = (gtk.gtk_widget_get_style_context)(reset_btn);
+        if !rb_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                rb_ctx,
+                b"must-site-pill-btn\0".as_ptr() as *const c_char,
+            );
+        }
+        (gtk.gtk_box_pack_start)(handles.site_main_box, reset_btn, 0, 0, 4);
+        (gtk.g_signal_connect_data)(
+            reset_btn,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_site_perms_reset_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+
+        Self::add_menu_sep(&gtk, handles.site_main_box);
+        let cookies_row = Self::make_site_nav_row(
+            gtk,
+            "drive-harddisk-symbolic",
+            "Cookie e dati dei siti",
+            "\u{203A}",
+        );
+        let site_set_row = Self::make_site_nav_row(
+            gtk,
+            "emblem-system-symbolic",
+            "Impostazioni sito",
+            "\u{2197}",
+        );
+        (gtk.gtk_box_pack_start)(handles.site_main_box, cookies_row, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(handles.site_main_box, site_set_row, 0, 0, 0);
+        (gtk.g_signal_connect_data)(
+            cookies_row,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_site_cookies_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            site_set_row,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_site_settings_open_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+
+        // Security Sub-View (Image 2)
+        let shdr = (gtk.gtk_box_new)(0, 6);
+        let back_btn = Self::make_sym_btn(&gtk, "go-previous-symbolic", "Indietro");
+        let st_col = (gtk.gtk_box_new)(1, 1);
+        let s_title = (gtk.gtk_label_new)(b"Sicurezza\0".as_ptr() as *const c_char);
+        (gtk.gtk_label_set_xalign)(s_title, 0.0);
+        let s_ctx = (gtk.gtk_widget_get_style_context)(s_title);
+        if !s_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                s_ctx,
+                b"must-site-title\0".as_ptr() as *const c_char,
+            );
+        }
+        let s_dom = (gtk.gtk_label_new)(c_host.as_ptr());
+        (gtk.gtk_label_set_xalign)(s_dom, 0.0);
+        let sd_ctx = (gtk.gtk_widget_get_style_context)(s_dom);
+        if !sd_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(sd_ctx, b"must-site-sub\0".as_ptr() as *const c_char);
+        }
+        (gtk.gtk_box_pack_start)(st_col, s_title, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(st_col, s_dom, 0, 0, 0);
+        let s_close = Self::make_sym_btn(&gtk, "window-close-symbolic", "Chiudi");
+        (gtk.gtk_box_pack_start)(shdr, back_btn, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(shdr, st_col, 1, 1, 2);
+        (gtk.gtk_box_pack_end)(shdr, s_close, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(handles.site_sec_box, shdr, 0, 0, 2);
+        (gtk.g_signal_connect_data)(
+            back_btn,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_site_sec_back_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            s_close,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_site_close_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        Self::add_menu_sep(&gtk, handles.site_sec_box);
+
+        let desc_msg = if is_http {
+            "Connessione in chiaro HTTP: i dati inviati su questa pagina non sono cifrati."
+        } else if is_https {
+            "Le tue informazioni (ad esempio password o numeri di carta di credito) restano private quando vengono inviate a questo sito."
+        } else {
+            "Pagina interna generata localmente da IlPanda (Zero-Egress)."
+        };
+        let sec_body = (gtk.gtk_box_new)(0, 8);
+        let lock_big =
+            (gtk.gtk_image_new_from_icon_name)(CString::new(sec_icon).unwrap().as_ptr(), 1);
+        let sec_txt_col = (gtk.gtk_box_new)(1, 4);
+        let st_head = (gtk.gtk_label_new)(CString::new(sec_label).unwrap().as_ptr());
+        (gtk.gtk_label_set_xalign)(st_head, 0.0);
+        let st_desc = (gtk.gtk_label_new)(CString::new(desc_msg).unwrap().as_ptr());
+        (gtk.gtk_label_set_xalign)(st_desc, 0.0);
+        let td_ctx = (gtk.gtk_widget_get_style_context)(st_desc);
+        if !td_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(td_ctx, b"must-site-sub\0".as_ptr() as *const c_char);
+        }
+        (gtk.gtk_box_pack_start)(sec_txt_col, st_head, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(sec_txt_col, st_desc, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(sec_body, lock_big, 0, 0, 4);
+        (gtk.gtk_box_pack_start)(sec_body, sec_txt_col, 1, 1, 2);
+        (gtk.gtk_box_pack_start)(handles.site_sec_box, sec_body, 0, 0, 4);
+
+        Self::add_menu_sep(&gtk, handles.site_sec_box);
+        let cert_detail = format!(
+            "Origine: {} | TLS Strict: FAIL | Motore: {} | Sandbox: {}",
+            origin,
+            if is_lockdown {
+                "Must Lockdown No-JIT"
+            } else {
+                "WebKit Hardened"
+            },
+            sandbox_label
+        );
+        let cert_lbl = (gtk.gtk_label_new)(
+            CString::new(cert_detail)
+                .unwrap_or_else(|_| CString::new("TLS attivo").unwrap())
+                .as_ptr(),
+        );
+        (gtk.gtk_label_set_xalign)(cert_lbl, 0.0);
+        let cl_ctx = (gtk.gtk_widget_get_style_context)(cert_lbl);
+        if !cl_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(cl_ctx, b"must-site-sub\0".as_ptr() as *const c_char);
+        }
+        let cert_row = Self::make_site_nav_row(
+            gtk,
+            "application-certificate-symbolic",
+            "Dettagli certificato",
+            "\u{2197}",
+        );
+        (gtk.gtk_box_pack_start)(handles.site_sec_box, cert_row, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(handles.site_sec_box, cert_lbl, 0, 0, 2);
+        (gtk.g_signal_connect_data)(
+            cert_row,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_site_settings_open_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+
+        (gtk.gtk_widget_show_all)(handles.site_main_box);
+        (gtk.gtk_widget_show_all)(handles.site_sec_box);
+        (gtk.gtk_widget_set_visible)(handles.site_main_box, 1);
+        (gtk.gtk_widget_set_visible)(handles.site_sec_box, 0);
+    }
+
+    unsafe extern "C" fn on_site_info_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::rebuild_site_popover_views();
+        let pop = Self::shell_handles().site_popover;
+        if pop.is_null() {
+            Self::navigate_to("panda://permissions");
+            return;
+        }
+        let guard = SESSION.lock().unwrap();
+        if let Some(session) = guard.as_ref() {
+            (session.gtk.gtk_popover_popup)(pop);
+        }
+    }
+
+    unsafe extern "C" fn on_site_sec_open_clicked(_w: *mut c_void, _d: *mut c_void) {
+        let handles = Self::shell_handles();
+        let gtk = {
+            let guard = SESSION.lock().unwrap();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return,
+            }
+        };
+        if !handles.site_main_box.is_null() {
+            (gtk.gtk_widget_set_visible)(handles.site_main_box, 0);
+        }
+        if !handles.site_sec_box.is_null() {
+            (gtk.gtk_widget_set_visible)(handles.site_sec_box, 1);
+        }
+    }
+
+    unsafe extern "C" fn on_site_sec_back_clicked(_w: *mut c_void, _d: *mut c_void) {
+        let handles = Self::shell_handles();
+        let gtk = {
+            let guard = SESSION.lock().unwrap();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return,
+            }
+        };
+        if !handles.site_sec_box.is_null() {
+            (gtk.gtk_widget_set_visible)(handles.site_sec_box, 0);
+        }
+        if !handles.site_main_box.is_null() {
+            (gtk.gtk_widget_set_visible)(handles.site_main_box, 1);
+        }
+    }
+
+    unsafe extern "C" fn on_site_perm_switch_toggled(
+        sw: *mut c_void,
+        _pspec: *mut c_void,
+        data: *mut c_void,
+    ) {
+        if SITE_PERMS_UPDATING.load(Ordering::SeqCst) {
+            return;
+        }
+        let idx = data as usize;
+        let ptype = Self::site_perm_for_index(idx);
+        let active = {
+            let mut guard = SESSION.lock().unwrap();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let is_on = session
+                .gtk
+                .gtk_switch_get_active
+                .map(|f| f(sw) != 0)
+                .unwrap_or(false);
+            let url = session
+                .tabs
+                .get(session.active_tab_idx)
+                .map(|t| t.current_url.clone())
+                .unwrap_or_default();
+            let origin = url::Url::parse(&url)
+                .ok()
+                .and_then(|p| {
+                    p.host_str()
+                        .map(|h| format!("{}://{}", p.scheme(), h.to_lowercase()))
+                })
+                .unwrap_or(url);
+            let new_state = if is_on {
+                PermissionState::AlwaysAllow
+            } else {
+                PermissionState::AlwaysDeny
+            };
+            session
+                .permissions_map
+                .entry(origin)
+                .or_default()
+                .insert(ptype, new_state);
+            if let Some(prof) = session
+                .workspace
+                .active_profile()
+                .filter(|p| !p.is_temporary)
+            {
+                let p_path = session
+                    .data_dir
+                    .join("profiles")
+                    .join(&prof.id)
+                    .join("permissions.json");
+                let _ = PermissionInterceptor::save_disk_sync(&p_path, &session.permissions_map);
+            }
+            is_on
+        };
+        let _ = active;
+    }
+
+    unsafe extern "C" fn on_site_perms_reset_clicked(_w: *mut c_void, _d: *mut c_void) {
+        {
+            let mut guard = SESSION.lock().unwrap();
+            if let Some(session) = guard.as_mut() {
+                let url = session
+                    .tabs
+                    .get(session.active_tab_idx)
+                    .map(|t| t.current_url.clone())
+                    .unwrap_or_default();
+                let origin = url::Url::parse(&url)
+                    .ok()
+                    .and_then(|p| {
+                        p.host_str()
+                            .map(|h| format!("{}://{}", p.scheme(), h.to_lowercase()))
+                    })
+                    .unwrap_or(url);
+                session.permissions_map.remove(&origin);
+                if let Some(prof) = session
+                    .workspace
+                    .active_profile()
+                    .filter(|p| !p.is_temporary)
+                {
+                    let p_path = session
+                        .data_dir
+                        .join("profiles")
+                        .join(&prof.id)
+                        .join("permissions.json");
+                    let _ =
+                        PermissionInterceptor::save_disk_sync(&p_path, &session.permissions_map);
+                }
+            }
+        }
+        Self::rebuild_site_popover_views();
+    }
+
+    unsafe extern "C" fn on_site_cookies_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        let handles = Self::shell_handles();
+        {
+            let guard = SESSION.lock().unwrap();
+            if let Some(session) = guard.as_ref() {
+                if let Some(ref webkit) = session.webkit {
+                    if let Some(ctx) = handles.current_context.or_else(|| webkit.default_context())
+                    {
+                        webkit.clear_context_cache(ctx);
+                    }
+                }
+            }
+        }
+        Self::navigate_to("panda://permissions");
+    }
+
+    unsafe extern "C" fn on_site_settings_open_clicked(w: *mut c_void, d: *mut c_void) {
+        Self::on_permissions_clicked(w, d);
+    }
+
+    unsafe extern "C" fn on_site_close_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
     }
 
     unsafe extern "C" fn on_permissions_clicked(_w: *mut c_void, _d: *mut c_void) {
@@ -5258,6 +6616,7 @@ document.body&&document.body.appendChild(b);
         Self::navigate_to("panda://downloads");
     }
 
+    #[allow(dead_code)]
     unsafe extern "C" fn on_pip_menu_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::popdown_menu();
         Self::trigger_pip();
@@ -5670,8 +7029,22 @@ document.body&&document.body.appendChild(b);
                 0x6e | 0x4e => {
                     if shift {
                         Self::on_create_temp_profile_clicked(ptr::null_mut(), ptr::null_mut());
-                        return 1;
+                    } else {
+                        Self::on_menu_new_window_clicked(ptr::null_mut(), ptr::null_mut());
                     }
+                    return 1;
+                }
+                0x70 | 0x50 => {
+                    Self::on_menu_print_clicked(ptr::null_mut(), ptr::null_mut());
+                    return 1;
+                }
+                0x66 | 0x46 => {
+                    Self::on_menu_find_clicked(ptr::null_mut(), ptr::null_mut());
+                    return 1;
+                }
+                0xffff if shift => {
+                    Self::on_clear_browsing_data_clicked(ptr::null_mut(), ptr::null_mut());
+                    return 1;
                 }
                 0x62 | 0x42 => {
                     Self::toggle_sidebar_shortcut();
@@ -5879,6 +7252,7 @@ document.body&&document.body.appendChild(b);
         }
     }
 
+    #[allow(dead_code)]
     unsafe extern "C" fn on_kofi_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::popdown_menu();
         Self::navigate_to(KOFI_URL);

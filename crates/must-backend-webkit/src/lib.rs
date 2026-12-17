@@ -145,6 +145,10 @@ impl WebKitAdapter {
         self.runtime.apply_memory_pressure_settings(limit_mb);
     }
 
+    pub fn apply_security_profile(&self, lockdown: bool) {
+        self.runtime.apply_security_profile(lockdown);
+    }
+
     pub fn default_context(&self) -> Option<WebContextHandle> {
         self.runtime.default_context()
     }
@@ -204,12 +208,25 @@ impl WebKitAdapter {
         normalized_user_agent: Option<String>,
         zoom_percent: u16,
     ) {
+        self.apply_view_settings_hardened(view, normalized_user_agent, zoom_percent, false, true);
+    }
+
+    pub fn apply_view_settings_hardened(
+        &self,
+        view: WebViewHandle,
+        normalized_user_agent: Option<String>,
+        zoom_percent: u16,
+        lockdown_mode: bool,
+        block_webrtc: bool,
+    ) {
         self.runtime.apply_view_settings(
             view,
             &WebViewSettingsConfig {
                 normalized_user_agent,
                 zoom_percent,
                 force_software_compositing: self.hooks.force_software_compositing,
+                lockdown_mode,
+                block_webrtc,
             },
         );
     }
@@ -255,6 +272,14 @@ impl WebKitAdapter {
 
     pub fn go_forward(&self, view: WebViewHandle) {
         self.runtime.go_forward(view);
+    }
+
+    pub fn can_go_back(&self, view: WebViewHandle) -> bool {
+        self.runtime.can_go_back(view)
+    }
+
+    pub fn can_go_forward(&self, view: WebViewHandle) -> bool {
+        self.runtime.can_go_forward(view)
     }
 
     pub fn reload(&self, view: WebViewHandle) {

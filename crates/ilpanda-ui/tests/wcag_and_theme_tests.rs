@@ -48,10 +48,8 @@ fn test_internal_pages_and_kofi_link() {
     assert!(about.contains("non ancora sottoposta ad audit esterno"));
 
     let newtab = InternalPagesRenderer::render_page("panda://newtab");
-    assert!(newtab.contains("STATISTICHE"));
-    assert!(newtab.contains("Indicatori &amp; annunci bloccati"));
-    assert!(newtab.contains("Larghezza di banda risparmiata"));
-    assert!(newtab.contains("Tempo risparmiato"));
+    assert!(!newtab.contains("STATISTICHE"));
+    assert!(newtab.contains("Notizie dal mondo"));
     assert!(newtab.contains("Zero Egress"));
     assert!(!newtab.contains("images.unsplash.com"));
     assert!(newtab.contains("panda://settings"));
@@ -87,7 +85,10 @@ fn test_internal_pages_and_kofi_link() {
         title: "Notizia di prova Rust".to_string(),
         link: "https://example.org/news1".to_string(),
         source: "ANSA Tech".to_string(),
-        published: "".to_string(),
+        published: "Thu, 17 Dec 2026".to_string(),
+        image_url: Some("https://example.org/thumb.jpg".to_string()),
+        summary: "Dettagli architettura sicura.".to_string(),
+        category: "tecnologia".to_string(),
     }];
     let newtab_news = InternalPagesRenderer::render_full_context_v2(
         "panda://newtab",
@@ -157,6 +158,8 @@ fn test_internal_pages_and_kofi_link() {
     let onboarding = InternalPagesRenderer::render_page("panda://onboarding");
     assert!(onboarding.contains("Benvenuto in IlPanda"));
     assert!(onboarding.contains("onboarding-complete"));
+    assert!(onboarding.contains("Must Lockdown"));
+    assert!(onboarding.contains("Orizzontale"));
 
     let webapps_page = InternalPagesRenderer::render_page("panda://webapps");
     assert!(webapps_page.contains("WebApp"));
@@ -188,6 +191,7 @@ fn test_internal_pages_and_kofi_link() {
 
     let vault = InternalPagesRenderer::render_page("panda://vault");
     assert!(vault.contains("ChaCha20-Poly1305"));
+    assert!(vault.contains("vault-setup"));
 }
 
 #[test]

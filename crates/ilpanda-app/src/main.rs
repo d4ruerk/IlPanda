@@ -450,8 +450,8 @@ async fn test_ui_aesthetic_must_and_kofi() -> anyhow::Result<()> {
     assert!(about_html.contains("WebKit2GTK (transitorio"));
 
     let newtab_html = InternalPagesRenderer::render_page("panda://newtab");
-    assert!(newtab_html.contains("STATISTICHE"));
-    assert!(newtab_html.contains("Indicatori &amp; annunci bloccati"));
+    assert!(!newtab_html.contains("STATISTICHE"));
+    assert!(newtab_html.contains("Notizie dal mondo"));
     assert!(newtab_html.contains("Zero Egress"));
     assert!(!newtab_html.contains("images.unsplash.com"));
     assert!(!newtab_html.contains("https://duckduckgo.com"));

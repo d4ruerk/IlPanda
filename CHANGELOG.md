@@ -2,6 +2,14 @@
 
 All notable changes to **IlPanda** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/lang/en/).
 
+## [1.1.1] - 2026-12-17
+
+### New Features & Improvements
+- **Zero-Exploit Web Hardening & EU Compliance:** Added **Must Lockdown (No-JIT)** profile (`JSC_useJIT=0`, WebGL/WebAudio disabled), strict TLS fail policy (`WEBKIT_TLS_ERRORS_POLICY_FAIL`), WebRTC leak prevention, Anti-Drive-By executable download guard with Unix `0644` bit-stripping, and EU Cyber Resilience Act SBOM release generation (`crates/must-sys/src/webkit.rs`, `crates/ilpanda-core/src/downloads.rs`, `SECURITY.md`, `.github/workflows/release.yml`).
+- **Complete Navigation, Site Security Popover & Menu Bar:** Added Chrome-style Site Info & Security certificate popover (`panda://permissions` toggles + TLS details), dynamic URL bar synchronization (`notify::uri` + `load-changed`), mouse Back/Forward buttons (`8`/`9`), complete top-right application menu, and Horizontal/Vertical tab layout switching (`crates/ilpanda-app/src/gui.rs`, `crates/ilpanda-ui/src/lib.rs`).
+- **First-Run Onboarding, Working Vault & Shortcut Fixes:** Expanded first-run onboarding with Horizontal/Vertical bar layout, Search Engine, and Web Engine selectors; added full setup/unlock/reset/CRUD ChaCha20-Poly1305 Vault flows; fixed New Tab `+` shortcuts to append up to 16 distinct tiles (`crates/ilpanda-ui/src/lib.rs`, `crates/ilpanda-core/src/config.rs`, `crates/ilpanda-app/src/gui.rs`).
+- **Frame-Lag Removal & Global Scroll-Activated News Dock:** Removed stuttery panel/container animations and reload-on-toggle overhead in `panda://settings`, removed the `STATISTICHE` block, and added a full-width 9-category global RSS/Atom News magazine section with thumbnails, language editions, search filtering, mouse-wheel scroll activation, and 15-minute auto-refresh (`crates/ilpanda-core/src/news.rs`, `crates/ilpanda-ui/src/lib.rs`).
+
 ## [1.1.0] - 2026-12-17
 
 ### New Features & Improvements

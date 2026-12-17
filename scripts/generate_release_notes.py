@@ -118,6 +118,8 @@ def build_artifact_lines(artifacts_dir: Path | None) -> list[str]:
             )
         elif name == "SHA256SUMS.txt":
             lines.append(f"- **Checksums:** `{name}`")
+        elif "SBOM" in name:
+            lines.append(f"- **Software Bill of Materials (EU CRA):** `{name}`")
         else:
             lines.append(f"- **Package Asset:** `{name}`")
     return lines

@@ -66,6 +66,14 @@ struct WebKitFnTable {
         Option<unsafe extern "C" fn(*mut c_void, c_int)>,
     settings_set_enable_write_console_messages_to_stdout:
         Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    settings_set_enable_webrtc: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    settings_set_enable_webgl: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    settings_set_enable_webaudio: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    settings_set_enable_media_stream: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    web_context_set_tls_errors_policy: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    website_data_manager_set_tls_errors_policy: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    web_view_can_go_back: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+    web_view_can_go_forward: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
     memory_pressure_settings_new: Option<unsafe extern "C" fn() -> *mut c_void>,
     memory_pressure_settings_set_memory_limit: Option<unsafe extern "C" fn(*mut c_void, c_uint)>,
     memory_pressure_settings_set_conservative_threshold:
@@ -185,6 +193,8 @@ pub struct WebViewSettingsConfig {
     pub normalized_user_agent: Option<String>,
     pub zoom_percent: u16,
     pub force_software_compositing: bool,
+    pub lockdown_mode: bool,
+    pub block_webrtc: bool,
 }
 
 impl WebKitRuntime {
@@ -411,6 +421,38 @@ impl WebKitRuntime {
                     c"webkit_settings_set_enable_write_console_messages_to_stdout",
                     unsafe extern "C" fn(*mut c_void, c_int)
                 ),
+                settings_set_enable_webrtc: opt_fn!(
+                    c"webkit_settings_set_enable_webrtc",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                settings_set_enable_webgl: opt_fn!(
+                    c"webkit_settings_set_enable_webgl",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                settings_set_enable_webaudio: opt_fn!(
+                    c"webkit_settings_set_enable_webaudio",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                settings_set_enable_media_stream: opt_fn!(
+                    c"webkit_settings_set_enable_media_stream",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                web_context_set_tls_errors_policy: opt_fn!(
+                    c"webkit_web_context_set_tls_errors_policy",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                website_data_manager_set_tls_errors_policy: opt_fn!(
+                    c"webkit_website_data_manager_set_tls_errors_policy",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                web_view_can_go_back: opt_fn!(
+                    c"webkit_web_view_can_go_back",
+                    unsafe extern "C" fn(*mut c_void) -> c_int
+                ),
+                web_view_can_go_forward: opt_fn!(
+                    c"webkit_web_view_can_go_forward",
+                    unsafe extern "C" fn(*mut c_void) -> c_int
+                ),
                 memory_pressure_settings_new: opt_fn!(
                     c"webkit_memory_pressure_settings_new",
                     unsafe extern "C" fn() -> *mut c_void
@@ -477,6 +519,19 @@ impl WebKitRuntime {
         #[cfg(not(unix))]
         {
             None
+        }
+    }
+
+    /// Configures JavaScriptCore JIT hardening environment variables prior to WebProcess launch.
+    pub fn apply_security_profile(&self, lockdown: bool) {
+        if lockdown {
+            std::env::set_var("JSC_useJIT", "0");
+            std::env::set_var("JSC_useDFGJIT", "0");
+            std::env::set_var("JSC_useFTLJIT", "0");
+        } else {
+            std::env::remove_var("JSC_useJIT");
+            std::env::remove_var("JSC_useDFGJIT");
+            std::env::remove_var("JSC_useFTLJIT");
         }
     }
 
@@ -549,6 +604,10 @@ impl WebKitRuntime {
             return None;
         }
         // SAFETY: `dm` is a valid non-null `WebKitWebsiteDataManager`.
+        if let Some(set_tls) = self.fns.website_data_manager_set_tls_errors_policy {
+            unsafe { set_tls(dm, 1) };
+        }
+        // SAFETY: `dm` is a valid non-null `WebKitWebsiteDataManager`.
         WebContextHandle::from_raw(unsafe { ctx_new(dm) })
     }
 
@@ -570,6 +629,9 @@ impl WebKitRuntime {
             }
             if let Some(set_cm) = self.fns.web_context_set_cache_model {
                 set_cm(ctx.as_raw(), cache_model);
+            }
+            if let Some(set_tls) = self.fns.web_context_set_tls_errors_policy {
+                set_tls(ctx.as_raw(), 1);
             }
             if !inside_flatpak {
                 if let Some(set_sb) = self.fns.web_context_set_sandbox_enabled {
@@ -647,10 +709,34 @@ impl WebKitRuntime {
             let settings = (self.fns.web_view_get_settings)(view.as_raw());
             if !settings.is_null() {
                 (self.fns.settings_set_enable_page_cache)(settings, 0);
-                (self.fns.settings_set_enable_dns_prefetching)(settings, 1);
+                (self.fns.settings_set_enable_dns_prefetching)(
+                    settings,
+                    if cfg.lockdown_mode { 0 } else { 1 },
+                );
                 (self.fns.settings_set_enable_smooth_scrolling)(settings, 1);
                 if let Some(set_audit) = self.fns.settings_set_enable_hyperlink_auditing {
                     set_audit(settings, 0);
+                }
+                if let Some(set_rtc) = self.fns.settings_set_enable_webrtc {
+                    set_rtc(
+                        settings,
+                        if cfg.block_webrtc || cfg.lockdown_mode {
+                            0
+                        } else {
+                            1
+                        },
+                    );
+                }
+                if cfg.lockdown_mode {
+                    if let Some(set_gl) = self.fns.settings_set_enable_webgl {
+                        set_gl(settings, 0);
+                    }
+                    if let Some(set_audio) = self.fns.settings_set_enable_webaudio {
+                        set_audio(settings, 0);
+                    }
+                    if let Some(set_ms) = self.fns.settings_set_enable_media_stream {
+                        set_ms(settings, 0);
+                    }
                 }
                 if let (Some(set_ua), Some(ua)) = (
                     self.fns.settings_set_user_agent,
@@ -791,6 +877,24 @@ impl WebKitRuntime {
     pub fn go_forward(&self, view: WebViewHandle) {
         // SAFETY: `view.as_raw()` is a valid `WebKitWebView`.
         unsafe { (self.fns.web_view_go_forward)(view.as_raw()) };
+    }
+
+    pub fn can_go_back(&self, view: WebViewHandle) -> bool {
+        if let Some(f) = self.fns.web_view_can_go_back {
+            // SAFETY: `view.as_raw()` is a valid `WebKitWebView`.
+            unsafe { f(view.as_raw()) != 0 }
+        } else {
+            false
+        }
+    }
+
+    pub fn can_go_forward(&self, view: WebViewHandle) -> bool {
+        if let Some(f) = self.fns.web_view_can_go_forward {
+            // SAFETY: `view.as_raw()` is a valid `WebKitWebView`.
+            unsafe { f(view.as_raw()) != 0 }
+        } else {
+            false
+        }
     }
 
     pub fn reload(&self, view: WebViewHandle) {

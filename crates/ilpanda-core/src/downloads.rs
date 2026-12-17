@@ -610,6 +610,7 @@ impl DownloadManager {
                     .status();
                 match res {
                     Ok(st) if st.success() => {
+                        strip_execute_permissions(&dest);
                         let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
                         mgr.update_item(&id_c, |it| {
                             it.downloaded_bytes = size;
@@ -801,6 +802,52 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
+/// Detects potentially dangerous executable/script URLs or double extensions to protect
+/// users from drive-by download exploits when navigating the web.
+pub fn is_dangerous_download_url(raw_url: &str) -> bool {
+    let path = raw_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    const DANGEROUS_EXTS: &[&str] = &[
+        ".exe",
+        ".msi",
+        ".msix",
+        ".bat",
+        ".cmd",
+        ".ps1",
+        ".vbs",
+        ".vbe",
+        ".scr",
+        ".pif",
+        ".com",
+        ".hta",
+        ".cpl",
+        ".jar",
+        ".sh",
+        ".run",
+        ".bin",
+        ".appimage",
+        ".dmg",
+        ".pkg",
+    ];
+    DANGEROUS_EXTS.iter().any(|ext| path.ends_with(ext))
+}
+
+fn strip_execute_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
 fn probe_http_head(url: &str) -> (Option<u64>, bool) {
     let out = match Command::new("curl")
         .args(["-fsSIL", "--max-time", "10", url])
@@ -842,6 +889,7 @@ fn merge_parts(parts: &[PathBuf], dest: &Path) -> Result<u64, String> {
             total += n as u64;
         }
     }
+    strip_execute_permissions(dest);
     Ok(total)
 }
 

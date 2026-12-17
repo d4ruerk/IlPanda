@@ -78,6 +78,18 @@ fn test_persistent_and_temporary_profiles_workspaces_folders_bookmarks() {
 
     // Delete works for any profile including the last one
     let mut store_del = reloaded;
+    // Multiple distinct shortcuts must append cleanly without replacing slot 0
+    assert!(store_del.switch_profile(&work_prof_id));
+    let sc2 = store_del.add_shortcut("Mozilla", "https://www.mozilla.org");
+    let sc3 = store_del.add_shortcut("Arch", "https://archlinux.org");
+    {
+        let active = store_del.active_profile().unwrap();
+        assert_eq!(active.pinned_shortcuts.len(), 3);
+        assert_eq!(active.pinned_shortcuts[0].id, sc_id);
+        assert_eq!(active.pinned_shortcuts[1].id, sc2);
+        assert_eq!(active.pinned_shortcuts[2].id, sc3);
+    }
+
     assert!(store_del.delete_profile(&work_prof_id));
     assert!(store_del.profiles.is_empty());
 

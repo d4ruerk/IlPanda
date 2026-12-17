@@ -1,20 +1,44 @@
-//! Free Zero-Paywall RSS/Atom News Feed Reader for `panda://newtab`
+//! Free Zero-Paywall Global RSS/Atom News Feed Reader for `panda://newtab`
 //!
-//! Fetches public RSS/Atom headlines only when explicitly opted-in by the user,
-//! requiring zero API keys, zero accounts, and zero payments.
+//! Fetches public international and regional RSS/Atom headlines only when
+//! explicitly activated or scrolled to by the user, with 15-minute TTL caching
+//! to avoid network spam, requiring zero API keys and zero payments.
 //!
 //! Copyright (C) 2026 d4ruerk <https://github.com/d4ruerk/IlPanda>
 //! Licensed under the GNU General Public License v3.0.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+pub const NEWS_REFRESH_INTERVAL_SECS: u64 = 900; // 15 minutes
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct NewsItem {
     pub title: String,
     pub link: String,
     pub source: String,
     pub published: String,
+    pub image_url: Option<String>,
+    pub summary: String,
+    pub category: String,
+}
+
+impl Default for NewsItem {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            link: String::new(),
+            source: String::new(),
+            published: String::new(),
+            image_url: None,
+            summary: String::new(),
+            category: "mondo".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,34 +49,87 @@ pub struct NewsFeedSpec {
     pub source_name: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewsLanguageSpec {
+    pub code: &'static str,
+    pub label: &'static str,
+}
+
+pub const NEWS_LANGUAGES: &[NewsLanguageSpec] = &[
+    NewsLanguageSpec {
+        code: "int",
+        label: "Internazionale",
+    },
+    NewsLanguageSpec {
+        code: "it",
+        label: "Italiano",
+    },
+    NewsLanguageSpec {
+        code: "de",
+        label: "Deutsch",
+    },
+    NewsLanguageSpec {
+        code: "fr",
+        label: "Français",
+    },
+    NewsLanguageSpec {
+        code: "es",
+        label: "Español",
+    },
+];
+
 pub const NEWS_CATEGORIES: &[NewsFeedSpec] = &[
-    NewsFeedSpec {
-        key: "tecnologia",
-        label: "Tecnologia",
-        url: "https://www.ansa.it/sito/notizie/tecnologia/tecnologia_rss.xml",
-        source_name: "ANSA Tech",
-    },
-    NewsFeedSpec {
-        key: "italia",
-        label: "Italia",
-        url: "https://www.ansa.it/sito/notizie/cronaca/cronaca_rss.xml",
-        source_name: "ANSA Italia",
-    },
     NewsFeedSpec {
         key: "mondo",
         label: "Mondo",
-        url: "https://www.ansa.it/sito/notizie/mondo/mondo_rss.xml",
-        source_name: "ANSA Mondo",
+        url: "https://feeds.bbci.co.uk/news/world/rss.xml",
+        source_name: "BBC World",
+    },
+    NewsFeedSpec {
+        key: "tecnologia",
+        label: "Tecnologia",
+        url: "https://feeds.arstechnica.com/arstechnica/technology-lab",
+        source_name: "Ars Technica",
     },
     NewsFeedSpec {
         key: "scienza",
         label: "Scienza",
-        url: "https://www.ansa.it/canale_scienza/notizie/scienza_rss.xml",
-        source_name: "ANSA Scienza",
+        url: "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
+        source_name: "BBC Science",
     },
     NewsFeedSpec {
-        key: "linux",
-        label: "Linux",
+        key: "economia",
+        label: "Economia",
+        url: "https://feeds.bbci.co.uk/news/business/rss.xml",
+        source_name: "BBC Business",
+    },
+    NewsFeedSpec {
+        key: "cultura",
+        label: "Cultura",
+        url: "https://feeds.npr.org/1008/rss.xml",
+        source_name: "NPR Culture",
+    },
+    NewsFeedSpec {
+        key: "sport",
+        label: "Sport",
+        url: "https://feeds.bbci.co.uk/sport/rss.xml",
+        source_name: "BBC Sport",
+    },
+    NewsFeedSpec {
+        key: "salute",
+        label: "Salute",
+        url: "https://feeds.bbci.co.uk/news/health/rss.xml",
+        source_name: "BBC Health",
+    },
+    NewsFeedSpec {
+        key: "gaming",
+        label: "Gaming",
+        url: "https://www.gamespot.com/feeds/mashup/",
+        source_name: "GameSpot",
+    },
+    NewsFeedSpec {
+        key: "opensource",
+        label: "Open Source",
         url: "https://www.phoronix.com/rss.php",
         source_name: "Phoronix",
     },
@@ -60,10 +137,87 @@ pub const NEWS_CATEGORIES: &[NewsFeedSpec] = &[
 
 pub fn feed_for_category(category: &str) -> &'static NewsFeedSpec {
     let lower = category.trim().to_lowercase();
+    let normalized = match lower.as_str() {
+        "italia" => "mondo",
+        "linux" => "opensource",
+        other => other,
+    };
     NEWS_CATEGORIES
         .iter()
-        .find(|c| c.key == lower)
+        .find(|c| c.key == normalized)
         .unwrap_or(&NEWS_CATEGORIES[0])
+}
+
+pub fn feed_for_category_and_lang(category: &str, lang: &str) -> NewsFeedSpec {
+    let base = *feed_for_category(category);
+    match (lang.trim().to_lowercase().as_str(), base.key) {
+        ("it", "mondo") => NewsFeedSpec {
+            url: "https://www.ansa.it/sito/notizie/mondo/mondo_rss.xml",
+            source_name: "ANSA Mondo",
+            ..base
+        },
+        ("it", "tecnologia") => NewsFeedSpec {
+            url: "https://www.ansa.it/sito/notizie/tecnologia/tecnologia_rss.xml",
+            source_name: "ANSA Tech",
+            ..base
+        },
+        ("it", "scienza") => NewsFeedSpec {
+            url: "https://www.ansa.it/canale_scienza/notizie/scienza_rss.xml",
+            source_name: "ANSA Scienza",
+            ..base
+        },
+        ("it", "economia") => NewsFeedSpec {
+            url: "https://www.ansa.it/sito/notizie/economia/economia_rss.xml",
+            source_name: "ANSA Economia",
+            ..base
+        },
+        ("it", "cultura") => NewsFeedSpec {
+            url: "https://www.ansa.it/sito/notizie/cultura/cultura_rss.xml",
+            source_name: "ANSA Cultura",
+            ..base
+        },
+        ("it", "sport") => NewsFeedSpec {
+            url: "https://www.ansa.it/sito/notizie/sport/sport_rss.xml",
+            source_name: "ANSA Sport",
+            ..base
+        },
+        ("it", "salute") => NewsFeedSpec {
+            url: "https://www.ansa.it/canale_saluteebenessere/notizie/saluteebenessere_rss.xml",
+            source_name: "ANSA Salute",
+            ..base
+        },
+        ("de", "mondo") => NewsFeedSpec {
+            url: "https://www.tagesschau.de/ausland/index~rss2.xml",
+            source_name: "Tagesschau",
+            ..base
+        },
+        ("de", "economia") => NewsFeedSpec {
+            url: "https://www.tagesschau.de/wirtschaft/index~rss2.xml",
+            source_name: "Tagesschau Wirtschaft",
+            ..base
+        },
+        ("fr", "mondo") => NewsFeedSpec {
+            url: "https://www.france24.com/fr/monde/rss",
+            source_name: "France 24",
+            ..base
+        },
+        ("fr", "tecnologia") => NewsFeedSpec {
+            url: "https://www.france24.com/fr/eco-tech/rss",
+            source_name: "France 24 Tech",
+            ..base
+        },
+        ("es", "mondo") => NewsFeedSpec {
+            url: "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/internacional/portada",
+            source_name: "El País",
+            ..base
+        },
+        ("es", "tecnologia") => NewsFeedSpec {
+            url: "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/tecnologia/portada",
+            source_name: "El País Tech",
+            ..base
+        },
+        _ => base,
+    }
 }
 
 fn decode_xml_entities(input: &str) -> String {
@@ -83,9 +237,37 @@ fn decode_xml_entities(input: &str) -> String {
         .replace("&#8217;", "'")
         .replace("&#8220;", "\"")
         .replace("&#8221;", "\"")
+        .replace("&nbsp;", " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn strip_html_tags(input: &str) -> String {
+    let trimmed = input
+        .trim()
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+        .unwrap_or(input);
+    let mut out = String::with_capacity(trimmed.len());
+    let mut in_tag = false;
+    for ch in trimmed.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    decode_xml_entities(&out)
+        .chars()
+        .take(150)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn extract_tag_text<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
@@ -119,8 +301,81 @@ fn extract_atom_link(block: &str) -> Option<String> {
     None
 }
 
+fn extract_attr_value(tag_fragment: &str, attr: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{}={}", attr, quote);
+        if let Some(pos) = tag_fragment.find(&needle) {
+            let rest = &tag_fragment[pos + needle.len()..];
+            if let Some(end) = rest.find(quote) {
+                return Some(rest[..end].trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn validate_https_image(url: String) -> Option<String> {
+    let trimmed = url.trim().replace("&amp;", "&");
+    if trimmed.starts_with("https://") {
+        Some(trimmed)
+    } else {
+        trimmed
+            .strip_prefix("http://")
+            .map(|rest| format!("https://{}", rest))
+    }
+}
+
+fn extract_item_image(block: &str) -> Option<String> {
+    for tag in ["<media:thumbnail", "<media:content"] {
+        if let Some(idx) = block.find(tag) {
+            let sub = &block[idx..];
+            if let Some(end) = sub.find('>') {
+                if let Some(url) = extract_attr_value(&sub[..end], "url") {
+                    if let Some(valid) = validate_https_image(url) {
+                        return Some(valid);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(idx) = block.find("<enclosure") {
+        let sub = &block[idx..];
+        if let Some(end) = sub.find('>') {
+            let frag = &sub[..end];
+            let mime = extract_attr_value(frag, "type").unwrap_or_default();
+            if mime.is_empty() || mime.starts_with("image/") {
+                if let Some(url) = extract_attr_value(frag, "url") {
+                    if let Some(valid) = validate_https_image(url) {
+                        return Some(valid);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(idx) = block.find("<img") {
+        let sub = &block[idx..];
+        if let Some(end) = sub.find('>') {
+            if let Some(url) = extract_attr_value(&sub[..end], "src") {
+                if let Some(valid) = validate_https_image(url) {
+                    return Some(valid);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Parses RSS 2.0 (`<item>`) or Atom (`<entry>`) XML feeds without external XML crates.
 pub fn parse_rss_xml(xml: &str, source_name: &str, max_items: usize) -> Vec<NewsItem> {
+    parse_rss_xml_with_category(xml, source_name, "mondo", max_items)
+}
+
+pub fn parse_rss_xml_with_category(
+    xml: &str,
+    source_name: &str,
+    category: &str,
+    max_items: usize,
+) -> Vec<NewsItem> {
     let mut items = Vec::new();
     let is_rss = xml.contains("<item");
     let (open_tag, close_tag) = if is_rss {
@@ -151,8 +406,15 @@ pub fn parse_rss_xml(xml: &str, source_name: &str, max_items: usize) -> Vec<News
             .unwrap_or_default();
         let published = extract_tag_text(block, "pubDate")
             .or_else(|| extract_tag_text(block, "updated"))
+            .or_else(|| extract_tag_text(block, "published"))
             .map(decode_xml_entities)
             .unwrap_or_default();
+        let summary = extract_tag_text(block, "description")
+            .or_else(|| extract_tag_text(block, "summary"))
+            .or_else(|| extract_tag_text(block, "content"))
+            .map(strip_html_tags)
+            .unwrap_or_default();
+        let image_url = extract_item_image(block);
 
         if !title.is_empty() && (link.starts_with("http://") || link.starts_with("https://")) {
             items.push(NewsItem {
@@ -160,6 +422,9 @@ pub fn parse_rss_xml(xml: &str, source_name: &str, max_items: usize) -> Vec<News
                 link,
                 source: source_name.to_string(),
                 published,
+                image_url,
+                summary,
+                category: category.to_string(),
             });
         }
     }
@@ -167,28 +432,79 @@ pub fn parse_rss_xml(xml: &str, source_name: &str, max_items: usize) -> Vec<News
     items
 }
 
-/// Fetches headlines synchronously via system `curl` without shell interpolation.
-pub fn fetch_news_sync(category: &str, max_items: usize) -> Vec<NewsItem> {
-    let spec = feed_for_category(category);
+struct CachedFeed {
+    fetched_at: Instant,
+    items: Vec<NewsItem>,
+}
+
+static NEWS_CACHE: OnceLock<Mutex<HashMap<(String, String), CachedFeed>>> = OnceLock::new();
+
+fn news_cache() -> &'static Mutex<HashMap<(String, String), CachedFeed>> {
+    NEWS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Fetches global headlines via system `curl` without shell interpolation, backed by a 15-minute TTL cache.
+pub fn fetch_news_cached(
+    category: &str,
+    lang: &str,
+    max_items: usize,
+    force_refresh: bool,
+) -> Vec<NewsItem> {
+    let spec = feed_for_category_and_lang(category, lang);
+    let cache_key = (spec.key.to_string(), lang.trim().to_lowercase());
+    let ttl = Duration::from_secs(NEWS_REFRESH_INTERVAL_SECS);
+
+    if !force_refresh {
+        if let Ok(guard) = news_cache().lock() {
+            if let Some(cached) = guard.get(&cache_key) {
+                if cached.fetched_at.elapsed() < ttl {
+                    return cached.items.iter().take(max_items).cloned().collect();
+                }
+            }
+        }
+    }
+
     let output = Command::new("curl")
         .args([
             "-fsSL",
             "--max-time",
-            "4",
+            "5",
             "-A",
-            "IlPanda/1.1.0 (RSS Reader)",
+            "IlPanda/1.1.1 (Privacy RSS Reader)",
             spec.url,
         ])
         .output();
 
-    let Ok(out) = output else {
-        return Vec::new();
+    let items = match output {
+        Ok(out) if out.status.success() => {
+            let xml = String::from_utf8_lossy(&out.stdout);
+            parse_rss_xml_with_category(&xml, spec.source_name, spec.key, max_items.max(24))
+        }
+        _ => Vec::new(),
     };
-    if !out.status.success() {
-        return Vec::new();
+
+    if !items.is_empty() {
+        if let Ok(mut guard) = news_cache().lock() {
+            guard.insert(
+                cache_key,
+                CachedFeed {
+                    fetched_at: Instant::now(),
+                    items: items.clone(),
+                },
+            );
+        }
+    } else if let Ok(guard) = news_cache().lock() {
+        if let Some(stale) = guard.get(&cache_key) {
+            return stale.items.iter().take(max_items).cloned().collect();
+        }
     }
-    let xml = String::from_utf8_lossy(&out.stdout);
-    parse_rss_xml(&xml, spec.source_name, max_items)
+
+    items.into_iter().take(max_items).collect()
+}
+
+/// Legacy wrapper kept for callers targeting default international language.
+pub fn fetch_news_sync(category: &str, max_items: usize) -> Vec<NewsItem> {
+    fetch_news_cached(category, "int", max_items, false)
 }
 
 #[cfg(test)]
@@ -196,23 +512,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_rss_and_atom_feeds() {
+    fn parses_rss_atom_and_images() {
         let rss = r#"<rss><channel>
           <item>
-            <title><![CDATA[Rust 1.100 &amp; Novita]]></title>
+            <title><![CDATA[Rust 1.100 &amp; News]]></title>
             <link>https://example.org/rust</link>
+            <description><![CDATA[<p>Memory safe browser architecture.</p>]]></description>
+            <media:thumbnail url="https://cdn.example.org/rust.jpg"/>
             <pubDate>Thu, 17 Dec 2026 10:00:00 GMT</pubDate>
           </item>
           <item>
             <title>Linux Kernel 6.x</title>
             <link>https://example.org/linux</link>
+            <enclosure url="http://cdn.example.org/kernel.png" type="image/png" length="1024"/>
           </item>
         </channel></rss>"#;
-        let items = parse_rss_xml(rss, "ANSA Tech", 6);
+        let items = parse_rss_xml_with_category(rss, "BBC World", "mondo", 12);
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].title, "Rust 1.100 & Novita");
+        assert_eq!(items[0].title, "Rust 1.100 & News");
         assert_eq!(items[0].link, "https://example.org/rust");
-        assert_eq!(items[1].source, "ANSA Tech");
+        assert_eq!(
+            items[0].image_url.as_deref(),
+            Some("https://cdn.example.org/rust.jpg")
+        );
+        assert_eq!(items[0].summary, "Memory safe browser architecture.");
+        assert_eq!(
+            items[1].image_url.as_deref(),
+            Some("https://cdn.example.org/kernel.png")
+        );
 
         let atom = r#"<feed>
           <entry>
@@ -224,5 +551,23 @@ mod tests {
         let atom_items = parse_rss_xml(atom, "Phoronix", 6);
         assert_eq!(atom_items.len(), 1);
         assert_eq!(atom_items[0].link, "https://example.org/atom");
+    }
+
+    #[test]
+    fn supports_global_categories_and_languages() {
+        assert!(NEWS_CATEGORIES.len() >= 8);
+        assert_eq!(feed_for_category("opensource").key, "opensource");
+        assert_eq!(
+            feed_for_category_and_lang("mondo", "int").source_name,
+            "BBC World"
+        );
+        assert_eq!(
+            feed_for_category_and_lang("mondo", "it").source_name,
+            "ANSA Mondo"
+        );
+        assert_eq!(
+            feed_for_category_and_lang("mondo", "de").source_name,
+            "Tagesschau"
+        );
     }
 }

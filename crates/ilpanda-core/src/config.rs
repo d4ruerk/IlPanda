@@ -107,6 +107,29 @@ pub enum SandboxMode {
     StrictContainers,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WebSecurityProfile {
+    #[default]
+    Hardened,
+    Lockdown,
+}
+
+impl WebSecurityProfile {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::Hardened => "hardened",
+            Self::Lockdown => "lockdown",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Self {
+        match k.trim().to_lowercase().as_str() {
+            "lockdown" | "strict" | "nojit" => Self::Lockdown,
+            _ => Self::Hardened,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct GeneralConfig {
@@ -121,6 +144,7 @@ pub struct GeneralConfig {
     pub show_profile_picker_on_startup: bool,
     pub news_enabled: bool,
     pub news_category: String,
+    pub news_language: String,
     pub translation_auto_detect: bool,
     pub translation_target_lang: String,
 }
@@ -159,7 +183,8 @@ impl Default for GeneralConfig {
             open_links_in_new_tab: true,
             show_profile_picker_on_startup: true,
             news_enabled: false,
-            news_category: "tecnologia".to_string(),
+            news_category: "mondo".to_string(),
+            news_language: "int".to_string(),
             translation_auto_detect: true,
             translation_target_lang: "it".to_string(),
         }
@@ -244,6 +269,7 @@ pub struct PrivacyConfig {
     pub anti_fingerprinting: bool,
     pub block_third_party_cookies: bool,
     pub sandbox_mode: SandboxMode,
+    pub security_profile: WebSecurityProfile,
     pub clear_on_exit: bool,
     pub webrtc_ip_leak_protection: bool,
     pub normalize_user_agent: bool,
@@ -259,13 +285,14 @@ impl Default for PrivacyConfig {
             adblock_enabled: true,
             must_shield_enabled: true,
             must_shield_auto_update: true,
-            must_shield_version: "1.1.0".to_string(),
+            must_shield_version: "1.1.1".to_string(),
             tab_suspension_enabled: true,
             tab_suspension_timeout_minutes: 15,
             https_only_mode: true,
             anti_fingerprinting: true,
             block_third_party_cookies: true,
             sandbox_mode: SandboxMode::StrictContainers,
+            security_profile: WebSecurityProfile::Hardened,
             clear_on_exit: false,
             webrtc_ip_leak_protection: true,
             normalize_user_agent: true,
@@ -333,6 +360,7 @@ pub enum VaultUnlockMode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct VaultConfig {
+    pub configured: bool,
     pub unlock_mode: VaultUnlockMode,
     pub auto_lock_minutes: u32,
     pub master_password_verifier_hex: Option<String>,
@@ -342,6 +370,7 @@ pub struct VaultConfig {
 impl Default for VaultConfig {
     fn default() -> Self {
         Self {
+            configured: false,
             unlock_mode: VaultUnlockMode::MasterPassword,
             auto_lock_minutes: 10,
             master_password_verifier_hex: None,
@@ -449,9 +478,32 @@ impl MasterConfig {
                 let clean = val.trim().to_lowercase();
                 if matches!(
                     clean.as_str(),
-                    "tecnologia" | "italia" | "mondo" | "scienza" | "linux"
+                    "mondo"
+                        | "tecnologia"
+                        | "scienza"
+                        | "economia"
+                        | "cultura"
+                        | "sport"
+                        | "salute"
+                        | "gaming"
+                        | "opensource"
+                        | "italia"
+                        | "linux"
                 ) {
-                    self.general.news_category = clean;
+                    self.general.news_category = match clean.as_str() {
+                        "italia" => "mondo".to_string(),
+                        "linux" => "opensource".to_string(),
+                        _ => clean,
+                    };
+                    true
+                } else {
+                    false
+                }
+            }
+            "general.news_language" => {
+                let clean = val.trim().to_lowercase();
+                if matches!(clean.as_str(), "int" | "it" | "de" | "fr" | "es") {
+                    self.general.news_language = clean;
                     true
                 } else {
                     false
@@ -558,7 +610,7 @@ impl MasterConfig {
                     false
                 }
             }
-            "search.engine" => {
+            "search.engine" | "search.default_engine" => {
                 let engine = SearchEngine::from_key(val);
                 self.privacy.default_search_engine = engine.display_name().to_string();
                 self.search.default_engine = engine;
@@ -594,6 +646,10 @@ impl MasterConfig {
                 } else {
                     SandboxMode::StrictContainers
                 };
+                true
+            }
+            "privacy.security_profile" => {
+                self.privacy.security_profile = WebSecurityProfile::from_key(val);
                 true
             }
             "privacy.clear_on_exit" => {

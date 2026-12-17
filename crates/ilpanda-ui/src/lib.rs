@@ -7,10 +7,10 @@
 
 use ilpanda_core::config::{
     MasterConfig, SandboxMode, SearchEngine, SidebarPosition, StartupBehavior, TabLayout,
-    ThemeMode, VaultUnlockMode,
+    ThemeMode, VaultUnlockMode, WebSecurityProfile,
 };
 use ilpanda_core::downloads::{DownloadItem, DownloadKind, DownloadStatus};
-use ilpanda_core::news::{NewsItem, NEWS_CATEGORIES};
+use ilpanda_core::news::{NewsItem, NEWS_CATEGORIES, NEWS_LANGUAGES};
 use ilpanda_core::permissions::{PermissionState, PermissionType};
 use ilpanda_core::translator::LanguagePackInfo;
 use ilpanda_core::workspace::WorkspaceStore;
@@ -560,6 +560,43 @@ window, .must-window {{
     font-weight: 600;
     padding: 0 6px;
 }}
+.must-top-tabbar {{
+    background-color: {topbar_bg};
+    border-bottom: 1px solid {sep_border};
+    padding: 3px 10px;
+}}
+.must-site-popover {{
+    background-color: #191A20;
+    color: #F3F4F6;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 14px;
+    padding: 12px 14px;
+    box-shadow: none;
+}}
+.must-site-title {{
+    color: #FFFFFF;
+    font-size: 14px;
+    font-weight: 700;
+}}
+.must-site-sub {{
+    color: #9CA3AF;
+    font-size: 11.5px;
+}}
+.must-site-pill-btn {{
+    background-color: rgba(255, 255, 255, 0.04);
+    background-image: none;
+    color: #93A4FF;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    padding: 6px 14px;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: none;
+}}
+.must-site-pill-btn:hover {{
+    background-color: rgba(123, 140, 255, 0.14);
+    color: #FFFFFF;
+}}
 
 /* Cohesive Soft Rounded Floating Viewport Frame */
 .must-viewport-frame {{
@@ -977,6 +1014,43 @@ impl InternalPagesRenderer {
         news_items: &[NewsItem],
         lang_packs: &[LanguagePackInfo],
     ) -> String {
+        Self::render_full_context_v3(
+            uri,
+            config,
+            extensions,
+            active_containers,
+            permissions_map,
+            config.vault.configured,
+            vault_unlocked,
+            vault_entries,
+            None,
+            workspace,
+            downloads,
+            runtime_status,
+            webapps,
+            news_items,
+            lang_packs,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_full_context_v3(
+        uri: &str,
+        config: &MasterConfig,
+        extensions: &[InstalledExtension],
+        active_containers: usize,
+        permissions_map: &HashMap<String, HashMap<PermissionType, PermissionState>>,
+        vault_configured: bool,
+        vault_unlocked: bool,
+        vault_entries: &[VaultEntryView],
+        vault_error: Option<&str>,
+        workspace: &WorkspaceStore,
+        downloads: &[DownloadItem],
+        runtime_status: &RuntimeStatusSnapshot,
+        webapps: &[WebAppView],
+        news_items: &[NewsItem],
+        lang_packs: &[LanguagePackInfo],
+    ) -> String {
         let (path, query) = match uri.trim_start_matches("panda://").split_once('?') {
             Some((p, q)) => (p, q),
             None => (uri.trim_start_matches("panda://"), ""),
@@ -997,13 +1071,21 @@ impl InternalPagesRenderer {
             "downloads" => Self::render_downloads(config, downloads),
             "extensions" => Self::render_extensions(config, extensions),
             "about" => Self::render_about(config, active_containers, runtime_status),
+            "history" => Self::render_history(config, workspace),
+            "bookmarks" => Self::render_bookmarks(config, workspace),
             "adblock" | "shield" | "security" => {
                 Self::render_security(config, active_containers, runtime_status)
             }
             "permissions" => {
                 Self::render_permissions_with_data(config, extensions, permissions_map, workspace)
             }
-            "vault" => Self::render_vault_with_data(config, vault_unlocked, vault_entries),
+            "vault" => Self::render_vault_with_status(
+                config,
+                vault_configured,
+                vault_unlocked,
+                vault_entries,
+                vault_error,
+            ),
             "webapps" => Self::render_webapps(config, webapps),
             _ => Self::render_newtab(config, workspace, extensions.len(), news_items),
         }
@@ -1101,11 +1183,7 @@ impl InternalPagesRenderer {
     -webkit-font-smoothing: antialiased;
   }}
   a {{ color: var(--accent); text-decoration: none; }}
-  @keyframes fadeSlideUp {{
-    from {{ opacity: 0; transform: translateY(6px); }}
-    to {{ opacity: 1; transform: translateY(0); }}
-  }}
-  .container {{ max-width: 980px; margin: 0 auto; padding: 30px 28px 48px 28px; animation: fadeSlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1); }}
+  .container {{ max-width: 980px; margin: 0 auto; padding: 30px 28px 48px 28px; }}
   .page-top {{
     display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 14px;
     margin-bottom: 18px;
@@ -1482,7 +1560,7 @@ impl InternalPagesRenderer {
         ];
 
         if let Some(prof) = workspace.active_profile() {
-            for (idx, sc) in prof.pinned_shortcuts.iter().take(8).enumerate() {
+            for (idx, sc) in prof.pinned_shortcuts.iter().take(16).enumerate() {
                 shown_urls.push(sc.url.clone());
                 let initial = sc
                     .title
@@ -1493,11 +1571,13 @@ impl InternalPagesRenderer {
                     .to_string();
                 let color = tile_colors[idx % tile_colors.len()];
                 tiles_html.push_str(&format!(
-                    r##"<a class="nt-tile" href="{url}" title="{title}">
-  <button class="nt-del" title="Rimuovi scorciatoia" onclick="event.preventDefault();event.stopPropagation();location.href='panda://action/shortcut-remove?id={id}';">&times;</button>
-  <div class="nt-icon" style="--badge:{color};"><span>{initial}</span></div>
-  <div class="nt-label">{title}</div>
-</a>"##,
+                    r##"<div class="nt-tile-wrap">
+  <a class="nt-tile" href="{url}" title="{title}">
+    <div class="nt-icon" style="--badge:{color};"><span>{initial}</span></div>
+    <div class="nt-label">{title}</div>
+  </a>
+  <button type="button" class="nt-del" title="Rimuovi scorciatoia" aria-label="Rimuovi scorciatoia" onclick="location.href='panda://action/shortcut-remove?id={id}';">&times;</button>
+</div>"##,
                     url = escape_html(&sc.url),
                     title = escape_html(&sc.title),
                     id = url_encode(&sc.id),
@@ -1506,7 +1586,7 @@ impl InternalPagesRenderer {
                 ));
             }
             for (idx, vs) in prof.visited_sites.iter().enumerate() {
-                if shown_urls.len() >= 8 {
+                if shown_urls.len() >= 16 {
                     break;
                 }
                 if shown_urls.iter().any(|u| u.starts_with(&vs.origin)) {
@@ -1529,10 +1609,12 @@ impl InternalPagesRenderer {
                 let initial = cap_label.chars().next().unwrap_or('W').to_string();
                 let color = tile_colors[(idx + 3) % tile_colors.len()];
                 tiles_html.push_str(&format!(
-                    r##"<a class="nt-tile" href="{url}" title="{host}">
-  <div class="nt-icon" style="--badge:{color};"><span>{initial}</span></div>
-  <div class="nt-label">{label}</div>
-</a>"##,
+                    r##"<div class="nt-tile-wrap">
+  <a class="nt-tile" href="{url}" title="{host}">
+    <div class="nt-icon" style="--badge:{color};"><span>{initial}</span></div>
+    <div class="nt-label">{label}</div>
+  </a>
+</div>"##,
                     url = escape_html(&vs.origin),
                     host = escape_html(host),
                     color = color,
@@ -1541,32 +1623,6 @@ impl InternalPagesRenderer {
                 ));
             }
         }
-
-        let (blocked_count, bw_label, time_label) = match workspace.active_profile() {
-            Some(prof) => {
-                let b = prof.stats.ads_trackers_blocked;
-                let bytes = prof.stats.bandwidth_saved_bytes;
-                let bw = if bytes >= 1_073_741_824 {
-                    format!("{:.2} <small>GB</small>", bytes as f64 / 1_073_741_824.0)
-                } else if bytes >= 1_048_576 {
-                    format!("{:.1} <small>MB</small>", bytes as f64 / 1_048_576.0)
-                } else {
-                    format!("{} <small>KB</small>", bytes / 1024)
-                };
-                let mins = prof.stats.time_saved_secs / 60;
-                let tm = if mins > 0 {
-                    format!("{} <small>Minuti</small>", mins)
-                } else {
-                    format!("{} <small>Sec</small>", prof.stats.time_saved_secs)
-                };
-                (b.to_string(), bw, tm)
-            }
-            None => (
-                "0".to_string(),
-                "0 <small>MB</small>".to_string(),
-                "0 <small>Minuti</small>".to_string(),
-            ),
-        };
 
         let mut cat_pills = String::new();
         let off_cls = if !config.general.news_enabled {
@@ -1594,27 +1650,93 @@ impl InternalPagesRenderer {
             ));
         }
 
+        let mut lang_opts = String::new();
+        for l in NEWS_LANGUAGES {
+            let sel_attr = if config.general.news_language.eq_ignore_ascii_case(l.code) {
+                "selected"
+            } else {
+                ""
+            };
+            lang_opts.push_str(&format!(
+                r#"<option value="{code}" {sel_attr}>{lbl}</option>"#,
+                code = l.code,
+                sel_attr = sel_attr,
+                lbl = l.label,
+            ));
+        }
+
         let news_cards_html = if config.general.news_enabled {
             if news_items.is_empty() {
-                r#"<div class="nt-news-empty">Nessuna notizia caricata al momento. Clicca su una categoria per aggiornare il feed RSS gratuito.</div>"#.to_string()
+                r#"<div class="nt-news-empty">Nessuna notizia caricata al momento. Premi <strong>Aggiorna</strong> oppure verifica la connessione di rete.</div>"#.to_string()
             } else {
-                let mut cards = String::from(r#"<div class="nt-news-grid">"#);
-                for item in news_items.iter().take(6) {
+                let accents = [
+                    "#7B8CFF", "#10B981", "#F59E0B", "#38BDF8", "#A855F7", "#EC4899",
+                ];
+                let mut cards = String::from(r#"<div class="nt-news-grid" id="newsGrid">"#);
+                for (i, item) in news_items.iter().take(24).enumerate() {
+                    let accent = accents[i % accents.len()];
+                    let media_html = if let Some(ref img) = item.image_url {
+                        format!(
+                            r##"<div class="nt-news-thumb"><img src="{img}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div class="nt-news-fallback" style="display:none;--na:{accent};"><span>{src}</span></div></div>"##,
+                            img = escape_html(img),
+                            accent = accent,
+                            src = escape_html(&item.source),
+                        )
+                    } else {
+                        format!(
+                            r##"<div class="nt-news-thumb"><div class="nt-news-fallback" style="--na:{accent};"><span>{src}</span></div></div>"##,
+                            accent = accent,
+                            src = escape_html(&item.source),
+                        )
+                    };
+                    let time_html = if item.published.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            r#"<span class="nt-news-time">{}</span>"#,
+                            escape_html(&item.published.chars().take(22).collect::<String>())
+                        )
+                    };
+                    let sum_html = if item.summary.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            r#"<div class="nt-news-sum">{}</div>"#,
+                            escape_html(&item.summary)
+                        )
+                    };
                     cards.push_str(&format!(
-                        r##"<a class="nt-news-card" href="{url}" title="{title}">
-  <div class="nt-news-src">{src}</div>
-  <div class="nt-news-ttl">{title}</div>
+                        r##"<a class="nt-news-card" href="{url}" title="{title}" data-search="{search}">
+  {media_html}
+  <div class="nt-news-body">
+    <div class="nt-news-meta"><span class="nt-news-src">{src}</span>{time_html}</div>
+    <div class="nt-news-ttl">{title}</div>
+    {sum_html}
+  </div>
 </a>"##,
                         url = escape_html(&item.link),
                         title = escape_html(&item.title),
+                        search = escape_html(
+                            &format!("{} {} {}", item.title, item.source, item.summary)
+                                .to_lowercase()
+                        ),
+                        media_html = media_html,
                         src = escape_html(&item.source),
+                        time_html = time_html,
+                        sum_html = sum_html,
                     ));
                 }
                 cards.push_str("</div>");
                 cards
             }
         } else {
-            String::new()
+            r#"<div class="nt-news-empty">Scorri verso il basso o scegli una categoria per attivare il feed RSS globale gratuito (nessun abbonamento, aggiornato automaticamente ogni 15 minuti).</div>"#.to_string()
+        };
+
+        let news_active_flag = if config.general.news_enabled {
+            "true"
+        } else {
+            "false"
         };
 
         format!(
@@ -1625,15 +1747,20 @@ impl InternalPagesRenderer {
   <title>Nuova Scheda — IlPanda</title>
   {styles}
   <style>
+    html {{ scroll-behavior: smooth; }}
     body {{
       margin: 0; min-height: 100vh; overflow-y: auto;
       background-color: #0d1613;
       background-image: {backdrop_css};
       background-size: cover;
       background-position: center;
+      background-attachment: fixed;
       color: #FFFFFF;
-      display: flex; flex-direction: column; justify-content: space-between;
       user-select: none;
+    }}
+    .nt-hero {{
+      min-height: 92vh;
+      display: flex; flex-direction: column; justify-content: space-between;
     }}
     .nt-top {{
       display: grid; grid-template-columns: 190px 1fr 190px; align-items: start;
@@ -1648,18 +1775,21 @@ impl InternalPagesRenderer {
       display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
       padding-top: 2px;
     }}
+    .nt-tile-wrap {{
+      position: relative; width: 68px;
+    }}
     .nt-tile {{
-      position: relative; width: 68px; display: flex; flex-direction: column;
+      width: 68px; display: flex; flex-direction: column;
       align-items: center; gap: 6px; color: #FFFFFF; text-decoration: none;
       cursor: pointer; background: none; border: none; padding: 0; font: inherit;
-      transition: transform 140ms ease;
     }}
-    .nt-tile:hover {{ transform: translateY(-2px); }}
+    .nt-tile:hover .nt-icon {{ background: rgba(255,255,255,0.22); border-color: rgba(255,255,255,0.34); }}
     .nt-icon {{
       width: 48px; height: 48px; border-radius: 12px;
       background: rgba(255,255,255,0.14);
       border: 1px solid rgba(255,255,255,0.18);
       display: flex; align-items: center; justify-content: center;
+      transition: background-color 120ms ease, border-color 120ms ease;
     }}
     .nt-icon span {{
       width: 28px; height: 28px; border-radius: 8px;
@@ -1675,12 +1805,12 @@ impl InternalPagesRenderer {
       text-align: center;
     }}
     .nt-del {{
-      position: absolute; top: -5px; right: 4px; width: 17px; height: 17px;
-      border-radius: 50%; border: none; background: rgba(15,18,24,0.85); color: #F87171;
+      position: absolute; top: -5px; right: 2px; width: 18px; height: 18px;
+      border-radius: 50%; border: none; background: rgba(15,18,24,0.92); color: #F87171;
       font-size: 12px; line-height: 1; display: none; align-items: center; justify-content: center;
-      cursor: pointer; z-index: 2;
+      cursor: pointer; z-index: 3; padding: 0;
     }}
-    .nt-tile:hover .nt-del {{ display: flex; }}
+    .nt-tile-wrap:hover .nt-del {{ display: flex; }}
     .nt-top-right {{ display: flex; justify-content: flex-end; }}
     .nt-gear {{
       width: 34px; height: 34px; border-radius: 9px;
@@ -1692,74 +1822,96 @@ impl InternalPagesRenderer {
     }}
     .nt-gear:hover {{ background: rgba(255,255,255,0.20); color: #FFFFFF; }}
 
-    .nt-bottom {{
-      display: flex; flex-direction: column; gap: 10px;
-      padding: 12px 24px 18px 24px;
+    .nt-hero-foot {{
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 26px 18px 26px; gap: 14px;
     }}
-    .nt-bottom-bar {{
-      display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 14px;
+    .nt-credit {{ font-size: 11.5px; color: rgba(255,255,255,0.72); }}
+    .nt-scroll-hint {{
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 8px 16px; border-radius: 999px;
+      background: rgba(18, 20, 26, 0.84); border: 1px solid rgba(255,255,255,0.12);
+      color: #E5E7EB; font-size: 12px; font-weight: 600; cursor: pointer;
     }}
-    .nt-credit {{
-      font-size: 11.5px; color: rgba(255,255,255,0.72);
-    }}
-    .nt-stats {{
-      background: rgba(18, 20, 26, 0.88);
-      border: 1px solid rgba(255,255,255,0.10);
-      border-radius: 13px; padding: 13px 24px 15px 24px;
-      min-width: 470px;
+    .nt-scroll-hint:hover {{ background: rgba(30, 34, 44, 0.94); color: #FFFFFF; }}
+
+    .nt-news-section {{
+      max-width: 1260px; width: 100%; margin: 0 auto 48px auto; padding: 0 24px;
     }}
     .nt-news-dock {{
-      max-width: 980px; width: 100%; margin: 0 auto;
-      background: rgba(18, 20, 26, 0.88);
-      border: 1px solid rgba(255,255,255,0.09);
-      border-radius: 12px; padding: 10px 14px;
+      background: rgba(18, 20, 26, 0.94);
+      border: 1px solid rgba(255,255,255,0.10);
+      border-radius: 16px; padding: 20px 22px;
     }}
     .nt-news-hdr {{
-      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      padding-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,0.08);
     }}
+    .nt-news-title-row {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
     .nt-news-lbl {{
-      font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
-      color: rgba(255,255,255,0.72);
+      font-size: 1.05em; font-weight: 700; letter-spacing: -0.01em; color: #FFFFFF;
     }}
-    .nt-cat-pills {{ display: flex; gap: 4px; flex-wrap: wrap; }}
+    .nt-news-badge {{
+      font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+      background: rgba(16,185,129,0.16); color: #6EE7B7;
+    }}
+    .nt-news-controls {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+    .nt-news-search {{
+      background: #131419; border: 1px solid rgba(255,255,255,0.10); border-radius: 8px;
+      color: #F3F4F6; padding: 6px 11px; font-size: 12.5px; min-width: 190px; outline: none;
+    }}
+    .nt-news-search:focus {{ border-color: #7B8CFF; }}
+    .nt-cat-pills {{ display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }}
     .nt-cat-pill {{
-      padding: 4px 10px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
-      color: #9CA3AF; background: transparent; text-decoration: none;
+      padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 600;
+      color: #9CA3AF; background: rgba(255,255,255,0.04); text-decoration: none;
       transition: background-color 120ms ease, color 120ms ease;
     }}
-    .nt-cat-pill:hover {{ background: rgba(255,255,255,0.08); color: #FFFFFF; }}
-    .nt-cat-pill.active {{ background: rgba(123,140,255,0.22); color: #FFFFFF; }}
+    .nt-cat-pill:hover {{ background: rgba(255,255,255,0.10); color: #FFFFFF; }}
+    .nt-cat-pill.active {{ background: rgba(123,140,255,0.24); color: #FFFFFF; }}
     .nt-news-grid {{
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-      gap: 9px; margin-top: 10px;
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 14px; margin-top: 16px;
     }}
     .nt-news-card {{
-      display: flex; flex-direction: column; gap: 4px; padding: 9px 11px;
-      border-radius: 9px; background: rgba(255,255,255,0.045);
-      border: 1px solid rgba(255,255,255,0.07); color: #F3F4F6; text-decoration: none;
-      transition: border-color 120ms ease, background-color 120ms ease;
+      display: flex; flex-direction: column; overflow: hidden;
+      background: rgba(255,255,255,0.035); border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 12px; text-decoration: none; color: #F3F4F6;
+      transition: border-color 140ms ease, background-color 140ms ease;
     }}
-    .nt-news-card:hover {{ border-color: #7B8CFF; background: rgba(255,255,255,0.08); }}
-    .nt-news-src {{ font-size: 10.5px; font-weight: 700; color: #A5B4FC; text-transform: uppercase; }}
+    .nt-news-card:hover {{ background: rgba(255,255,255,0.07); border-color: rgba(123,140,255,0.48); }}
+    .nt-news-thumb {{
+      width: 100%; height: 152px; background: #14161D; overflow: hidden; position: relative;
+    }}
+    .nt-news-thumb img {{
+      width: 100%; height: 100%; object-fit: cover; display: block;
+    }}
+    .nt-news-fallback {{
+      width: 100%; height: 100%;
+      background: linear-gradient(135deg, rgba(19,21,28,0.95) 0%, var(--na, #7B8CFF) 180%);
+      display: flex; align-items: flex-end; justify-content: flex-start; padding: 12px 14px;
+    }}
+    .nt-news-fallback span {{
+      font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+      color: rgba(255,255,255,0.86); background: rgba(0,0,0,0.36); padding: 4px 8px; border-radius: 6px;
+    }}
+    .nt-news-body {{
+      padding: 12px 14px 14px 14px; display: flex; flex-direction: column; gap: 6px; flex: 1;
+    }}
+    .nt-news-meta {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; }}
+    .nt-news-src {{
+      font-size: 10.5px; font-weight: 700; color: #8B9CFF; text-transform: uppercase; letter-spacing: 0.05em;
+    }}
+    .nt-news-time {{ font-size: 10.5px; color: #9CA3AF; }}
     .nt-news-ttl {{
-      font-size: 12.5px; font-weight: 600; line-height: 1.35;
+      font-size: 14px; font-weight: 600; line-height: 1.38; color: #F9FAFB;
+      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+    }}
+    .nt-news-sum {{
+      font-size: 12px; color: #9CA3AF; line-height: 1.42;
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
     }}
-    .nt-news-empty {{ font-size: 12px; color: #9CA3AF; margin-top: 8px; }}
-    .nt-stats-title {{
-      font-size: 10px; font-weight: 700; letter-spacing: 0.11em;
-      color: rgba(255,255,255,0.75); margin-bottom: 8px;
-    }}
-    .nt-stats-grid {{
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px;
-    }}
-    .nt-stat-val {{
-      font-size: 20px; font-weight: 600; line-height: 1.15;
-    }}
-    .nt-stat-val small {{ font-size: 12px; font-weight: 500; }}
-    .nt-stat-sub {{
-      font-size: 11px; color: rgba(255,255,255,0.76); margin-top: 3px;
-    }}
+    .nt-news-empty {{ font-size: 13px; color: #9CA3AF; padding: 18px 4px 6px 4px; }}
 
     .nt-modal-bg {{
       position: fixed; inset: 0; background: rgba(0,0,0,0.72);
@@ -1768,73 +1920,75 @@ impl InternalPagesRenderer {
     }}
     .nt-modal-bg.open {{ display: flex; }}
     .nt-modal {{
-      width: 360px; background: #191B22; border: 1px solid rgba(255,255,255,0.12);
-      border-radius: 14px; padding: 20px;
-      display: flex; flex-direction: column; gap: 12px;
+      width: 390px; max-width: 92vw; background: #191B22; border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 12px;
     }}
     .nt-modal h3 {{ margin: 0; font-size: 1.05em; }}
   </style>
 </head>
 <body>
-  <div class="nt-top">
-    <div id="nt-clock" class="nt-clock">--:--</div>
-    <div class="nt-tiles">
-      {tiles_html}
-      <button class="nt-tile" onclick="openAddShortcut()">
-        <div class="nt-icon nt-add-ico">{ico_plus}</div>
-        <div class="nt-label">Aggiungi</div>
-      </button>
-    </div>
-    <div class="nt-top-right" style="gap:8px;">
-      <a class="nt-gear" href="panda://adblock" title="AdBlock" aria-label="AdBlock">{ico_shield}</a>
-      <a class="nt-gear" href="panda://settings" title="Impostazioni" aria-label="Impostazioni">{ico_gear}</a>
-    </div>
-  </div>
-
-  <div class="nt-bottom">
-    <div class="nt-bottom-bar">
-      <div class="nt-credit">{credit_html}</div>
-      <div class="nt-stats">
-        <div class="nt-stats-title">STATISTICHE</div>
-        <div class="nt-stats-grid">
-          <div>
-            <div class="nt-stat-val" style="color:#FF6B4A;">{blocked_count}</div>
-            <div class="nt-stat-sub">Indicatori &amp; annunci bloccati</div>
-          </div>
-          <div>
-            <div class="nt-stat-val" style="color:#60A5FA;">{bw_label}</div>
-            <div class="nt-stat-sub">Larghezza di banda risparmiata</div>
-          </div>
-          <div>
-            <div class="nt-stat-val" style="color:#F8FAFC;">{time_label}</div>
-            <div class="nt-stat-sub">Tempo risparmiato</div>
-          </div>
-        </div>
+  <section class="nt-hero">
+    <div class="nt-top">
+      <div id="nt-clock" class="nt-clock">--:--</div>
+      <div class="nt-tiles">
+        {tiles_html}
+        <button type="button" class="nt-tile" onclick="openAddShortcut()">
+          <div class="nt-icon nt-add-ico">{ico_plus}</div>
+          <div class="nt-label">Aggiungi</div>
+        </button>
       </div>
-      <div></div>
+      <div class="nt-top-right" style="gap:8px;">
+        <a class="nt-gear" href="panda://adblock" title="AdBlock" aria-label="AdBlock">{ico_shield}</a>
+        <a class="nt-gear" href="panda://settings" title="Impostazioni" aria-label="Impostazioni">{ico_gear}</a>
+      </div>
     </div>
+
+    <div class="nt-hero-foot">
+      <div class="nt-credit">{credit_html}</div>
+      <button type="button" class="nt-scroll-hint" onclick="scrollToNews()">
+        <span>Notizie dal mondo</span>
+        <span aria-hidden="true">&darr;</span>
+      </button>
+      <div style="width:120px;"></div>
+    </div>
+  </section>
+
+  <section id="news-section" class="nt-news-section" aria-label="Notizie">
     <div class="nt-news-dock">
       <div class="nt-news-hdr">
-        <span class="nt-news-lbl">Notizie</span>
-        <div class="nt-cat-pills">{cat_pills}</div>
+        <div class="nt-news-title-row">
+          <span class="nt-news-lbl">Notizie</span>
+          <span class="nt-news-badge">Aggiornamento automatico 15 min</span>
+        </div>
+        <div class="nt-news-controls">
+          <input id="newsFilter" class="nt-news-search" type="text" placeholder="Filtra notizie..." oninput="filterNewsCards()" />
+          <select aria-label="Regione notizie" onchange="location.href='panda://action/news-lang?lang='+encodeURIComponent(this.value)">
+            {lang_opts}
+          </select>
+          <a class="btn" href="panda://action/news-refresh" style="padding:6px 12px;font-size:12px;">Aggiorna</a>
+        </div>
       </div>
+      <div class="nt-cat-pills">{cat_pills}</div>
       {news_cards_html}
     </div>
-  </div>
+  </section>
 
   <div id="scModal" class="nt-modal-bg" onclick="if(event.target===this)closeAddShortcut()">
     <div class="nt-modal">
       <h3>Aggiungi scorciatoia</h3>
-      <input id="scTitle" type="text" placeholder="Nome (es. Documentazione)" />
-      <input id="scUrl" type="text" placeholder="Indirizzo web (es. https://...)" />
+      <input id="scTitle" type="text" placeholder="Nome (es. GitHub)" onkeydown="if(event.key==='Enter')document.getElementById('scUrl').focus()" />
+      <input id="scUrl" type="text" placeholder="Indirizzo web (es. https://...)" onkeydown="if(event.key==='Enter')saveShortcut()" />
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-        <button class="btn" onclick="closeAddShortcut()">Annulla</button>
-        <button class="btn btn-primary" onclick="saveShortcut()">Salva</button>
+        <button type="button" class="btn" onclick="closeAddShortcut()">Annulla</button>
+        <button type="button" class="btn btn-primary" onclick="saveShortcut()">Salva</button>
       </div>
     </div>
   </div>
 
   <script>
+    const newsActive = {news_active_flag};
+    let newsActivated = false;
+
     function updateClock() {{
       const d = new Date();
       const hh = String(d.getHours()).padStart(2, '0');
@@ -1844,7 +1998,51 @@ impl InternalPagesRenderer {
     }}
     updateClock();
     setInterval(updateClock, 10000);
+
+    function scrollToNews() {{
+      const sec = document.getElementById('news-section');
+      if (sec) sec.scrollIntoView({{ behavior: 'smooth' }});
+      maybeActivateNews();
+    }}
+
+    function maybeActivateNews() {{
+      if (newsActivated || newsActive) return;
+      newsActivated = true;
+      window.location.href = 'panda://action/news-activate';
+    }}
+
+    if ('IntersectionObserver' in window && !newsActive) {{
+      const sec = document.getElementById('news-section');
+      if (sec) {{
+        const obs = new IntersectionObserver((entries) => {{
+          if (entries.some(e => e.isIntersecting)) {{
+            obs.disconnect();
+            maybeActivateNews();
+          }}
+        }}, {{ threshold: 0.18 }});
+        obs.observe(sec);
+      }}
+    }}
+
+    if (newsActive) {{
+      setInterval(() => {{
+        if (document.visibilityState === 'visible') {{
+          window.location.href = 'panda://action/news-refresh';
+        }}
+      }}, 900000);
+    }}
+
+    function filterNewsCards() {{
+      const q = (document.getElementById('newsFilter').value || '').trim().toLowerCase();
+      document.querySelectorAll('.nt-news-card').forEach(c => {{
+        const txt = c.getAttribute('data-search') || '';
+        c.style.display = (!q || txt.includes(q)) ? '' : 'none';
+      }});
+    }}
+
     function openAddShortcut() {{
+      document.getElementById('scTitle').value = '';
+      document.getElementById('scUrl').value = '';
       document.getElementById('scModal').classList.add('open');
       setTimeout(() => document.getElementById('scTitle').focus(), 20);
     }}
@@ -1868,11 +2066,10 @@ impl InternalPagesRenderer {
             ico_shield = Self::svg_icon("shield"),
             ico_gear = Self::svg_icon("gear"),
             credit_html = credit_html,
-            blocked_count = blocked_count,
-            bw_label = bw_label,
-            time_label = time_label,
+            lang_opts = lang_opts,
             cat_pills = cat_pills,
             news_cards_html = news_cards_html,
+            news_active_flag = news_active_flag,
         )
     }
 
@@ -2017,6 +2214,16 @@ impl InternalPagesRenderer {
                 lbl = spec.label,
             ));
         }
+        let mut news_lang_options = String::new();
+        for lang in NEWS_LANGUAGES {
+            let is_sel = config.general.news_language.eq_ignore_ascii_case(lang.code);
+            news_lang_options.push_str(&format!(
+                r#"<option value="{code}" {s}>{lbl}</option>"#,
+                code = lang.code,
+                s = sel(is_sel),
+                lbl = lang.label,
+            ));
+        }
 
         format!(
             r##"<!DOCTYPE html>
@@ -2071,7 +2278,7 @@ impl InternalPagesRenderer {
     .settings-main-wrap {{ padding: 30px 42px 64px 42px; }}
     .settings-col {{ max-width: 760px; margin: 0 auto; }}
     .panel {{ display: none; }}
-    .panel.active {{ display: block; animation: fadeSlideUp 150ms cubic-bezier(0.22, 1, 0.36, 1); }}
+    .panel.active {{ display: block; }}
     .panel-head {{ margin: 0 0 18px 2px; }}
     .panel-head h1 {{ margin: 0 0 4px 0; font-size: 1.5em; font-weight: 700; letter-spacing: -0.02em; color: #F9FAFB; display: flex; align-items: center; gap: 10px; }}
     .panel-head p {{ margin: 0; font-size: 0.87em; color: #9CA3AF; }}
@@ -2286,9 +2493,15 @@ impl InternalPagesRenderer {
               {sw_news}
             </div>
             <div class="b-row">
-              <div class="row-main"><span class="row-ico">{ico_src}</span><div><div class="label">Categoria notizie</div><div class="desc">Modificabile anche direttamente in basso nella Nuova Scheda.</div></div></div>
+              <div class="row-main"><span class="row-ico">{ico_src}</span><div><div class="label">Categoria notizie</div><div class="desc">Modificabile anche direttamente nella sezione Notizie.</div></div></div>
               <select onchange="applySetting('general.news_category', this.value)">
                 {news_cat_options}
+              </select>
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">Regione / Lingua notizie</div><div class="desc">Fonti globali internazionali o edizioni regionali.</div></div></div>
+              <select onchange="applySetting('general.news_language', this.value)">
+                {news_lang_options}
               </select>
             </div>
             <div class="b-row">
@@ -2432,6 +2645,13 @@ impl InternalPagesRenderer {
               <select onchange="applySetting('privacy.sandbox_mode', this.value)">
                 <option value="strict" {sb_str}>Strict Containers</option>
                 <option value="standard" {sb_std}>Standard</option>
+              </select>
+            </div>
+            <div class="b-row">
+              <div><div class="label">Profilo Motore Web &amp; JIT</div><div class="desc">Lockdown disattiva compilatore JIT JavaScript, WebGL e WebRTC contro exploit zero-day.</div></div>
+              <select onchange="applySetting('privacy.security_profile', this.value)">
+                <option value="hardened" {sec_hrd}>WebKit Hardened (Standard)</option>
+                <option value="lockdown" {sec_lck}>Must Lockdown (No-JIT Zero-Exploit)</option>
               </select>
             </div>
             <div class="b-row">
@@ -2679,6 +2899,8 @@ impl InternalPagesRenderer {
             shield_ver = escape_html(&config.privacy.must_shield_version),
             sb_str = sel(config.privacy.sandbox_mode == SandboxMode::StrictContainers),
             sb_std = sel(config.privacy.sandbox_mode == SandboxMode::Standard),
+            sec_hrd = sel(config.privacy.security_profile == WebSecurityProfile::Hardened),
+            sec_lck = sel(config.privacy.security_profile == WebSecurityProfile::Lockdown),
             sw_https = Self::toggle_switch(
                 config.privacy.https_only_mode,
                 "applySetting('privacy.https_only', this.checked)"
@@ -2729,6 +2951,7 @@ impl InternalPagesRenderer {
                 "applySetting('general.news_enabled', this.checked)"
             ),
             news_cat_options = news_cat_options,
+            news_lang_options = news_lang_options,
             sw_tx_auto = Self::toggle_switch(
                 config.general.translation_auto_detect,
                 "applySetting('general.translation_auto_detect', this.checked)"
@@ -3275,6 +3498,8 @@ impl InternalPagesRenderer {
   <script>
     let chosenTheme = 'adaptive';
     let chosenLayout = 'vertical';
+    let chosenSearch = 'duckduckgo';
+    let chosenEngine = 'hardened';
     function pickTheme(t, el) {{
       chosenTheme = t;
       document.querySelectorAll('.ob-theme-opt').forEach(b => b.classList.remove('active'));
@@ -3285,20 +3510,31 @@ impl InternalPagesRenderer {
       document.querySelectorAll('.ob-layout-opt').forEach(b => b.classList.remove('active'));
       el.classList.add('active');
     }}
+    function pickEngine(e, el) {{
+      chosenEngine = e;
+      document.querySelectorAll('.ob-engine-opt').forEach(b => b.classList.remove('active'));
+      el.classList.add('active');
+    }}
     function finishOnboarding() {{
       const inp = document.getElementById('obName');
       const name = (inp ? inp.value.trim() : '') || 'Personale';
-      window.location.href = 'panda://action/onboarding-complete?name=' + encodeURIComponent(name) + '&theme=' + encodeURIComponent(chosenTheme) + '&layout=' + encodeURIComponent(chosenLayout);
+      const srcEl = document.getElementById('obSearch');
+      chosenSearch = srcEl ? srcEl.value : 'duckduckgo';
+      window.location.href = 'panda://action/onboarding-complete?name=' + encodeURIComponent(name)
+        + '&theme=' + encodeURIComponent(chosenTheme)
+        + '&layout=' + encodeURIComponent(chosenLayout)
+        + '&search=' + encodeURIComponent(chosenSearch)
+        + '&engine=' + encodeURIComponent(chosenEngine);
     }}
   </script>
 </head>
 <body>
   <div class="ob-wrap">
-    <div class="ob-card">
+    <div class="ob-card" style="max-width:580px;">
       <div class="ob-head">
         <img src="{icon_uri}" alt="IlPanda" />
         <h1>Benvenuto in IlPanda</h1>
-        <p>Configura il tuo profilo e scegli lo stile iniziale del browser.</p>
+        <p>Configura il profilo, il layout delle barre, la ricerca e il motore web.</p>
       </div>
 
       <div class="ob-field">
@@ -3317,12 +3553,38 @@ impl InternalPagesRenderer {
       </div>
 
       <div class="ob-field">
-        <span class="ob-lbl">Interfaccia</span>
+        <span class="ob-lbl">Disposizione barre e schede</span>
         <div class="ob-choices-3">
           <button type="button" class="ob-opt ob-layout-opt active" onclick="pickLayout('vertical', this)">Laterale</button>
           <button type="button" class="ob-opt ob-layout-opt" onclick="pickLayout('compact', this)">Compatta</button>
           <button type="button" class="ob-opt ob-layout-opt" onclick="pickLayout('horizontal', this)">Orizzontale</button>
         </div>
+      </div>
+
+      <div class="ob-field">
+        <span class="ob-lbl">Motore Web &amp; Sicurezza</span>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <button type="button" class="ob-opt ob-engine-opt active" onclick="pickEngine('hardened', this)">
+            <span>WebKit Hardened</span>
+            <small style="color:#9CA3AF;font-weight:400;">Bilanciato • Sandbox + Zero-WebRTC</small>
+          </button>
+          <button type="button" class="ob-opt ob-engine-opt" onclick="pickEngine('lockdown', this)">
+            <span>Must Lockdown</span>
+            <small style="color:#9CA3AF;font-weight:400;">No-JIT • Protezione Zero-Exploit</small>
+          </button>
+        </div>
+      </div>
+
+      <div class="ob-field">
+        <label class="ob-lbl" for="obSearch">Motore di ricerca</label>
+        <select id="obSearch" style="width:100%;">
+          <option value="duckduckgo" selected>DuckDuckGo (Privacy)</option>
+          <option value="bravesearch">Brave Search</option>
+          <option value="qwant">Qwant (EU)</option>
+          <option value="startpage">Startpage (EU)</option>
+          <option value="ecosia">Ecosia (EU)</option>
+          <option value="google">Google</option>
+        </select>
       </div>
 
       <div class="ob-actions">
@@ -3927,61 +4189,115 @@ impl InternalPagesRenderer {
         )
     }
 
+    #[allow(dead_code)]
     fn render_vault_with_data(
         config: &MasterConfig,
         unlocked: bool,
         entries: &[VaultEntryView],
     ) -> String {
-        let body = if !unlocked {
+        Self::render_vault_with_status(config, config.vault.configured, unlocked, entries, None)
+    }
+
+    fn render_vault_with_status(
+        config: &MasterConfig,
+        configured: bool,
+        unlocked: bool,
+        entries: &[VaultEntryView],
+        error_msg: Option<&str>,
+    ) -> String {
+        let error_banner = if let Some(err) = error_msg.filter(|s| !s.trim().is_empty()) {
+            format!(
+                r#"<div class="card" style="border-color:rgba(239,68,68,0.45);background:rgba(127,29,29,0.28);color:#FCA5A5;padding:12px 16px;">{}</div>"#,
+                escape_html(err)
+            )
+        } else {
+            String::new()
+        };
+
+        let body = if !configured && !unlocked {
+            format!(
+                r##"<div class="page-top"><div><h1 class="page-title">{ico_lock} Cassaforte</h1><p class="page-sub">Configurazione iniziale dell'archivio cifrato locale (ChaCha20-Poly1305 + PBKDF2-HMAC-SHA256).</p></div><span class="pill pill-muted">DA CONFIGURARE</span></div>
+{error_banner}
+<div class="card">
+  <div class="label" style="margin-bottom:8px;">Scegli la modalit&agrave; di protezione</div>
+  <p class="desc" style="margin-bottom:14px;">Le password vengono cifrate localmente sul dispositivo con chiave derivata via PBKDF2-HMAC-SHA256 (100.000 iterazioni).</p>
+  <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
+    <button type="button" id="modePwBtn" class="btn btn-primary" onclick="selectSetupMode('master_password')">Master Password</button>
+    <button type="button" id="modeApBtn" class="btn" onclick="selectSetupMode('explicit_approval')">Approvazione Esplicita (1 clic)</button>
+  </div>
+  <div id="setupPwFields" style="display:flex;flex-direction:column;gap:10px;max-width:440px;">
+    <input id="spw1" type="password" placeholder="Nuova Master Password (min 6 caratteri)..." />
+    <input id="spw2" type="password" placeholder="Conferma Master Password..." onkeydown="if(event.key==='Enter')setupVault()" />
+  </div>
+  <div id="setupErr" style="color:#FCA5A5;font-size:0.85em;margin-top:8px;display:none;"></div>
+  <div style="margin-top:14px;">
+    <button type="button" class="btn btn-primary" onclick="setupVault()">Crea Cassaforte</button>
+  </div>
+</div>"##,
+                ico_lock = Self::svg_icon("lock"),
+                error_banner = error_banner,
+            )
+        } else if !unlocked {
             let unlock_ui = match config.vault.unlock_mode {
                 VaultUnlockMode::MasterPassword => {
                     r##"<p class="page-sub" style="margin-bottom:16px;">Cifrata con <strong>ChaCha20-Poly1305 (RFC 8439)</strong> e <strong>PBKDF2-HMAC-SHA256</strong>. Inserisci la Master Password.</p>
-<div style="display:flex;gap:10px;">
-  <input id="mpw" type="password" placeholder="Master Password..." style="flex:1;" onkeydown="if(event.key==='Enter')unlockVault()" />
-  <button class="btn btn-primary" onclick="unlockVault()">Sblocca</button>
+<div style="display:flex;gap:10px;flex-wrap:wrap;">
+  <input id="mpw" type="password" placeholder="Master Password..." style="flex:1;min-width:220px;" onkeydown="if(event.key==='Enter')unlockVault()" autofocus />
+  <button type="button" class="btn btn-primary" onclick="unlockVault()">Sblocca</button>
 </div>"##
                 }
                 VaultUnlockMode::ExplicitUserApproval => {
                     r##"<p class="page-sub" style="margin-bottom:16px;">Approvazione esplicita attiva. Sblocca con un clic per leggere le credenziali cifrate.</p>
-<button class="btn btn-primary" onclick="window.location.href='panda://action/vault-unlock?approve=1'">Sblocca ora</button>"##
+<button type="button" class="btn btn-primary" onclick="window.location.href='panda://action/vault-unlock?approve=1'">Sblocca ora</button>"##
                 }
             };
             format!(
-                r#"<div class="page-top"><div><h1 class="page-title">{} Cassaforte</h1></div><span class="pill pill-muted">BLOCCATA</span></div><div class="card">{}</div>"#,
-                Self::svg_icon("lock"),
-                unlock_ui
+                r##"<div class="page-top"><div><h1 class="page-title">{ico_lock} Cassaforte</h1></div><div style="display:flex;gap:8px;align-items:center;"><span class="pill pill-muted">BLOCCATA</span><button type="button" class="btn btn-danger" onclick="if(confirm('Reimpostare la Cassaforte eliminerà le credenziali cifrate salvate. Continuare?'))location.href='panda://action/vault-reset';">Reimposta</button></div></div>{error_banner}<div class="card">{unlock_ui}</div>"##,
+                ico_lock = Self::svg_icon("lock"),
+                error_banner = error_banner,
+                unlock_ui = unlock_ui,
             )
         } else {
             let mut rows = String::new();
             for e in entries {
                 rows.push_str(&format!(
-                    r#"<div class="row vault-row" data-search="{search}">
-  <div><div class="label">{dom}</div><div class="desc">Utente: <code>{usr}</code> &bull; Password: <code>{pwd}</code></div></div>
-  <span class="pill">ChaCha20-Poly1305</span>
-</div>"#,
+                    r##"<div class="row vault-row" data-search="{search}">
+  <div style="min-width:0;">
+    <div class="label">{dom}</div>
+    <div class="desc">Utente: <code>{usr}</code> &bull; Password: <code class="v-pwd" data-pwd="{pwd_attr}" data-shown="0">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</code></div>
+  </div>
+  <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+    <button type="button" class="btn" style="padding:4px 9px;font-size:0.8em;" onclick="togglePwd(this)">Mostra</button>
+    <button type="button" class="btn" style="padding:4px 9px;font-size:0.8em;" onclick="copyPwd(this)">Copia</button>
+    <a class="btn btn-danger" style="padding:4px 9px;font-size:0.8em;" href="panda://action/vault-remove?id={id}">Elimina</a>
+  </div>
+</div>"##,
                     search = escape_html(&format!("{} {}", e.domain, e.username).to_lowercase()),
                     dom = escape_html(&e.domain),
                     usr = escape_html(&e.username),
-                    pwd = escape_html(&e.password),
+                    pwd_attr = escape_html(&e.password),
+                    id = url_encode(&e.id),
                 ));
             }
             if rows.is_empty() {
-                rows = "<p style=\"color:var(--muted);margin:6px 0;\">Nessuna credenziale salvata.</p>".to_string();
+                rows = "<p style=\"color:var(--muted);margin:6px 0;\">Nessuna credenziale salvata. Aggiungine una qui sopra.</p>".to_string();
             }
             format!(
                 r##"<div class="page-top">
   <div>
     <h1 class="page-title">{ico_lock} Cassaforte</h1>
-    <p class="page-sub">Archivio locale cifrato ChaCha20-Poly1305.</p>
+    <p class="page-sub">Archivio locale cifrato ChaCha20-Poly1305 ({count} voci).</p>
   </div>
   <a class="btn btn-danger" href="panda://action/vault-lock">Blocca</a>
 </div>
+{error_banner}
 <div class="card" style="padding:14px 16px;">
   <div style="display:flex;gap:8px;flex-wrap:wrap;">
-    <input id="vdom" type="text" placeholder="Sito (es. github.com)" style="flex:1;min-width:160px;" />
-    <input id="vusr" type="text" placeholder="Utente / Email" style="flex:1;min-width:160px;" />
-    <input id="vpwd" type="password" placeholder="Password" style="flex:1;min-width:140px;" />
-    <button class="btn btn-primary" onclick="addCred()">+ Salva</button>
+    <input id="vdom" type="text" placeholder="Sito (es. github.com)" style="flex:1;min-width:150px;" />
+    <input id="vusr" type="text" placeholder="Utente / Email" style="flex:1;min-width:150px;" />
+    <input id="vpwd" type="password" placeholder="Password" style="flex:1;min-width:130px;" />
+    <button type="button" class="btn" onclick="genPass()">Genera</button>
+    <button type="button" class="btn btn-primary" onclick="addCred()">+ Salva</button>
   </div>
 </div>
 <div class="toolbar-row">
@@ -3990,7 +4306,9 @@ impl InternalPagesRenderer {
 <div class="card">{rows}</div>"##,
                 ico_lock = Self::svg_icon("lock"),
                 ico_src = Self::svg_icon("search"),
-                rows = rows
+                count = entries.len(),
+                error_banner = error_banner,
+                rows = rows,
             )
         };
 
@@ -4002,9 +4320,72 @@ impl InternalPagesRenderer {
   <title>Cassaforte — IlPanda</title>
   {styles}
   <script>
+    let setupMode = 'master_password';
+    function selectSetupMode(m) {{
+      setupMode = m;
+      const pwBox = document.getElementById('setupPwFields');
+      const b1 = document.getElementById('modePwBtn');
+      const b2 = document.getElementById('modeApBtn');
+      if (pwBox) pwBox.style.display = (m === 'master_password') ? 'flex' : 'none';
+      if (b1) b1.className = (m === 'master_password') ? 'btn btn-primary' : 'btn';
+      if (b2) b2.className = (m === 'explicit_approval') ? 'btn btn-primary' : 'btn';
+    }}
+    function setupVault() {{
+      const err = document.getElementById('setupErr');
+      if (setupMode === 'master_password') {{
+        const p1 = (document.getElementById('spw1').value || '');
+        const p2 = (document.getElementById('spw2').value || '');
+        if (p1.length < 6) {{
+          if (err) {{ err.textContent = 'Inserisci una Master Password di almeno 6 caratteri.'; err.style.display = 'block'; }}
+          return;
+        }}
+        if (p1 !== p2) {{
+          if (err) {{ err.textContent = 'Le due password non coincidono.'; err.style.display = 'block'; }}
+          return;
+        }}
+        window.location.href = 'panda://action/vault-setup?mode=master_password&password=' + encodeURIComponent(p1);
+      }} else {{
+        window.location.href = 'panda://action/vault-setup?mode=explicit_approval';
+      }}
+    }}
     function unlockVault() {{
       const p = document.getElementById('mpw').value;
       window.location.href = 'panda://action/vault-unlock?password=' + encodeURIComponent(p);
+    }}
+    function genPass() {{
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%&*-_';
+      const arr = new Uint32Array(20);
+      crypto.getRandomValues(arr);
+      let out = '';
+      for (let i = 0; i < arr.length; i++) out += chars[arr[i] % chars.length];
+      const inp = document.getElementById('vpwd');
+      if (inp) {{ inp.type = 'text'; inp.value = out; }}
+    }}
+    function togglePwd(btn) {{
+      const row = btn.closest('.vault-row');
+      const code = row ? row.querySelector('.v-pwd') : null;
+      if (!code) return;
+      const shown = code.getAttribute('data-shown') === '1';
+      if (shown) {{
+        code.textContent = '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
+        code.setAttribute('data-shown', '0');
+        btn.textContent = 'Mostra';
+      }} else {{
+        code.textContent = code.getAttribute('data-pwd') || '';
+        code.setAttribute('data-shown', '1');
+        btn.textContent = 'Nascondi';
+      }}
+    }}
+    function copyPwd(btn) {{
+      const row = btn.closest('.vault-row');
+      const code = row ? row.querySelector('.v-pwd') : null;
+      if (!code) return;
+      const val = code.getAttribute('data-pwd') || '';
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+        navigator.clipboard.writeText(val);
+        btn.textContent = 'Copiata!';
+        setTimeout(() => btn.textContent = 'Copia', 1200);
+      }}
     }}
     function addCred() {{
       const d = document.getElementById('vdom').value.trim();
@@ -4027,6 +4408,71 @@ impl InternalPagesRenderer {
 </html>"##,
             styles = Self::base_styles(config),
             body = body,
+        )
+    }
+
+    fn render_history(config: &MasterConfig, workspace: &WorkspaceStore) -> String {
+        let mut rows = String::new();
+        if let Some(prof) = workspace.active_profile() {
+            for vs in &prof.visited_sites {
+                rows.push_str(&format!(
+                    r#"<a class="b-row" href="{url}">
+  <div><div class="label">{url}</div><div class="desc">{cnt} visite registrate localmente</div></div>
+  <span class="pill">{cnt}x</span>
+</a>"#,
+                    url = escape_html(&vs.origin),
+                    cnt = vs.visit_count,
+                ));
+            }
+        }
+        if rows.is_empty() {
+            rows = r#"<div class="row"><div class="desc">Nessun sito nella cronologia di questo profilo.</div></div>"#.to_string();
+        }
+        format!(
+            r#"<!DOCTYPE html><html lang="it"><head><meta charset="UTF-8"><title>Cronologia — IlPanda</title>{styles}</head>
+<body><div class="container"><div class="page-top"><div><h1 class="page-title">{ico} Cronologia</h1><p class="page-sub">Siti visitati nel profilo attivo (salvati solo in locale).</p></div></div>
+<div class="card">{rows}</div></div></body></html>"#,
+            styles = Self::base_styles(config),
+            ico = Self::svg_icon("globe"),
+            rows = rows,
+        )
+    }
+
+    fn render_bookmarks(config: &MasterConfig, workspace: &WorkspaceStore) -> String {
+        let mut rows = String::new();
+        if let Some(prof) = workspace.active_profile() {
+            for fld in &prof.folders {
+                let mut links = String::new();
+                for bm in &fld.bookmarks {
+                    links.push_str(&format!(
+                        r#"<a class="b-row" href="{url}"><div><div class="label">{title}</div><div class="desc">{url}</div></div></a>"#,
+                        url = escape_html(&bm.url),
+                        title = escape_html(&bm.title),
+                    ));
+                }
+                if links.is_empty() {
+                    links = r#"<div class="row"><div class="desc">Cartella vuota</div></div>"#
+                        .to_string();
+                }
+                rows.push_str(&format!(
+                    r#"<div class="card"><div class="label" style="margin-bottom:8px;">{ico} {fname}</div>{links}</div>"#,
+                    ico = Self::svg_icon("folder"),
+                    fname = escape_html(&fld.name),
+                    links = links,
+                ));
+            }
+        }
+        if rows.is_empty() {
+            rows = r#"<div class="card"><div class="desc">Nessun segnalibro salvato.</div></div>"#
+                .to_string();
+        }
+        format!(
+            r#"<!DOCTYPE html><html lang="it"><head><meta charset="UTF-8"><title>Preferiti — IlPanda</title>{styles}</head>
+<body><div class="container"><div class="page-top"><div><h1 class="page-title">{ico} Preferiti ed elenchi</h1><p class="page-sub">Cartelle e segnalibri del profilo corrente.</p></div></div>
+{rows}</div></body></html>"#,
+            styles = Self::base_styles(config),
+            ico = Self::svg_icon("folder"),
+            rows = rows,
         )
     }
 

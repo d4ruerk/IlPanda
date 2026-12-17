@@ -23,6 +23,12 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo run --locked --bin ilpanda -- --test-suite
+      - name: Generate EU CRA SBOM metadata
+        run: cargo metadata --format-version 1 --locked > SBOM-cargo-metadata.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ilpanda-sbom
+          path: SBOM-cargo-metadata.json
 
   build-windows:
     name: Windows 11 (x86_64 Portable)
@@ -136,7 +142,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-macos, build-linux-flatpak]
+    needs: [verify, build-windows, build-macos, build-linux-flatpak]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
