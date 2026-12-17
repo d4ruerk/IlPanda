@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! IlPanda Must UI Engine — Adaptive Chromatic System, GTK Theme CSS & Internal Pages
 //!
 //! Copyright (C) 2026 d4ruerk <https://github.com/d4ruerk/IlPanda>
@@ -8,7 +10,9 @@ use ilpanda_core::config::{
     ThemeMode, VaultUnlockMode,
 };
 use ilpanda_core::downloads::{DownloadItem, DownloadKind, DownloadStatus};
+use ilpanda_core::news::{NewsItem, NEWS_CATEGORIES};
 use ilpanda_core::permissions::{PermissionState, PermissionType};
+use ilpanda_core::translator::LanguagePackInfo;
 use ilpanda_core::workspace::WorkspaceStore;
 use ilpanda_core::{version, APP_ID, AUTHOR, ENGINE_NAME, KOFI_URL, LICENSE_NAME, REPO_URL};
 use must_extensions::{ExtensionSource, InstalledExtension};
@@ -27,8 +31,16 @@ fn encode_base64(data: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -39,6 +51,14 @@ pub struct VaultEntryView {
     pub domain: String,
     pub username: String,
     pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebAppView {
+    pub id: String,
+    pub name: String,
+    pub start_url: String,
+    pub isolated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -106,18 +126,30 @@ impl RgbColor {
     pub fn lighten(&self, factor: f64) -> Self {
         let f = factor.clamp(0.0, 1.0);
         Self {
-            r: (self.r as f64 + (255.0 - self.r as f64) * f).round().clamp(0.0, 255.0) as u8,
-            g: (self.g as f64 + (255.0 - self.g as f64) * f).round().clamp(0.0, 255.0) as u8,
-            b: (self.b as f64 + (255.0 - self.b as f64) * f).round().clamp(0.0, 255.0) as u8,
+            r: (self.r as f64 + (255.0 - self.r as f64) * f)
+                .round()
+                .clamp(0.0, 255.0) as u8,
+            g: (self.g as f64 + (255.0 - self.g as f64) * f)
+                .round()
+                .clamp(0.0, 255.0) as u8,
+            b: (self.b as f64 + (255.0 - self.b as f64) * f)
+                .round()
+                .clamp(0.0, 255.0) as u8,
         }
     }
 
     pub fn blend(&self, other: &Self, t: f64) -> Self {
         let k = t.clamp(0.0, 1.0);
         Self {
-            r: (self.r as f64 * (1.0 - k) + other.r as f64 * k).round().clamp(0.0, 255.0) as u8,
-            g: (self.g as f64 * (1.0 - k) + other.g as f64 * k).round().clamp(0.0, 255.0) as u8,
-            b: (self.b as f64 * (1.0 - k) + other.b as f64 * k).round().clamp(0.0, 255.0) as u8,
+            r: (self.r as f64 * (1.0 - k) + other.r as f64 * k)
+                .round()
+                .clamp(0.0, 255.0) as u8,
+            g: (self.g as f64 * (1.0 - k) + other.g as f64 * k)
+                .round()
+                .clamp(0.0, 255.0) as u8,
+            b: (self.b as f64 * (1.0 - k) + other.b as f64 * k)
+                .round()
+                .clamp(0.0, 255.0) as u8,
         }
     }
 }
@@ -146,11 +178,10 @@ impl ResolvedThemePalette {
     }
 
     pub fn generate_gtk_css_with_radius(&self, radius_px: u8) -> String {
-        let base_rgb = RgbColor::from_hex(&self.toolbar_bg).unwrap_or(RgbColor::new(0x18, 0x1A, 0x22));
+        let base_rgb =
+            RgbColor::from_hex(&self.toolbar_bg).unwrap_or(RgbColor::new(0x18, 0x1A, 0x22));
         let deep_slate = RgbColor::new(0x14, 0x15, 0x1B);
-        let mid_slate = RgbColor::new(0x1B, 0x1D, 0x26);
         let soft_a = base_rgb.blend(&deep_slate, 0.78);
-        let soft_b = base_rgb.blend(&mid_slate, 0.72);
 
         let hover_bg = if self.is_light_sidebar {
             "rgba(255, 255, 255, 0.34)"
@@ -164,7 +195,6 @@ impl ResolvedThemePalette {
         };
         let frame_bg = soft_a.to_hex();
         let topbar_bg = soft_a.to_hex();
-        let topbar_bg_2 = soft_b.to_hex();
         let sidebar_bg = soft_a.to_hex();
 
         let sep_border = if self.is_light_sidebar {
@@ -179,19 +209,18 @@ impl ResolvedThemePalette {
         };
 
         format!(
-            r#"/* IlPanda Must Browser — Damped Grain Borders, Slim Rounded Chrome & Popovers */
+            r#"/* IlPanda Must Browser — Cohesive Flat Chrome & Hairline Borders */
 window, .must-window {{
     background-color: {frame_bg};
-    background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.014) 0px, rgba(255, 255, 255, 0.014) 1px, transparent 1px, transparent 3px), linear-gradient(135deg, {topbar_bg} 0%, {topbar_bg_2} 55%, {topbar_bg} 100%);
     color: {fg};
+    font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
 }}
 
 /* Sleek Top Chrome Bar */
 .must-topbar {{
     background-color: {topbar_bg};
-    background-image: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.014) 0px, rgba(255, 255, 255, 0.014) 1px, transparent 1px, transparent 3px), linear-gradient(90deg, {topbar_bg} 0%, {topbar_bg_2} 50%, {topbar_bg} 100%);
     color: {fg};
-    padding: 4px 8px;
+    padding: 5px 10px;
     border-bottom: 1px solid {sep_border};
 }}
 
@@ -207,18 +236,63 @@ window, .must-window {{
     min-height: 28px;
     font-size: 12.5px;
     font-weight: 600;
-    transition: background-color 140ms ease, border-color 140ms ease;
+    transition: background-color 140ms ease;
 }}
 .must-icon-btn:hover {{
     background-color: {hover_bg};
 }}
 .must-icon-btn-active {{
-    background-color: rgba(123, 140, 255, 0.18);
-    border: 1px solid rgba(123, 140, 255, 0.45);
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid transparent;
     color: {fg};
 }}
 
-/* Sleek URL Pill */
+/* Unified URL Pill Container (Padlock Left + Entry + WebApp Action Right) */
+.must-url-container {{
+    background-color: {address_bg};
+    border: 1px solid {pill_border};
+    border-radius: 9px;
+    padding: 1px 6px;
+    min-height: 30px;
+    transition: border-color 150ms ease, background-color 150ms ease;
+}}
+.must-url-container:focus-within {{
+    border-color: #7B8CFF;
+}}
+.must-url-lock-btn, .must-url-action-btn {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    color: {muted};
+    border-radius: 6px;
+    padding: 3px 6px;
+    min-width: 24px;
+    min-height: 24px;
+    transition: background-color 130ms ease, color 130ms ease;
+}}
+.must-url-lock-btn:hover, .must-url-action-btn:hover {{
+    background-color: {hover_bg};
+    color: {fg};
+}}
+.must-url-entry {{
+    background: transparent;
+    background-image: none;
+    color: {fg};
+    border: none;
+    border-radius: 0px;
+    padding: 4px 6px;
+    min-height: 26px;
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: none;
+}}
+.must-url-entry:focus {{
+    border: none;
+    box-shadow: none;
+}}
+
+/* Fallback/Shell URL Pill */
 .must-url-pill {{
     background-color: {address_bg};
     background-image: none;
@@ -252,13 +326,13 @@ window, .must-window {{
     background-color: #7B8CFF;
 }}
 
-/* Sidebar (Docked when Pinned, Floating shadow when Auto-Hide) */
+/* Sidebar (Docked when Pinned, Crisp border when Auto-Hide — zero heavy blur shadow) */
 .must-sidebar {{
-    background: {sidebar_bg};
+    background-color: {sidebar_bg};
     color: {fg};
-    padding: 8px 8px 8px 8px;
+    padding: 8px;
     border-right: 1px solid {sep_border};
-    box-shadow: 10px 0 30px rgba(0, 0, 0, 0.48);
+    box-shadow: none;
     min-width: 248px;
 }}
 
@@ -423,14 +497,14 @@ window, .must-window {{
     color: #FCD34D;
 }}
 
-/* Foto 4 Floating Top-Right Advanced Menu Popover */
+/* Top-Right Menu Popover (Flat hardware-friendly surface) */
 .must-popover {{
-    background-color: #1C1C22;
+    background-color: #191A20;
     color: #F3F4F6;
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.10);
     border-radius: 12px;
     padding: 6px;
-    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65);
+    box-shadow: none;
 }}
 .must-menu-item {{
     background: transparent;
@@ -487,23 +561,23 @@ window, .must-window {{
     padding: 0 6px;
 }}
 
-/* Cohesive Soft Rounded Viewport Frame (Foto 2) */
+/* Cohesive Soft Rounded Floating Viewport Frame */
 .must-viewport-frame {{
     background-color: #111216;
     border-radius: {radius}px;
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    margin: 3px 4px 4px 4px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    margin: 4px 6px 6px 6px;
     box-shadow: none;
 }}
 .must-welcome-mode {{
     border-radius: 0px;
     border: none;
     margin: 0px;
+    box-shadow: none;
 }}
 "#,
             frame_bg = frame_bg,
             topbar_bg = topbar_bg,
-            topbar_bg_2 = topbar_bg_2,
             sidebar_bg = sidebar_bg,
             address_bg = address_bg,
             fg = self.text_and_icon_color,
@@ -519,8 +593,16 @@ window, .must-window {{
 pub struct AdaptiveChromaticEngine;
 
 impl AdaptiveChromaticEngine {
-    pub const WHITE: RgbColor = RgbColor { r: 255, g: 255, b: 255 };
-    pub const DARK_CHARCOAL: RgbColor = RgbColor { r: 18, g: 18, b: 20 };
+    pub const WHITE: RgbColor = RgbColor {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
+    pub const DARK_CHARCOAL: RgbColor = RgbColor {
+        r: 18,
+        g: 18,
+        b: 20,
+    };
 
     pub fn extract_site_color(
         meta_theme_color: Option<&str>,
@@ -597,14 +679,24 @@ impl AdaptiveChromaticEngine {
     }
 
     /// Resolves theme palette strictly satisfying WCAG AA (>= 4.5:1)
-    pub fn resolve_theme(theme_mode: &ThemeMode, extracted_color: RgbColor) -> ResolvedThemePalette {
+    pub fn resolve_theme(
+        theme_mode: &ThemeMode,
+        extracted_color: RgbColor,
+    ) -> ResolvedThemePalette {
         let (raw_bg, mode_applied) = match theme_mode {
             ThemeMode::MustSlate => (RgbColor::new(0x1B, 0x1D, 0x24), "Must Slate".to_string()),
             ThemeMode::MustCoral => (RgbColor::new(0xF5, 0x8A, 0x8E), "Must Coral".to_string()),
             ThemeMode::Adaptive => (extracted_color, "Adaptive".to_string()),
-            ThemeMode::StaticPandaDark => (RgbColor::new(0x1E, 0x1E, 0x24), "Panda Dark".to_string()),
-            ThemeMode::StaticBambooGreen => (RgbColor::new(0x2D, 0x5A, 0x27), "Bamboo Green".to_string()),
-            ThemeMode::StaticPureBlackOled => (RgbColor::new(0x00, 0x00, 0x00), "Pure Black OLED".to_string()),
+            ThemeMode::StaticPandaDark => {
+                (RgbColor::new(0x1E, 0x1E, 0x24), "Panda Dark".to_string())
+            }
+            ThemeMode::StaticBambooGreen => {
+                (RgbColor::new(0x2D, 0x5A, 0x27), "Bamboo Green".to_string())
+            }
+            ThemeMode::StaticPureBlackOled => (
+                RgbColor::new(0x00, 0x00, 0x00),
+                "Pure Black OLED".to_string(),
+            ),
             ThemeMode::StaticCustom(hex) => {
                 let color = RgbColor::from_hex(hex).unwrap_or(RgbColor::new(0x1B, 0x1D, 0x24));
                 (color, format!("Custom ({})", hex))
@@ -614,11 +706,12 @@ impl AdaptiveChromaticEngine {
         let contrast_with_white = raw_bg.contrast_ratio(&Self::WHITE);
         let contrast_with_dark = raw_bg.contrast_ratio(&Self::DARK_CHARCOAL);
 
-        let (chosen_text_color, initial_contrast, text_is_white) = if contrast_with_white >= contrast_with_dark {
-            (Self::WHITE, contrast_with_white, true)
-        } else {
-            (Self::DARK_CHARCOAL, contrast_with_dark, false)
-        };
+        let (chosen_text_color, initial_contrast, text_is_white) =
+            if contrast_with_white >= contrast_with_dark {
+                (Self::WHITE, contrast_with_white, true)
+            } else {
+                (Self::DARK_CHARCOAL, contrast_with_dark, false)
+            };
 
         let (adjusted_bg, final_contrast) = if initial_contrast < 4.5 {
             let mut adjusted = raw_bg;
@@ -673,7 +766,8 @@ impl AdaptiveChromaticEngine {
             toolbar_bg: adjusted_bg.to_hex(),
             text_and_icon_color: chosen_text_color.to_hex(),
             contrast_ratio: final_contrast,
-            transition_css: "transition: background-color 180ms ease-out, color 180ms ease-out;".to_string(),
+            transition_css: "transition: background-color 180ms ease-out, color 180ms ease-out;"
+                .to_string(),
             mode_applied,
             sidebar_gradient_top: grad_top,
             sidebar_gradient_bottom: grad_bottom,
@@ -684,6 +778,28 @@ impl AdaptiveChromaticEngine {
             tile_bg,
             muted_text,
             is_light_sidebar,
+        }
+    }
+}
+
+/// Live runtime security and backend routing snapshot surfaced on `panda://shield` and `panda://about`.
+#[derive(Debug, Clone)]
+pub struct RuntimeStatusSnapshot {
+    pub backend_label: String,
+    pub sandbox_status: String,
+    pub sandbox_warning: Option<String>,
+    pub lfr_percent: f64,
+}
+
+impl Default for RuntimeStatusSnapshot {
+    fn default() -> Self {
+        Self {
+            backend_label: "WebKit2GTK (transitorio — Router Must Compat attivo)".to_string(),
+            sandbox_status:
+                "Isolamento per origine schemeful attivo (verifica sandbox WebKitGTK a runtime)"
+                    .to_string(),
+            sandbox_warning: None,
+            lfr_percent: 100.0,
         }
     }
 }
@@ -703,7 +819,15 @@ impl InternalPagesRenderer {
         extensions: &[InstalledExtension],
         active_containers: usize,
     ) -> String {
-        Self::render_full_context(uri, config, extensions, active_containers, &HashMap::new(), false, &[])
+        Self::render_full_context(
+            uri,
+            config,
+            extensions,
+            active_containers,
+            &HashMap::new(),
+            false,
+            &[],
+        )
     }
 
     pub fn render_full_context(
@@ -764,6 +888,95 @@ impl InternalPagesRenderer {
         workspace: &WorkspaceStore,
         downloads: &[DownloadItem],
     ) -> String {
+        Self::render_full_context_with_status(
+            uri,
+            config,
+            extensions,
+            active_containers,
+            permissions_map,
+            vault_unlocked,
+            vault_entries,
+            workspace,
+            downloads,
+            &RuntimeStatusSnapshot::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_full_context_with_status(
+        uri: &str,
+        config: &MasterConfig,
+        extensions: &[InstalledExtension],
+        active_containers: usize,
+        permissions_map: &HashMap<String, HashMap<PermissionType, PermissionState>>,
+        vault_unlocked: bool,
+        vault_entries: &[VaultEntryView],
+        workspace: &WorkspaceStore,
+        downloads: &[DownloadItem],
+        runtime_status: &RuntimeStatusSnapshot,
+    ) -> String {
+        Self::render_full_context_with_apps(
+            uri,
+            config,
+            extensions,
+            active_containers,
+            permissions_map,
+            vault_unlocked,
+            vault_entries,
+            workspace,
+            downloads,
+            runtime_status,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_full_context_with_apps(
+        uri: &str,
+        config: &MasterConfig,
+        extensions: &[InstalledExtension],
+        active_containers: usize,
+        permissions_map: &HashMap<String, HashMap<PermissionType, PermissionState>>,
+        vault_unlocked: bool,
+        vault_entries: &[VaultEntryView],
+        workspace: &WorkspaceStore,
+        downloads: &[DownloadItem],
+        runtime_status: &RuntimeStatusSnapshot,
+        webapps: &[WebAppView],
+    ) -> String {
+        Self::render_full_context_v2(
+            uri,
+            config,
+            extensions,
+            active_containers,
+            permissions_map,
+            vault_unlocked,
+            vault_entries,
+            workspace,
+            downloads,
+            runtime_status,
+            webapps,
+            &[],
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_full_context_v2(
+        uri: &str,
+        config: &MasterConfig,
+        extensions: &[InstalledExtension],
+        active_containers: usize,
+        permissions_map: &HashMap<String, HashMap<PermissionType, PermissionState>>,
+        vault_unlocked: bool,
+        vault_entries: &[VaultEntryView],
+        workspace: &WorkspaceStore,
+        downloads: &[DownloadItem],
+        runtime_status: &RuntimeStatusSnapshot,
+        webapps: &[WebAppView],
+        news_items: &[NewsItem],
+        lang_packs: &[LanguagePackInfo],
+    ) -> String {
         let (path, query) = match uri.trim_start_matches("panda://").split_once('?') {
             Some((p, q)) => (p, q),
             None => (uri.trim_start_matches("panda://"), ""),
@@ -775,16 +988,24 @@ impl InternalPagesRenderer {
 
         match path {
             "welcome" => Self::render_welcome(config, workspace),
-            "newtab" | "" => Self::render_newtab(config, workspace, extensions.len()),
-            "settings" => Self::render_settings(config, extensions, workspace, active_tab),
+            "onboarding" => Self::render_onboarding(config),
+            "newtab" | "" => Self::render_newtab(config, workspace, extensions.len(), news_items),
+            "settings" => Self::render_settings(
+                config, extensions, workspace, webapps, lang_packs, active_tab,
+            ),
             "profiles" => Self::render_profiles(config, workspace),
             "downloads" => Self::render_downloads(config, downloads),
             "extensions" => Self::render_extensions(config, extensions),
-            "about" => Self::render_about(config, active_containers),
-            "shield" | "security" => Self::render_security(config, active_containers),
-            "permissions" => Self::render_permissions_with_data(config, extensions, permissions_map, workspace),
+            "about" => Self::render_about(config, active_containers, runtime_status),
+            "adblock" | "shield" | "security" => {
+                Self::render_security(config, active_containers, runtime_status)
+            }
+            "permissions" => {
+                Self::render_permissions_with_data(config, extensions, permissions_map, workspace)
+            }
             "vault" => Self::render_vault_with_data(config, vault_unlocked, vault_entries),
-            _ => Self::render_newtab(config, workspace, extensions.len()),
+            "webapps" => Self::render_webapps(config, webapps),
+            _ => Self::render_newtab(config, workspace, extensions.len(), news_items),
         }
     }
 
@@ -818,135 +1039,237 @@ impl InternalPagesRenderer {
     }
 
     fn base_styles(config: &MasterConfig) -> String {
-        let (bg, card, input_bg, border, text, muted, accent) = match config.appearance.theme_mode {
-            ThemeMode::MustCoral => ("#fdf5f6", "#ffffff", "#f5e9eb", "#ecd5d8", "#18181b", "#6b7280", "#e11d48"),
-            ThemeMode::StaticPureBlackOled => ("#000000", "#0b0b0e", "#141419", "#202028", "#f4f4f5", "#9ca3af", "#10b981"),
-            ThemeMode::StaticBambooGreen => ("#0e1713", "#15221c", "#1b2c24", "#243a30", "#ecfdf5", "#9ca3af", "#22c55e"),
-            _ => ("#111216", "#191b22", "#22252f", "#2a2e3b", "#f3f4f6", "#9ca3af", "#10b981"),
-        };
+        let (bg, card, surface, input_bg, border, text, muted, accent) =
+            match config.appearance.theme_mode {
+                ThemeMode::MustCoral => (
+                    "#fdf5f6", "#ffffff", "#faf0f2", "#f5e9eb", "#ecd5d8", "#18181b", "#6b7280",
+                    "#e11d48",
+                ),
+                ThemeMode::StaticPureBlackOled => (
+                    "#000000",
+                    "#0b0b0e",
+                    "#101014",
+                    "#141419",
+                    "rgba(255,255,255,0.08)",
+                    "#f4f4f5",
+                    "#9ca3af",
+                    "#7B8CFF",
+                ),
+                ThemeMode::StaticBambooGreen => (
+                    "#0d1511",
+                    "#14201b",
+                    "#101a16",
+                    "#192822",
+                    "rgba(255,255,255,0.08)",
+                    "#ecfdf5",
+                    "#9ca3af",
+                    "#34d399",
+                ),
+                _ => (
+                    "#131418",
+                    "#191A20",
+                    "#15161B",
+                    "#1B1C22",
+                    "rgba(255,255,255,0.075)",
+                    "#F3F4F6",
+                    "#9CA3AF",
+                    "#7B8CFF",
+                ),
+            };
         let is_light = matches!(config.appearance.theme_mode, ThemeMode::MustCoral);
-        let chevron_stroke = if is_light { "%2318181b" } else { "%23e5e7eb" };
+        let chevron_stroke = if is_light { "%2318181b" } else { "%239ca3af" };
+
+        let motion_css = if config.appearance.reduced_motion {
+            "*, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }"
+        } else {
+            "@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }"
+        };
 
         format!(
             r##"<style>
   :root {{
-    --bg: {bg}; --card: {card}; --input-bg: {input_bg}; --border: {border};
+    --bg: {bg}; --card: {card}; --surface: {surface}; --input-bg: {input_bg}; --border: {border};
     --text: {text}; --muted: {muted}; --accent: {accent};
   }}
   * {{ box-sizing: border-box; }}
+  *:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+  {motion_css}
   body {{
-    margin: 0; font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    margin: 0; font-family: 'Inter', 'Cantarell', 'Noto Sans', system-ui, -apple-system, sans-serif;
     background: var(--bg); color: var(--text);
-    font-size: {font}px; line-height: 1.55;
+    font-size: {font}px; line-height: 1.5;
     -webkit-font-smoothing: antialiased;
   }}
   a {{ color: var(--accent); text-decoration: none; }}
   @keyframes fadeSlideUp {{
-    from {{ opacity: 0; transform: translateY(8px); }}
+    from {{ opacity: 0; transform: translateY(6px); }}
     to {{ opacity: 1; transform: translateY(0); }}
   }}
-  .container {{ max-width: 960px; margin: 0 auto; padding: 34px 28px; animation: fadeSlideUp 240ms cubic-bezier(0.16, 1, 0.3, 1); }}
+  .container {{ max-width: 980px; margin: 0 auto; padding: 30px 28px 48px 28px; animation: fadeSlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1); }}
+  .page-top {{
+    display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 14px;
+    margin-bottom: 18px;
+  }}
+  .page-title {{
+    margin: 0; display: flex; align-items: center; gap: 10px;
+    font-size: 1.55em; font-weight: 700; letter-spacing: -0.02em; color: var(--text);
+  }}
+  .page-title svg {{ color: var(--muted); flex-shrink: 0; }}
+  .page-sub {{ color: var(--muted); margin: 4px 0 0 0; font-size: 0.88em; }}
+  .toolbar-row {{
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    margin-bottom: 16px;
+  }}
+  .search-wrap {{
+    display: flex; align-items: center; gap: 9px; flex: 1; min-width: 220px;
+    background: var(--input-bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 12px;
+    transition: border-color 140ms ease;
+  }}
+  .search-wrap:focus-within {{ border-color: var(--accent); }}
+  .search-wrap svg {{ color: var(--muted); flex-shrink: 0; }}
+  .search-wrap input {{
+    width: 100%; background: transparent; border: none; color: var(--text);
+    padding: 0; font-size: 0.88em; outline: none; box-shadow: none;
+  }}
+  .search-wrap input:focus {{ border: none; box-shadow: none; }}
+  .seg-bar {{
+    display: inline-flex; align-items: center; gap: 2px;
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 8px; padding: 3px; flex-wrap: wrap;
+  }}
+  .seg-tab {{
+    padding: 5px 12px; border-radius: 6px; border: none; background: transparent;
+    color: var(--muted); font-size: 0.83em; font-weight: 600; cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }}
+  .seg-tab:hover {{ color: var(--text); }}
+  .seg-tab.active {{
+    background: rgba(123, 140, 255, 0.18); color: #FFFFFF;
+  }}
   .card {{
     background: var(--card); border: 1px solid var(--border);
-    border-radius: 14px; padding: 20px 22px; margin-bottom: 16px;
-    transition: border-color 180ms ease;
+    border-radius: 12px; padding: 18px 20px; margin-bottom: 14px;
+    transition: border-color 150ms ease;
   }}
   .row {{
     display: flex; align-items: center; justify-content: space-between;
-    gap: 18px; padding: 13px 0; border-bottom: 1px solid var(--border);
+    gap: 16px; padding: 13px 0; border-bottom: 1px solid var(--border);
   }}
   .row:last-child {{ border-bottom: none; padding-bottom: 0; }}
   .row:first-child {{ padding-top: 0; }}
-  .label {{ font-weight: 600; font-size: 0.96em; }}
-  .desc {{ font-size: 0.85em; color: var(--muted); margin-top: 2px; }}
+  .cell-grid {{
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 9px;
+  }}
+  .cell-row {{
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border);
+  }}
+  .cell-lbl {{
+    display: flex; align-items: center; gap: 9px;
+    font-size: 0.87em; font-weight: 600; color: var(--text); min-width: 0;
+  }}
+  .cell-lbl svg {{ color: var(--muted); flex-shrink: 0; }}
+  .site-badge {{
+    width: 24px; height: 24px; border-radius: 7px; flex-shrink: 0;
+    background: linear-gradient(135deg, rgba(123,140,255,0.28), rgba(16,185,129,0.22));
+    border: 1px solid rgba(255,255,255,0.12);
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 0.74em; font-weight: 800; color: #FFFFFF;
+  }}
+  .label {{ font-weight: 600; font-size: 0.94em; }}
+  .desc {{ font-size: 0.83em; color: var(--muted); margin-top: 2px; }}
 
   /* Buttons */
   .btn {{
     display: inline-flex; align-items: center; gap: 7px;
-    padding: 8px 15px; border-radius: 9px; border: 1px solid var(--border);
-    background: var(--input-bg); color: var(--text); font-weight: 600; font-size: 0.87em;
+    padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--input-bg); color: var(--text); font-weight: 600; font-size: 0.85em;
     cursor: pointer; text-decoration: none;
-    transition: transform 140ms ease, border-color 150ms ease, background-color 150ms ease;
+    transition: border-color 140ms ease, background-color 140ms ease;
   }}
-  .btn:hover {{ border-color: var(--accent); transform: translateY(-1px); }}
-  .btn:active {{ transform: translateY(0); }}
-  .btn-primary {{ background: var(--accent); color: #ffffff; border-color: var(--accent); }}
-  .btn-danger {{ background: rgba(239,68,68,0.14); color: #f87171; border-color: rgba(239,68,68,0.35); }}
+  .btn:hover {{ border-color: var(--accent); background: rgba(255,255,255,0.05); }}
+  .btn-primary {{ background: #6366F1; color: #ffffff; border-color: #6366F1; }}
+  .btn-primary:hover {{ background: #4F46E5; border-color: #4F46E5; }}
+  .btn-danger {{ background: rgba(239,68,68,0.12); color: #f87171; border-color: rgba(239,68,68,0.28); }}
+  .btn-danger:hover {{ background: rgba(239,68,68,0.20); border-color: #f87171; }}
 
   .pill {{
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 3px 10px; border-radius: 999px;
-    font-size: 0.77em; font-weight: 700; letter-spacing: 0.01em;
-    background: rgba(16,185,129,0.14); color: var(--accent);
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 999px;
+    font-size: 0.75em; font-weight: 700; letter-spacing: 0.01em;
+    background: rgba(16,185,129,0.14); color: #34D399;
   }}
+  .pill-accent {{ background: rgba(123,140,255,0.16); color: #A5B4FC; }}
+  .pill-muted {{ background: rgba(255,255,255,0.06); color: var(--muted); }}
 
-  /* Custom Dark/Theme-Matched Select (overrides WebKitGTK native white box) */
+  /* Custom Dark/Theme-Matched Select */
   select {{
     -webkit-appearance: none;
     appearance: none;
     background-color: var(--input-bg);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='{chevron}' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='{chevron}' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
     background-repeat: no-repeat;
-    background-position: right 11px center;
+    background-position: right 10px center;
     color: var(--text);
     border: 1px solid var(--border);
-    border-radius: 9px;
-    padding: 8px 34px 8px 12px;
-    font-size: 0.88em;
+    border-radius: 8px;
+    padding: 7px 32px 7px 11px;
+    font-size: 0.85em;
     font-weight: 500;
     cursor: pointer;
     outline: none;
-    min-width: 210px;
-    transition: border-color 160ms ease, box-shadow 160ms ease;
+    min-width: 195px;
+    transition: border-color 140ms ease;
   }}
-  select:hover {{ border-color: var(--accent); }}
-  select:focus {{ border-color: var(--accent); box-shadow: 0 0 0 3px rgba(16,185,129,0.18); }}
+  select:hover, select:focus {{ border-color: var(--accent); }}
   select option {{ background-color: var(--card); color: var(--text); }}
 
   input[type="text"], input[type="number"], input[type="password"] {{
     background: var(--input-bg); color: var(--text); border: 1px solid var(--border);
-    border-radius: 9px; padding: 8px 12px; font-size: 0.88em; outline: none;
-    transition: border-color 160ms ease, box-shadow 160ms ease;
+    border-radius: 8px; padding: 7px 11px; font-size: 0.86em; outline: none;
+    transition: border-color 140ms ease;
   }}
   input[type="text"]:focus, input[type="number"]:focus, input[type="password"]:focus {{
-    border-color: var(--accent); box-shadow: 0 0 0 3px rgba(16,185,129,0.18);
+    border-color: var(--accent);
   }}
   input[type="color"] {{
     -webkit-appearance: none; appearance: none;
-    width: 44px; height: 32px; border: 1px solid var(--border);
-    border-radius: 8px; padding: 2px; background: var(--input-bg); cursor: pointer;
+    width: 42px; height: 30px; border: 1px solid var(--border);
+    border-radius: 7px; padding: 2px; background: var(--input-bg); cursor: pointer;
   }}
 
   /* Animated Pill Toggle Switch */
-  .switch {{ position: relative; display: inline-block; width: 44px; height: 24px; flex-shrink: 0; }}
+  .switch {{ position: relative; display: inline-block; width: 42px; height: 23px; flex-shrink: 0; }}
   .switch input {{ opacity: 0; width: 0; height: 0; }}
   .slider {{
     position: absolute; cursor: pointer; inset: 0;
     background-color: var(--input-bg); border: 1px solid var(--border);
-    border-radius: 999px; transition: background-color 200ms ease, border-color 200ms ease;
+    border-radius: 999px; transition: background-color 180ms ease, border-color 180ms ease;
   }}
   .slider::before {{
-    position: absolute; content: ""; height: 18px; width: 18px; left: 2px; top: 2px;
+    position: absolute; content: ""; height: 17px; width: 17px; left: 2px; top: 2px;
     background-color: #d1d5db; border-radius: 50%;
-    transition: transform 220ms cubic-bezier(0.2, 0.9, 0.3, 1), background-color 200ms ease;
+    transition: transform 200ms cubic-bezier(0.2, 0.9, 0.3, 1), background-color 180ms ease;
   }}
   .switch input:checked + .slider {{
     background-color: var(--accent); border-color: var(--accent);
   }}
   .switch input:checked + .slider::before {{
-    transform: translateX(20px); background-color: #ffffff;
+    transform: translateX(19px); background-color: #ffffff;
   }}
 
   .kofi-btn {{
     display: inline-flex; align-items: center; gap: 8px;
     background: #ff5e5b; color: #fff; font-weight: 700;
-    padding: 9px 16px; border-radius: 10px;
-    transition: transform 140ms ease, opacity 140ms ease;
+    padding: 8px 15px; border-radius: 8px;
+    transition: opacity 140ms ease;
   }}
-  .kofi-btn:hover {{ transform: translateY(-1px); opacity: 0.94; }}
+  .kofi-btn:hover {{ opacity: 0.92; }}
 </style>"##,
             bg = bg,
             card = card,
+            surface = surface,
             input_bg = input_bg,
             border = border,
             text = text,
@@ -954,6 +1277,7 @@ impl InternalPagesRenderer {
             accent = accent,
             chevron = chevron_stroke,
             font = config.appearance.font_size_px,
+            motion_css = motion_css,
         )
     }
 
@@ -963,22 +1287,87 @@ impl InternalPagesRenderer {
 
     fn svg_icon(name: &str) -> &'static str {
         match name {
-            "home" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>"#,
-            "palette" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".75" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".75" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".75" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".75" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13a1.64 1.64 0 0 1 1.23-2.78h2c3.05 0 5.56-2.5 5.56-5.55C22 6.01 17.46 2 12 2z"/></svg>"#,
-            "search" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.3" y2="16.3"/></svg>"#,
-            "shield" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>"#,
-            "bolt" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>"#,
-            "puzzle" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19.44 7.85c-.05.32.06.65.29.88l1.57 1.57a2.4 2.4 0 0 1 0 3.4l-1.61 1.61a.98.98 0 0 1-.84.28c-.47-.07-.8-.48-.97-.93a2.5 2.5 0 1 0-3.21 3.21c.45.17.85.5.93.97a.98.98 0 0 1-.28.84l-1.61 1.61a2.4 2.4 0 0 1-3.41 0l-1.57-1.57c-.23-.23-.55-.34-.88-.29-.49.07-.84.5-1.02.97a2.5 2.5 0 1 1-3.24-3.24c.46-.18.89-.53.97-1.02.05-.32-.06-.65-.29-.88L2.7 13.7a2.4 2.4 0 0 1 0-3.4l1.53-1.53c.24-.24.58-.35.92-.3.51.08.88.53 1.07 1.01a2.5 2.5 0 1 0 3.26-3.26c-.48-.2-.93-.56-1.01-1.07-.05-.34.06-.68.3-.92L10.3 2.7a2.4 2.4 0 0 1 3.4 0l1.57 1.57c.23.23.56.34.88.29.49-.07.84-.5 1.02-.97a2.5 2.5 0 1 1 3.24 3.24c-.46.18-.89.53-.97 1.02Z"/></svg>"#,
-            "info" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><line x1="12" y1="16" x2="12" y2="11.5"/><circle cx="12" cy="8" r="0.7" fill="currentColor"/></svg>"#,
-            "lock" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>"#,
-            "sliders" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1.5" y1="14" x2="6.5" y2="14"/><line x1="9.5" y1="8" x2="14.5" y2="8"/><line x1="17.5" y1="16" x2="22.5" y2="16"/></svg>"#,
-            "user" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 21v-1.5a4.5 4.5 0 0 0-4.5-4.5H9a4.5 4.5 0 0 0-4.5 4.5V21"/><circle cx="12" cy="7" r="4"/></svg>"#,
-            "globe" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><path d="M12 2.5a14.5 14.5 0 0 1 3.8 9.5 14.5 14.5 0 0 1-3.8 9.5A14.5 14.5 0 0 1 8.2 12 14.5 14.5 0 0 1 12 2.5z"/></svg>"#,
-            "rocket" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg>"#,
-            "gear" => r#"<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>"#,
-            "download" => r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>"#,
-            "plus" => r#"<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>"#,
-            "chevron" => r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>"#,
+            "home" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>"#
+            }
+            "palette" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".75" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".75" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".75" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".75" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13a1.64 1.64 0 0 1 1.23-2.78h2c3.05 0 5.56-2.5 5.56-5.55C22 6.01 17.46 2 12 2z"/></svg>"#
+            }
+            "search" => {
+                r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><line x1="20.5" y1="20.5" x2="16.3" y2="16.3"/></svg>"#
+            }
+            "shield" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>"#
+            }
+            "bolt" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>"#
+            }
+            "puzzle" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19.44 7.85c-.05.32.06.65.29.88l1.57 1.57a2.4 2.4 0 0 1 0 3.4l-1.61 1.61a.98.98 0 0 1-.84.28c-.47-.07-.8-.48-.97-.93a2.5 2.5 0 1 0-3.21 3.21c.45.17.85.5.93.97a.98.98 0 0 1-.28.84l-1.61 1.61a2.4 2.4 0 0 1-3.41 0l-1.57-1.57c-.23-.23-.55-.34-.88-.29-.49.07-.84.5-1.02.97a2.5 2.5 0 1 1-3.24-3.24c.46-.18.89-.53.97-1.02.05-.32-.06-.65-.29-.88L2.7 13.7a2.4 2.4 0 0 1 0-3.4l1.53-1.53c.24-.24.58-.35.92-.3.51.08.88.53 1.07 1.01a2.5 2.5 0 1 0 3.26-3.26c-.48-.2-.93-.56-1.01-1.07-.05-.34.06-.68.3-.92L10.3 2.7a2.4 2.4 0 0 1 3.4 0l1.57 1.57c.23.23.56.34.88.29.49-.07.84-.5 1.02-.97a2.5 2.5 0 1 1 3.24 3.24c-.46.18-.89.53-.97 1.02Z"/></svg>"#
+            }
+            "info" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><line x1="12" y1="16" x2="12" y2="11.5"/><circle cx="12" cy="8" r="0.7" fill="currentColor"/></svg>"#
+            }
+            "lock" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>"#
+            }
+            "sliders" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1.5" y1="14" x2="6.5" y2="14"/><line x1="9.5" y1="8" x2="14.5" y2="8"/><line x1="17.5" y1="16" x2="22.5" y2="16"/></svg>"#
+            }
+            "user" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 21v-1.5a4.5 4.5 0 0 0-4.5-4.5H9a4.5 4.5 0 0 0-4.5 4.5V21"/><circle cx="12" cy="7" r="4"/></svg>"#
+            }
+            "globe" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><path d="M12 2.5a14.5 14.5 0 0 1 3.8 9.5 14.5 14.5 0 0 1-3.8 9.5A14.5 14.5 0 0 1 8.2 12 14.5 14.5 0 0 1 12 2.5z"/></svg>"#
+            }
+            "rocket" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg>"#
+            }
+            "gear" => {
+                r#"<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>"#
+            }
+            "download" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>"#
+            }
+            "plus" => {
+                r#"<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>"#
+            }
+            "chevron" => {
+                r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>"#
+            }
+            "camera" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>"#
+            }
+            "mic" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>"#
+            }
+            "pin" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>"#
+            }
+            "clipboard" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>"#
+            }
+            "bell" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>"#
+            }
+            "sensor" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/></svg>"#
+            }
+            "folder" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>"#
+            }
+            "midi" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="7" y1="5" x2="7" y2="14"/><line x1="12" y1="5" x2="12" y2="14"/><line x1="17" y1="5" x2="17" y2="14"/></svg>"#
+            }
+            "webapp" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7"/><path d="M17.5 14v7"/></svg>"#
+            }
+            "cpu" => {
+                r#"<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>"#
+            }
+            "external" => {
+                r#"<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>"#
+            }
             _ => "",
         }
     }
@@ -992,7 +1381,12 @@ impl InternalPagesRenderer {
         )
     }
 
-    fn render_newtab(config: &MasterConfig, workspace: &WorkspaceStore, _ext_count: usize) -> String {
+    fn render_newtab(
+        config: &MasterConfig,
+        workspace: &WorkspaceStore,
+        _ext_count: usize,
+        news_items: &[NewsItem],
+    ) -> String {
         // Curated catalog of royalty-free scenic nature photographs (CC0 / Free License),
         // rotated pseudo-randomly once every calendar day.
         struct DailyPhoto {
@@ -1059,7 +1453,26 @@ impl InternalPagesRenderer {
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407)
             >> 32;
-        let photo = &PHOTOS[(pseudo_rand as usize) % PHOTOS.len()];
+        let (backdrop_css, credit_html) = if config.appearance.remote_newtab_wallpaper {
+            let photo = &PHOTOS[(pseudo_rand as usize) % PHOTOS.len()];
+            (
+                format!(
+                    "linear-gradient(180deg, rgba(8,12,11,0.52) 0%, rgba(8,12,11,0.14) 36%, rgba(8,12,11,0.18) 68%, rgba(8,12,11,0.68) 100%), url('{url}'), radial-gradient(ellipse at 50% 42%, rgba(214, 152, 78, 0.42) 0%, rgba(28, 60, 44, 0.78) 46%, #0b1310 100%)",
+                    url = photo.url
+                ),
+                format!("Foto di {} (Opt-in)", escape_html(photo.credit)),
+            )
+        } else if config.appearance.ambient_gradient {
+            (
+                "radial-gradient(circle at 22% 24%, rgba(92, 118, 224, 0.24) 0%, transparent 48%), radial-gradient(circle at 78% 72%, rgba(20, 148, 128, 0.22) 0%, transparent 52%), radial-gradient(ellipse at 50% 38%, rgba(30, 44, 62, 0.72) 0%, #0d1118 100%)".to_string(),
+                "Sfondo locale (Zero Egress &mdash; opt-in foto in Impostazioni)".to_string(),
+            )
+        } else {
+            (
+                "linear-gradient(180deg, #101218 0%, #141720 100%)".to_string(),
+                "Sfondo locale minimale (Zero Egress)".to_string(),
+            )
+        };
 
         // Top shortcuts from user's pinned shortcuts + real visited sites only (zero pre-configured URLs)
         let mut tiles_html = String::new();
@@ -1071,7 +1484,13 @@ impl InternalPagesRenderer {
         if let Some(prof) = workspace.active_profile() {
             for (idx, sc) in prof.pinned_shortcuts.iter().take(8).enumerate() {
                 shown_urls.push(sc.url.clone());
-                let initial = sc.title.chars().next().unwrap_or('S').to_uppercase().to_string();
+                let initial = sc
+                    .title
+                    .chars()
+                    .next()
+                    .unwrap_or('S')
+                    .to_uppercase()
+                    .to_string();
                 let color = tile_colors[idx % tile_colors.len()];
                 tiles_html.push_str(&format!(
                     r##"<a class="nt-tile" href="{url}" title="{title}">
@@ -1149,6 +1568,55 @@ impl InternalPagesRenderer {
             ),
         };
 
+        let mut cat_pills = String::new();
+        let off_cls = if !config.general.news_enabled {
+            "nt-cat-pill active"
+        } else {
+            "nt-cat-pill"
+        };
+        cat_pills.push_str(&format!(
+            r#"<a class="{cls}" href="panda://action/news-category?cat=off">Off</a>"#,
+            cls = off_cls
+        ));
+        for spec in NEWS_CATEGORIES {
+            let is_act = config.general.news_enabled
+                && config.general.news_category.eq_ignore_ascii_case(spec.key);
+            let cls = if is_act {
+                "nt-cat-pill active"
+            } else {
+                "nt-cat-pill"
+            };
+            cat_pills.push_str(&format!(
+                r#"<a class="{cls}" href="panda://action/news-category?cat={key}">{lbl}</a>"#,
+                cls = cls,
+                key = spec.key,
+                lbl = spec.label,
+            ));
+        }
+
+        let news_cards_html = if config.general.news_enabled {
+            if news_items.is_empty() {
+                r#"<div class="nt-news-empty">Nessuna notizia caricata al momento. Clicca su una categoria per aggiornare il feed RSS gratuito.</div>"#.to_string()
+            } else {
+                let mut cards = String::from(r#"<div class="nt-news-grid">"#);
+                for item in news_items.iter().take(6) {
+                    cards.push_str(&format!(
+                        r##"<a class="nt-news-card" href="{url}" title="{title}">
+  <div class="nt-news-src">{src}</div>
+  <div class="nt-news-ttl">{title}</div>
+</a>"##,
+                        url = escape_html(&item.link),
+                        title = escape_html(&item.title),
+                        src = escape_html(&item.source),
+                    ));
+                }
+                cards.push_str("</div>");
+                cards
+            }
+        } else {
+            String::new()
+        };
+
         format!(
             r##"<!DOCTYPE html>
 <html lang="it">
@@ -1158,12 +1626,9 @@ impl InternalPagesRenderer {
   {styles}
   <style>
     body {{
-      margin: 0; height: 100vh; overflow: hidden;
+      margin: 0; min-height: 100vh; overflow-y: auto;
       background-color: #0d1613;
-      background-image:
-        linear-gradient(180deg, rgba(8,12,11,0.52) 0%, rgba(8,12,11,0.14) 36%, rgba(8,12,11,0.18) 68%, rgba(8,12,11,0.68) 100%),
-        url('{photo_url}'),
-        radial-gradient(ellipse at 50% 42%, rgba(214, 152, 78, 0.42) 0%, rgba(28, 60, 44, 0.78) 46%, #0b1310 100%);
+      background-image: {backdrop_css};
       background-size: cover;
       background-position: center;
       color: #FFFFFF;
@@ -1191,19 +1656,16 @@ impl InternalPagesRenderer {
     }}
     .nt-tile:hover {{ transform: translateY(-2px); }}
     .nt-icon {{
-      width: 48px; height: 48px; border-radius: 11px;
-      background: rgba(255,255,255,0.20);
-      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-      border: 1px solid rgba(255,255,255,0.22);
-      box-shadow: 0 4px 16px rgba(0,0,0,0.24);
+      width: 48px; height: 48px; border-radius: 12px;
+      background: rgba(255,255,255,0.14);
+      border: 1px solid rgba(255,255,255,0.18);
       display: flex; align-items: center; justify-content: center;
     }}
     .nt-icon span {{
       width: 28px; height: 28px; border-radius: 8px;
-      background: var(--badge, rgba(255,255,255,0.25));
+      background: var(--badge, rgba(255,255,255,0.22));
       display: flex; align-items: center; justify-content: center;
       font-size: 14px; font-weight: 800; color: #FFFFFF;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.28);
     }}
     .nt-icon.nt-add-ico {{ color: #FFFFFF; }}
     .nt-label {{
@@ -1222,8 +1684,8 @@ impl InternalPagesRenderer {
     .nt-top-right {{ display: flex; justify-content: flex-end; }}
     .nt-gear {{
       width: 34px; height: 34px; border-radius: 9px;
-      background: rgba(20, 24, 30, 0.36);
-      backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,0.12);
+      background: rgba(20, 24, 30, 0.72);
+      border: 1px solid rgba(255,255,255,0.12);
       color: rgba(255,255,255,0.88);
       display: inline-flex; align-items: center; justify-content: center;
       transition: background-color 140ms ease, color 140ms ease;
@@ -1231,21 +1693,59 @@ impl InternalPagesRenderer {
     .nt-gear:hover {{ background: rgba(255,255,255,0.20); color: #FFFFFF; }}
 
     .nt-bottom {{
-      display: grid; grid-template-columns: 1fr auto 1fr; align-items: end;
-      padding: 18px 24px 20px 24px;
+      display: flex; flex-direction: column; gap: 10px;
+      padding: 12px 24px 18px 24px;
+    }}
+    .nt-bottom-bar {{
+      display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 14px;
     }}
     .nt-credit {{
       font-size: 11.5px; color: rgba(255,255,255,0.72);
-      text-shadow: 0 1px 6px rgba(0,0,0,0.65);
     }}
     .nt-stats {{
-      background: rgba(15, 18, 22, 0.68);
-      backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      background: rgba(18, 20, 26, 0.88);
       border: 1px solid rgba(255,255,255,0.10);
       border-radius: 13px; padding: 13px 24px 15px 24px;
-      box-shadow: 0 12px 34px rgba(0,0,0,0.42);
       min-width: 470px;
     }}
+    .nt-news-dock {{
+      max-width: 980px; width: 100%; margin: 0 auto;
+      background: rgba(18, 20, 26, 0.88);
+      border: 1px solid rgba(255,255,255,0.09);
+      border-radius: 12px; padding: 10px 14px;
+    }}
+    .nt-news-hdr {{
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    }}
+    .nt-news-lbl {{
+      font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+      color: rgba(255,255,255,0.72);
+    }}
+    .nt-cat-pills {{ display: flex; gap: 4px; flex-wrap: wrap; }}
+    .nt-cat-pill {{
+      padding: 4px 10px; border-radius: 7px; font-size: 11.5px; font-weight: 600;
+      color: #9CA3AF; background: transparent; text-decoration: none;
+      transition: background-color 120ms ease, color 120ms ease;
+    }}
+    .nt-cat-pill:hover {{ background: rgba(255,255,255,0.08); color: #FFFFFF; }}
+    .nt-cat-pill.active {{ background: rgba(123,140,255,0.22); color: #FFFFFF; }}
+    .nt-news-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 9px; margin-top: 10px;
+    }}
+    .nt-news-card {{
+      display: flex; flex-direction: column; gap: 4px; padding: 9px 11px;
+      border-radius: 9px; background: rgba(255,255,255,0.045);
+      border: 1px solid rgba(255,255,255,0.07); color: #F3F4F6; text-decoration: none;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }}
+    .nt-news-card:hover {{ border-color: #7B8CFF; background: rgba(255,255,255,0.08); }}
+    .nt-news-src {{ font-size: 10.5px; font-weight: 700; color: #A5B4FC; text-transform: uppercase; }}
+    .nt-news-ttl {{
+      font-size: 12.5px; font-weight: 600; line-height: 1.35;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }}
+    .nt-news-empty {{ font-size: 12px; color: #9CA3AF; margin-top: 8px; }}
     .nt-stats-title {{
       font-size: 10px; font-weight: 700; letter-spacing: 0.11em;
       color: rgba(255,255,255,0.75); margin-bottom: 8px;
@@ -1262,14 +1762,14 @@ impl InternalPagesRenderer {
     }}
 
     .nt-modal-bg {{
-      position: fixed; inset: 0; background: rgba(0,0,0,0.58);
-      backdrop-filter: blur(6px); display: none; align-items: center; justify-content: center;
+      position: fixed; inset: 0; background: rgba(0,0,0,0.72);
+      display: none; align-items: center; justify-content: center;
       z-index: 99;
     }}
     .nt-modal-bg.open {{ display: flex; }}
     .nt-modal {{
       width: 360px; background: #191B22; border: 1px solid rgba(255,255,255,0.12);
-      border-radius: 14px; padding: 20px; box-shadow: 0 18px 44px rgba(0,0,0,0.55);
+      border-radius: 14px; padding: 20px;
       display: flex; flex-direction: column; gap: 12px;
     }}
     .nt-modal h3 {{ margin: 0; font-size: 1.05em; }}
@@ -1285,31 +1785,41 @@ impl InternalPagesRenderer {
         <div class="nt-label">Aggiungi</div>
       </button>
     </div>
-    <div class="nt-top-right">
-      <a class="nt-gear" href="panda://settings" title="Personalizza e Impostazioni">{ico_gear}</a>
+    <div class="nt-top-right" style="gap:8px;">
+      <a class="nt-gear" href="panda://adblock" title="AdBlock" aria-label="AdBlock">{ico_shield}</a>
+      <a class="nt-gear" href="panda://settings" title="Impostazioni" aria-label="Impostazioni">{ico_gear}</a>
     </div>
   </div>
 
   <div class="nt-bottom">
-    <div class="nt-credit">Foto di {photo_credit}</div>
-    <div class="nt-stats">
-      <div class="nt-stats-title">STATISTICHE</div>
-      <div class="nt-stats-grid">
-        <div>
-          <div class="nt-stat-val" style="color:#FF6B4A;">{blocked_count}</div>
-          <div class="nt-stat-sub">Indicatori &amp; annunci bloccati</div>
-        </div>
-        <div>
-          <div class="nt-stat-val" style="color:#60A5FA;">{bw_label}</div>
-          <div class="nt-stat-sub">Larghezza di banda risparmiata</div>
-        </div>
-        <div>
-          <div class="nt-stat-val" style="color:#F8FAFC;">{time_label}</div>
-          <div class="nt-stat-sub">Tempo risparmiato</div>
+    <div class="nt-bottom-bar">
+      <div class="nt-credit">{credit_html}</div>
+      <div class="nt-stats">
+        <div class="nt-stats-title">STATISTICHE</div>
+        <div class="nt-stats-grid">
+          <div>
+            <div class="nt-stat-val" style="color:#FF6B4A;">{blocked_count}</div>
+            <div class="nt-stat-sub">Indicatori &amp; annunci bloccati</div>
+          </div>
+          <div>
+            <div class="nt-stat-val" style="color:#60A5FA;">{bw_label}</div>
+            <div class="nt-stat-sub">Larghezza di banda risparmiata</div>
+          </div>
+          <div>
+            <div class="nt-stat-val" style="color:#F8FAFC;">{time_label}</div>
+            <div class="nt-stat-sub">Tempo risparmiato</div>
+          </div>
         </div>
       </div>
+      <div></div>
     </div>
-    <div></div>
+    <div class="nt-news-dock">
+      <div class="nt-news-hdr">
+        <span class="nt-news-lbl">Notizie</span>
+        <div class="nt-cat-pills">{cat_pills}</div>
+      </div>
+      {news_cards_html}
+    </div>
   </div>
 
   <div id="scModal" class="nt-modal-bg" onclick="if(event.target===this)closeAddShortcut()">
@@ -1352,14 +1862,17 @@ impl InternalPagesRenderer {
 </body>
 </html>"##,
             styles = Self::base_styles(config),
-            photo_url = photo.url,
+            backdrop_css = backdrop_css,
             tiles_html = tiles_html,
             ico_plus = Self::svg_icon("plus"),
+            ico_shield = Self::svg_icon("shield"),
             ico_gear = Self::svg_icon("gear"),
-            photo_credit = escape_html(photo.credit),
+            credit_html = credit_html,
             blocked_count = blocked_count,
             bw_label = bw_label,
             time_label = time_label,
+            cat_pills = cat_pills,
+            news_cards_html = news_cards_html,
         )
     }
 
@@ -1367,6 +1880,8 @@ impl InternalPagesRenderer {
         config: &MasterConfig,
         extensions: &[InstalledExtension],
         workspace: &WorkspaceStore,
+        webapps: &[WebAppView],
+        lang_packs: &[LanguagePackInfo],
         active_tab: &str,
     ) -> String {
         let sel = |cond: bool| if cond { "selected" } else { "" };
@@ -1395,19 +1910,113 @@ impl InternalPagesRenderer {
             SearchEngine::Custom(_) => "duckduckgo",
         };
         let normalized_tab = match active_tab {
-            "come-iniziare" => "generale",
-            other => other,
+            "come-iniziare" | "ricerca" | "lingue" => "generale",
+            "permessi" | "vault" => "privacy",
+            "profili" | "estensioni" | "prestazioni" => "sistema",
+            "aspetto" | "privacy" | "sistema" | "info" | "generale" => active_tab,
+            _ => "generale",
         };
-        let nav_cls = |id: &str| if normalized_tab == id { "nav-item active" } else { "nav-item" };
-        let sec_cls = |id: &str| if normalized_tab == id { "panel active" } else { "panel" };
+        let nav_cls = |id: &str| {
+            if normalized_tab == id {
+                "nav-item active"
+            } else {
+                "nav-item"
+            }
+        };
+        let sec_cls = |id: &str| {
+            if normalized_tab == id {
+                "panel active"
+            } else {
+                "panel"
+            }
+        };
         let (prof_name, prof_is_temp) = workspace
             .active_profile()
             .map(|p| (p.name.as_str(), p.is_temporary))
             .unwrap_or(("Nessun profilo attivo", false));
         let ico_panda_img = format!(
-            r#"<img src="{}" alt="IlPanda" style="width:24px;height:24px;border-radius:6px;" />"#,
+            r#"<img src="{}" alt="IlPanda" style="width:22px;height:22px;border-radius:6px;" />"#,
             Self::browser_icon_data_uri()
         );
+
+        let fallback_packs = [
+            LanguagePackInfo {
+                code: "en".to_string(),
+                name: "Inglese".to_string(),
+                installed: true,
+                builtin: true,
+                entries_count: 90,
+            },
+            LanguagePackInfo {
+                code: "es".to_string(),
+                name: "Spagnolo".to_string(),
+                installed: false,
+                builtin: false,
+                entries_count: 0,
+            },
+            LanguagePackInfo {
+                code: "fr".to_string(),
+                name: "Francese".to_string(),
+                installed: false,
+                builtin: false,
+                entries_count: 0,
+            },
+            LanguagePackInfo {
+                code: "de".to_string(),
+                name: "Tedesco".to_string(),
+                installed: false,
+                builtin: false,
+                entries_count: 0,
+            },
+            LanguagePackInfo {
+                code: "pt".to_string(),
+                name: "Portoghese".to_string(),
+                installed: false,
+                builtin: false,
+                entries_count: 0,
+            },
+        ];
+        let packs_to_render = if lang_packs.is_empty() {
+            &fallback_packs[..]
+        } else {
+            lang_packs
+        };
+        let mut lang_packs_html = String::new();
+        for lp in packs_to_render {
+            let action = if lp.builtin {
+                r#"<span class="pill">Preinstallato</span>"#.to_string()
+            } else if lp.installed {
+                format!(
+                    r#"<div style="display:flex;gap:8px;align-items:center;"><span class="pill pill-accent">Installato</span><a class="btn btn-danger" href="panda://action/langpack-remove?lang={code}">Rimuovi</a></div>"#,
+                    code = url_encode(&lp.code)
+                )
+            } else {
+                format!(
+                    r#"<a class="btn btn-primary" href="panda://action/langpack-install?lang={code}">Scarica pacchetto</a>"#,
+                    code = url_encode(&lp.code)
+                )
+            };
+            lang_packs_html.push_str(&format!(
+                r#"<div class="cell-row">
+  <span class="cell-lbl"><span>{name}</span> <code style="font-size:0.8em;color:#9CA3AF;">{code}</code></span>
+  {action}
+</div>"#,
+                name = escape_html(&lp.name),
+                code = escape_html(&lp.code.to_uppercase()),
+                action = action,
+            ));
+        }
+
+        let mut news_cat_options = String::new();
+        for spec in NEWS_CATEGORIES {
+            let is_sel = config.general.news_category.eq_ignore_ascii_case(spec.key);
+            news_cat_options.push_str(&format!(
+                r#"<option value="{key}" {s}>{lbl}</option>"#,
+                key = spec.key,
+                s = sel(is_sel),
+                lbl = spec.label,
+            ));
+        }
 
         format!(
             r##"<!DOCTYPE html>
@@ -1418,84 +2027,130 @@ impl InternalPagesRenderer {
   {styles}
   <style>
     :root {{ --accent: #7B8CFF; }}
-    body {{ background: #111216; color: #F3F4F6; }}
+    body {{ background: #131418; color: #F3F4F6; }}
     .settings-shell {{
       display: grid; grid-template-columns: 244px 1fr; min-height: 100vh;
     }}
     .settings-nav {{
-      background: #141418; border-right: 1px solid rgba(255,255,255,0.07);
-      padding: 18px 12px; display: flex; flex-direction: column; gap: 2px;
+      background: #16171C; border-right: 1px solid rgba(255,255,255,0.065);
+      padding: 18px 12px; display: flex; flex-direction: column; gap: 3px;
       position: sticky; top: 0; height: 100vh; overflow-y: auto;
     }}
     .nav-brand {{
-      display: flex; align-items: center; gap: 10px;
-      padding: 4px 10px 16px 10px; font-size: 1.18em; font-weight: 700; color: #F3F4F6;
+      display: flex; align-items: center; gap: 9px;
+      padding: 4px 10px 14px 10px; font-size: 1.08em; font-weight: 700; color: #F3F4F6;
+      letter-spacing: -0.01em;
     }}
+    .nav-search-side {{
+      display: flex; align-items: center; gap: 8px;
+      background: #1B1C22; border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 8px; padding: 7px 10px; margin: 0 2px 12px 2px;
+      transition: border-color 140ms ease;
+    }}
+    .nav-search-side:focus-within {{ border-color: #7B8CFF; }}
+    .nav-search-side input {{
+      width: 100%; background: transparent; border: none; color: #F3F4F6;
+      font-size: 0.85em; padding: 0; outline: none; box-shadow: none;
+    }}
+    .nav-search-side input:focus {{ box-shadow: none; }}
     .nav-item {{
-      display: flex; align-items: center; gap: 11px;
-      padding: 9px 12px; border-radius: 8px; border: none;
-      background: transparent; color: #A1A6B3; font-weight: 500; font-size: 0.90em;
-      cursor: pointer; text-align: left; width: 100%;
-      transition: background-color 140ms ease, color 140ms ease;
-    }}
-    .nav-item:hover {{ background: rgba(255,255,255,0.06); color: #F3F4F6; }}
-    .nav-item.active {{
-      background: rgba(123, 140, 255, 0.14); color: #A5B4FC; font-weight: 600;
-    }}
-    .nav-sep {{ height: 1px; background: rgba(255,255,255,0.08); margin: 10px 8px; }}
-    .nav-bottom {{ margin-top: auto; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.07); }}
-    .nav-ver {{ font-size: 0.78em; color: #717684; padding: 2px 12px 0 40px; }}
-
-    .settings-main-wrap {{ padding: 20px 36px 56px 36px; }}
-    .search-bar-wrap {{
-      max-width: 720px; margin: 0 auto 28px auto;
       display: flex; align-items: center; gap: 10px;
-      background: #1C1C22; border: 1.5px solid #2D2F3A;
-      border-radius: 10px; padding: 9px 14px;
-      transition: border-color 150ms ease, box-shadow 150ms ease;
+      padding: 8px 11px; border-radius: 8px; border: 1px solid transparent;
+      background: transparent; color: #9CA3AF; font-weight: 500; font-size: 0.88em;
+      cursor: pointer; text-align: left; width: 100%;
+      transition: background-color 120ms ease, color 120ms ease;
     }}
-    .search-bar-wrap:focus-within {{
-      border-color: #7B8CFF; box-shadow: 0 0 0 3px rgba(123, 140, 255, 0.18);
+    .nav-item:hover {{ background: rgba(255,255,255,0.045); color: #F3F4F6; }}
+    .nav-item.active {{
+      background: rgba(123, 140, 255, 0.16); border-color: rgba(123, 140, 255, 0.28);
+      color: #FFFFFF; font-weight: 600;
     }}
-    .search-bar-wrap input {{
-      flex: 1; background: transparent; border: none; color: #F3F4F6;
-      font-size: 0.94em; padding: 0; outline: none; box-shadow: none;
-    }}
-    .search-bar-wrap input:focus {{ box-shadow: none; }}
+    .nav-bottom {{ margin-top: auto; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06); display: flex; flex-direction: column; gap: 4px; }}
+    .nav-ver {{ font-size: 0.75em; color: #6B7280; padding: 2px 11px; }}
 
-    .settings-col {{ max-width: 720px; margin: 0 auto; }}
+    .settings-main-wrap {{ padding: 30px 42px 64px 42px; }}
+    .settings-col {{ max-width: 760px; margin: 0 auto; }}
     .panel {{ display: none; }}
-    .panel.active {{ display: block; animation: fadeSlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1); }}
+    .panel.active {{ display: block; animation: fadeSlideUp 150ms cubic-bezier(0.22, 1, 0.36, 1); }}
+    .panel-head {{ margin: 0 0 18px 2px; }}
+    .panel-head h1 {{ margin: 0 0 4px 0; font-size: 1.5em; font-weight: 700; letter-spacing: -0.02em; color: #F9FAFB; display: flex; align-items: center; gap: 10px; }}
+    .panel-head p {{ margin: 0; font-size: 0.87em; color: #9CA3AF; }}
     .sec-title {{
-      font-size: 0.96em; font-weight: 600; color: #E5E7EB; margin: 22px 0 10px 4px;
+      font-size: 0.78em; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
+      color: #9CA3AF; margin: 20px 0 8px 4px;
     }}
     .sec-title:first-child {{ margin-top: 0; }}
     .b-card {{
-      background: #1C1C22; border: 1px solid #2A2A34;
-      border-radius: 10px; overflow: hidden; margin-bottom: 18px;
+      background: #191A20; border: 1px solid rgba(255,255,255,0.07);
+      border-radius: 12px; overflow: hidden; margin-bottom: 14px;
     }}
     .b-row {{
-      display: flex; align-items: center; justify-content: space-between; gap: 16px;
-      padding: 14px 18px; border-bottom: 1px solid #272833;
+      display: flex; align-items: center; justify-content: space-between; gap: 18px;
+      padding: 14px 18px; border-bottom: 1px solid rgba(255,255,255,0.055);
       color: inherit; text-decoration: none;
+      transition: background-color 120ms ease;
     }}
     .b-row:last-child {{ border-bottom: none; }}
-    a.b-row:hover {{ background: rgba(255,255,255,0.04); }}
-    .b-row-col {{ display: flex; flex-direction: column; gap: 10px; padding: 14px 18px; border-bottom: 1px solid #272833; }}
+    a.b-row:hover {{ background: rgba(255,255,255,0.03); }}
+    .b-row-col {{ display: flex; flex-direction: column; gap: 11px; padding: 15px 18px; border-bottom: 1px solid rgba(255,255,255,0.055); }}
     .b-row-col:last-child {{ border-bottom: none; }}
+    .row-main {{ display: flex; align-items: flex-start; gap: 11px; min-width: 0; }}
+    .row-ico {{ color: #9CA3AF; margin-top: 2px; flex-shrink: 0; display: flex; }}
     .radio-opt {{
-      display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 0.92em; color: #E5E7EB;
+      display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 0.9em; color: #E5E7EB;
     }}
     .radio-opt input[type="radio"] {{
-      accent-color: #7B8CFF; width: 16px; height: 16px; cursor: pointer;
+      accent-color: #7B8CFF; width: 15px; height: 15px; cursor: pointer;
     }}
+    .layout-grid {{
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 11px;
+    }}
+    .layout-card {{
+      display: flex; flex-direction: column; gap: 8px; padding: 12px;
+      background: #15161B; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px;
+      color: #E5E7EB; cursor: pointer; text-align: left;
+      transition: border-color 130ms ease, background-color 130ms ease;
+    }}
+    .layout-card:hover {{ border-color: rgba(123, 140, 255, 0.5); }}
+    .layout-card.active {{ border-color: #7B8CFF; background: rgba(123, 140, 255, 0.14); }}
+    .layout-preview {{
+      width: 100%; height: 52px; border-radius: 7px; background: #0E0E12;
+      border: 1px solid rgba(255,255,255,0.07); overflow: hidden; display: block;
+    }}
+    .swatch-row {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+    .swatch-btn {{
+      display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px;
+      border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); background: #15161B;
+      color: #E5E7EB; font-size: 0.82em; font-weight: 600; cursor: pointer;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }}
+    .swatch-btn:hover {{ border-color: rgba(123, 140, 255, 0.5); }}
+    .swatch-btn.active {{ border-color: #7B8CFF; background: rgba(123, 140, 255, 0.16); color: #FFFFFF; }}
+    .swatch-dot {{ width: 11px; height: 11px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.28); }}
+    .save-toast {{
+      position: fixed; bottom: 18px; right: 22px; padding: 8px 14px; border-radius: 8px;
+      background: #1E2028; border: 1px solid rgba(16,185,129,0.4); color: #A7F3D0;
+      font-size: 0.82em; font-weight: 600; opacity: 0; pointer-events: none;
+      transform: translateY(6px); transition: opacity 150ms ease, transform 150ms ease;
+    }}
+    .save-toast.show {{ opacity: 1; transform: translateY(0); }}
     @media (max-width: 780px) {{
       .settings-shell {{ grid-template-columns: 1fr; }}
       .settings-nav {{ position: static; height: auto; border-right: none; border-bottom: 1px solid rgba(255,255,255,0.08); }}
+      .settings-main-wrap {{ padding: 20px 18px 44px 18px; }}
+      .layout-grid {{ grid-template-columns: 1fr; }}
     }}
   </style>
   <script>
     let currentTab = "{active_tab}";
+    let toastTimer = null;
+    function showSavedToast() {{
+      const el = document.getElementById('saveToast');
+      if (!el) return;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 1400);
+    }}
     function showSection(id) {{
       currentTab = id;
       const q = document.getElementById('settings-search');
@@ -1526,178 +2181,78 @@ impl InternalPagesRenderer {
       }});
     }}
     function applySetting(key, val) {{
-      window.location.href = 'panda://action/set?key=' + encodeURIComponent(key) + '&val=' + encodeURIComponent(val) + '&tab=' + encodeURIComponent(currentTab);
+      const needsReload = (
+        key === 'appearance.theme' ||
+        key === 'appearance.custom_color' ||
+        key === 'appearance.tab_layout' ||
+        key === 'appearance.compact_mode' ||
+        key === 'appearance.reduced_motion' ||
+        key === 'appearance.font_size'
+      );
+      const url = 'panda://action/set?key=' + encodeURIComponent(key) + '&val=' + encodeURIComponent(val) + '&tab=' + encodeURIComponent(currentTab) + (needsReload ? '' : '&silent=1');
+      if (needsReload) {{
+        window.location.href = url;
+      }} else {{
+        const frame = document.getElementById('__must_bg_action');
+        if (frame) {{
+          frame.src = url;
+        }} else {{
+          window.location.href = url;
+        }}
+        showSavedToast();
+      }}
     }}
   </script>
 </head>
 <body>
+  <iframe id="__must_bg_action" title="background-setting-sync" style="display:none;width:0;height:0;border:0;"></iframe>
+  <div id="saveToast" class="save-toast" role="status" aria-live="polite">Impostazione salvata</div>
   <div class="settings-shell">
-    <nav class="settings-nav">
+    <nav class="settings-nav" aria-label="Categorie impostazioni">
       <div class="nav-brand">{ico_panda}<span>Impostazioni</span></div>
-      <button id="nav-generale" class="{n_gen}" onclick="showSection('generale')">{ico_rocket}<span>Come iniziare</span></button>
+      <div class="nav-search-side">
+        <span style="color:#9CA3AF;display:flex;">{ico_src}</span>
+        <input id="settings-search" type="text" aria-label="Cerca nelle impostazioni" placeholder="Cerca nelle impostazioni" oninput="filterSettings(this.value)" />
+      </div>
+      <button id="nav-generale" class="{n_gen}" onclick="showSection('generale')">{ico_rocket}<span>Generale</span></button>
       <button id="nav-aspetto" class="{n_asp}" onclick="showSection('aspetto')">{ico_pal}<span>Aspetto</span></button>
-      <button id="nav-profili" class="{n_prf}" onclick="showSection('profili')">{ico_user}<span>Profili &amp; Spazi</span></button>
-      <button id="nav-privacy" class="{n_pri}" onclick="showSection('privacy')">{ico_shd}<span>Protezioni &amp; Privacy</span></button>
-      <button id="nav-ricerca" class="{n_ric}" onclick="showSection('ricerca')">{ico_src}<span>Motore di ricerca</span></button>
-      <button id="nav-estensioni" class="{n_est}" onclick="showSection('estensioni')">{ico_puz}<span>Estensioni ({ext_len})</span></button>
-      <div class="nav-sep"></div>
-      <button id="nav-vault" class="{n_vlt}" onclick="showSection('vault')">{ico_lock}<span>Password e cassaforte</span></button>
-      <button id="nav-permessi" class="{n_prm}" onclick="showSection('permessi')">{ico_sld}<span>Permessi siti</span></button>
-      <button id="nav-prestazioni" class="{n_pre}" onclick="showSection('prestazioni')">{ico_blt}<span>Prestazioni</span></button>
-      <button id="nav-lingue" class="{n_lng}" onclick="showSection('lingue')">{ico_glb}<span>Lingue &amp; Download</span></button>
+      <button id="nav-privacy" class="{n_pri}" onclick="showSection('privacy')">{ico_shd}<span>Privacy</span></button>
+      <button id="nav-sistema" class="{n_sys}" onclick="showSection('sistema')">{ico_cpu}<span>Sistema</span></button>
       <div class="nav-bottom">
-        <button id="nav-info" class="{n_inf}" onclick="showSection('info')">{ico_inf}<span>Informazioni su IlPanda</span></button>
-        <div class="nav-ver">v {app_ver} &bull; {engine}</div>
+        <button id="nav-info" class="{n_inf}" onclick="showSection('info')">{ico_inf}<span>Info</span></button>
+        <div class="nav-ver">v{app_ver} &bull; {engine}</div>
       </div>
     </nav>
 
     <div class="settings-main-wrap">
-      <div class="search-bar-wrap">
-        <span style="color:#8E929F;display:flex;">{ico_src}</span>
-        <input id="settings-search" type="text" placeholder="Cerca nelle impostazioni" oninput="filterSettings(this.value)" />
-      </div>
-
       <main class="settings-col">
         <section id="sec-generale" class="{s_gen}">
-          <div class="sec-title">Come iniziare</div>
+          <div class="panel-head"><h1>{ico_rocket} Generale</h1><p>Avvio, ricerca, lingua e preferenze di navigazione.</p></div>
+          <div class="sec-title">Avvio</div>
           <div class="b-card">
-            <a class="b-row" href="panda://profiles">
-              <div><div class="label">Nome del profilo e spazi di lavoro</div><div class="desc">Attivo: <strong>{prof_name}</strong> ({prof_kind})</div></div>
-              <span style="color:#8E929F;">{ico_chev}</span>
-            </a>
-            <div class="b-row">
-              <div><div class="label">IlPanda &egrave; configurato con architettura proprietaria {engine}</div><div class="desc">App ID: <code>{app_id}</code></div></div>
-              <span class="pill">ATTIVO</span>
-            </div>
             <div class="b-row-col">
-              <div class="label">All'avvio</div>
-              <label class="radio-opt"><input type="radio" name="startup" value="newtab" {r_new} onchange="applySetting('general.startup', 'newtab')" /> Apri la pagina Nuova scheda</label>
-              <label class="radio-opt"><input type="radio" name="startup" value="restore" {r_res} onchange="applySetting('general.startup', 'restore')" /> Continua dal punto in cui avevi interrotto</label>
-            </div>
-          </div>
-
-          <div class="sec-title">Nuova pagina e collegamenti</div>
-          <div class="b-card">
-            <div class="b-row">
-              <div><div class="label">Pagina iniziale (Home)</div><div class="desc">Attuale: {homepage}</div></div>
-              <input type="text" value="{homepage}" onchange="applySetting('general.homepage', this.value)" />
+              <div class="label">All'apertura</div>
+              <label class="radio-opt"><input type="radio" name="startup" value="newtab" {r_new} onchange="applySetting('general.startup', 'newtab')" /> Nuova scheda</label>
+              <label class="radio-opt"><input type="radio" name="startup" value="restore" {r_res} onchange="applySetting('general.startup', 'restore')" /> Ripristina sessione precedente</label>
             </div>
             <div class="b-row">
-              <div><div class="label">Mostra preferiti e cartelle nella barra laterale</div><div class="desc">Visualizza sezioni di lavoro, cartelle e segnalibri nel pannello sinistro.</div></div>
+              <div class="row-main"><span class="row-ico">{ico_user}</span><div><div class="label">Selettore profili all'avvio</div><div class="desc">Mostrato automaticamente solo con pi&ugrave; di un profilo persistente.</div></div></div>
+              {sw_picker}
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_home}</span><div><div class="label">Pagina iniziale</div><div class="desc">{homepage}</div></div></div>
+              <input type="text" aria-label="Pagina iniziale" value="{homepage}" onchange="applySetting('general.homepage', this.value)" />
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Segnalibri nella barra laterale</div><div class="desc">Visualizza spazi e cartelle nel pannello laterale.</div></div></div>
               {sw_bkm}
             </div>
           </div>
-        </section>
 
-        <section id="sec-aspetto" class="{s_asp}">
-          <div class="sec-title">Aspetto &amp; Tema Adattivo</div>
+          <div class="sec-title">Ricerca &amp; Lingua</div>
           <div class="b-card">
             <div class="b-row">
-              <div><div class="label">Tema interfaccia</div><div class="desc">Adattivo segue i colori del sito visitato; oppure imposta un tema statico.</div></div>
-              <select onchange="applySetting('appearance.theme', this.value)">
-                <option value="adaptive" {t_adp}>Adattivo al Sito Web (Predefinito)</option>
-                <option value="must_slate" {t_slt}>Statico: Must Slate</option>
-                <option value="must_coral" {t_crl}>Statico: Must Coral</option>
-                <option value="panda_dark" {t_pdk}>Statico: Panda Dark</option>
-                <option value="bamboo" {t_bam}>Statico: Bamboo Green</option>
-                <option value="oled" {t_oled}>Statico: Pure Black OLED</option>
-                <option value="custom" {t_cust}>Statico: Colore Personalizzato</option>
-              </select>
-            </div>
-            <div class="b-row">
-              <div><div class="label">Colore statico personalizzato</div><div class="desc">Colore fisso attuale: {custom_hex}</div></div>
-              <input type="color" value="{custom_hex}" onchange="applySetting('appearance.custom_color', this.value)" />
-            </div>
-            <div class="b-row">
-              <div><div class="label">Posizione barra laterale</div><div class="desc">Scegli il lato della barra laterale bloccabile o a scomparsa.</div></div>
-              <select onchange="applySetting('appearance.sidebar_position', this.value)">
-                <option value="left" {sp_l}>Sinistra</option>
-                <option value="right" {sp_r}>Destra</option>
-              </select>
-            </div>
-            <div class="b-row">
-              <div><div class="label">Dimensione carattere (px)</div><div class="desc">Dimensione testo delle pagine interne.</div></div>
-              <input type="number" min="11" max="24" value="{font_sz}" onchange="applySetting('appearance.font_size', this.value)" />
-            </div>
-            <div class="b-row">
-              <div><div class="label">Zoom pagina predefinito (%)</div><div class="desc">Livello di zoom applicato alle schede web.</div></div>
-              <input type="number" min="50" max="200" step="10" value="{zoom}" onchange="applySetting('appearance.zoom', this.value)" />
-            </div>
-            <div class="b-row">
-              <div><div class="label">Smart Dark Mode Universale (Senza sbavature)</div><div class="desc">Rende scuri i siti web chiari preservando immagini e video ed evitando i siti gi&agrave; dark.</div></div>
-              {sw_sdark}
-            </div>
-          </div>
-        </section>
-
-        <section id="sec-profili" class="{s_prf}">
-          <div class="sec-title">Profili, Sessioni Temporanee &amp; Spazi di Lavoro</div>
-          <div class="b-card">
-            <a class="b-row" href="panda://profiles">
-              <div><div class="label">Gestione Profili &amp; Sessioni Temporanee</div><div class="desc">Profilo attivo: <strong>{prof_name}</strong> ({prof_kind}) &bull; {prof_cnt} profili attivi.</div></div>
-              <span style="color:#8E929F;">{ico_chev}</span>
-            </a>
-            <div class="b-row">
-              <div><div class="label">Crea un nuovo profilo persistente</div><div class="desc">Spazi di lavoro, cartelle e segnalibri salvati localmente.</div></div>
-              <a class="btn btn-primary" href="panda://profiles">+ Nuovo Profilo</a>
-            </div>
-            <div class="b-row">
-              <div><div class="label">Avvia profilo temporaneo (Solo RAM)</div><div class="desc">Sessione effimera isolata che si auto-distrugge alla chiusura senza lasciare tracce.</div></div>
-              <a class="btn" href="panda://action/profile-create?name=Sessione%20Temporanea&temp=1">+ Sessione Temporanea</a>
-            </div>
-          </div>
-        </section>
-
-        <section id="sec-privacy" class="{s_pri}">
-          <div class="sec-title">Must Shield &amp; Privacy Fortezza</div>
-          <div class="b-card">
-            <a class="b-row" href="panda://shield">
-              <div><div class="label">Must Shield Nativo (100% Rust — d4ruerk)</div><div class="desc">Circuito proprietario anti-annunci, anti-telemetry e sandbox container per scheda.</div></div>
-              <span class="pill">ATTIVO v{shield_ver}</span>
-            </a>
-            <div class="b-row">
-              <div><div class="label">Isolamento Sandbox tra le pagine</div><div class="desc">Contenitori isolati stile Docker per ogni scheda + Landlock LSM + trappole Canary.</div></div>
-              <select onchange="applySetting('privacy.sandbox_mode', this.value)">
-                <option value="strict" {sb_str}>Strict Containers (Consigliato)</option>
-                <option value="standard" {sb_std}>Standard</option>
-              </select>
-            </div>
-            <div class="b-row">
-              <div><div class="label">Modalit&agrave; Solo HTTPS (HTTPS-Only)</div><div class="desc">Aggiorna automaticamente ogni connessione HTTP a HTTPS cifrato.</div></div>
-              {sw_https}
-            </div>
-            <div class="b-row">
-              <div><div class="label">Anti-Fingerprinting Fortezza</div><div class="desc">Protegge Canvas, WebGL, SpeechSynthesis, Battery API e MediaDevices.</div></div>
-              {sw_afp}
-            </div>
-            <div class="b-row">
-              <div><div class="label">Normalizza User-Agent &amp; Client Hints</div><div class="desc">Nasconde OS e distro dietro un User-Agent standardizzato anti-tracciamento.</div></div>
-              {sw_ua}
-            </div>
-            <div class="b-row">
-              <div><div class="label">Scudo AudioContext silente</div><div class="desc">Neutralizza il fingerprinting basato su audio muto.</div></div>
-              {sw_aud}
-            </div>
-            <div class="b-row">
-              <div><div class="label">Blocca cookie di terze parti</div><div class="desc">Isolamento completo dei cookie per sito.</div></div>
-              {sw_ck}
-            </div>
-            <div class="b-row">
-              <div><div class="label">Protezione leak IP WebRTC</div><div class="desc">Forza relay ICE per evitare l'esposizione dell'IP locale.</div></div>
-              {sw_wrtc}
-            </div>
-            <div class="b-row">
-              <div><div class="label">Cancella dati e cache alla chiusura</div><div class="desc">Svuota cache WebKit e compatta heap all'uscita dal browser.</div></div>
-              {sw_clr}
-            </div>
-          </div>
-        </section>
-
-        <section id="sec-ricerca" class="{s_ric}">
-          <div class="sec-title">Motore di Ricerca</div>
-          <div class="b-card">
-            <div class="b-row">
-              <div><div class="label">Motore di ricerca predefinito</div><div class="desc">Usato dalla barra indirizzi e dalla pagina Nuova scheda.</div></div>
+              <div class="row-main"><span class="row-ico">{ico_src}</span><div><div class="label">Motore di ricerca</div><div class="desc">Usato dalla barra indirizzi e da Nuova scheda.</div></div></div>
               <select onchange="applySetting('search.engine', this.value)">
                 <option value="duckduckgo" {e_ddg}>DuckDuckGo (Privacy)</option>
                 <option value="startpage" {e_sp}>Startpage</option>
@@ -1708,103 +2263,293 @@ impl InternalPagesRenderer {
               </select>
             </div>
             <div class="b-row">
-              <div><div class="label">Rimuovi parametri di tracciamento dagli URL</div><div class="desc">Elimina utm_*, fbclid, gclid, spm e igshid prima della navigazione.</div></div>
+              <div class="row-main"><span class="row-ico">{ico_shd}</span><div><div class="label">Pulizia parametri di tracciamento</div><div class="desc">Rimuove utm_*, fbclid, gclid, spm e igshid dagli URL.</div></div></div>
               {sw_strip}
             </div>
-          </div>
-        </section>
-
-        <section id="sec-estensioni" class="{s_est}">
-          <div class="sec-title">Estensioni Native (Chrome .crx &amp; Firefox .xpi)</div>
-          <div class="b-card">
-            <a class="b-row" href="panda://extensions">
-              <div><div class="label">Gestore Estensioni WebExtension ({ext_len} attive)</div><div class="desc">Installa pacchetti .crx (MV2/MV3) e .xpi con sandbox dedicata.</div></div>
-              <span style="color:#8E929F;">{ico_chev}</span>
-            </a>
-          </div>
-        </section>
-
-        <section id="sec-vault" class="{s_vlt}">
-          <div class="sec-title">Password e Cassaforte Cifrata</div>
-          <div class="b-card">
             <div class="b-row">
-              <div><div class="label">Modalit&agrave; di sblocco Cassaforte</div><div class="desc">Scegli come autorizzare la decifratura ChaCha20-Poly1305.</div></div>
-              <select onchange="applySetting('vault.unlock_mode', this.value)">
-                <option value="master_password" {v_pw}>Richiedi Master Password (Predefinito)</option>
-                <option value="explicit_approval" {v_ap}>Autorizzazione Esplicita con Clic</option>
-              </select>
-            </div>
-            <a class="b-row" href="panda://vault">
-              <div><div class="label">Apri Cassaforte Password</div><div class="desc">Cifratura RFC 8439 ChaCha20-Poly1305 + PBKDF2-HMAC-SHA256.</div></div>
-              <span style="color:#8E929F;">{ico_chev}</span>
-            </a>
-          </div>
-        </section>
-
-        <section id="sec-permessi" class="{s_prm}">
-          <div class="sec-title">Permessi Siti &amp; Estensioni</div>
-          <div class="b-card">
-            <a class="b-row" href="panda://permissions">
-              <div><div class="label">Gestore Permessi a 4 Stati (Stile Android)</div><div class="desc">Consenti sempre, Solo una volta, Nega o Simula dati falsi senza rompere i siti.</div></div>
-              <span style="color:#8E929F;">{ico_chev}</span>
-            </a>
-          </div>
-        </section>
-
-        <section id="sec-prestazioni" class="{s_pre}">
-          <div class="sec-title">Prestazioni &amp; Risparmio RAM Automatici</div>
-          <div class="b-card">
-            <div class="b-row">
-              <div><div class="label">Risparmio RAM Automatico (Must Memory Saver)</div><div class="desc">Sospende automaticamente le schede inattive, applica il budget RAM e compatta l'heap ogni 30s e alla chiusura schede.</div></div>
-              <span class="pill">AUTOMATICO &bull; ATTIVO</span>
-            </div>
-            <div class="b-row">
-              <div><div class="label">Accelerazione Pagine Automatica</div><div class="desc">DNS prefetching proattivo, lazy-loading immagini/iframe fuori schermo, pre-risoluzione link e accelerazione GPU adattiva.</div></div>
-              <span class="pill">AUTOMATICO &bull; ATTIVO</span>
-            </div>
-            <div class="b-row">
-              <div><div class="label">Ottimizzazione Cache &amp; Rete Continua</div><div class="desc">Adatta automaticamente la cache WebKit al numero di schede, disattiva hyperlink auditing e blocca tracker con Must Shield.</div></div>
-              <span class="pill">AUTOMATICO &bull; ATTIVO</span>
-            </div>
-            <div class="b-row">
-              <div><div class="label">Timeout sospensione schede (minuti)</div><div class="desc">Soglia automatica di inattivit&agrave; prima del congelamento in background.</div></div>
-              <input type="number" min="1" max="120" value="{susp_min}" onchange="applySetting('performance.suspension_timeout', this.value)" />
-            </div>
-            <div class="b-row">
-              <div><div class="label">Limite RAM massimo per container scheda (MB)</div><div class="desc">Budget applicato automaticamente per prevenire picchi di memoria.</div></div>
-              <input type="number" min="64" max="2048" step="32" value="{max_ram}" onchange="applySetting('performance.max_ram_mb', this.value)" />
-            </div>
-          </div>
-        </section>
-
-        <section id="sec-lingue" class="{s_lng}">
-          <div class="sec-title">Lingue e Download</div>
-          <div class="b-card">
-            <div class="b-row">
-              <div><div class="label">Lingua interfaccia</div><div class="desc">Lingua predefinita per pagine interne ed estensioni.</div></div>
+              <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">Lingua</div><div class="desc">Lingua dell'interfaccia e delle pagine interne.</div></div></div>
               <select onchange="applySetting('general.language', this.value)">
                 <option value="it" {l_it}>Italiano</option>
                 <option value="en" {l_en}>English</option>
               </select>
             </div>
             <div class="b-row">
-              <div><div class="label">Chiedi dove salvare ogni file</div><div class="desc">Cartella predefinita: {dl_dir}</div></div>
+              <div class="row-main"><span class="row-ico">{ico_dl}</span><div><div class="label">Chiedi dove salvare i file</div><div class="desc">Cartella: {dl_dir}</div></div></div>
               {sw_ask_dl}
+            </div>
+          </div>
+
+          <div class="sec-title">Notizie &amp; Traduzione Locale</div>
+          <div class="b-card">
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">Notizie gratuite nella Nuova Scheda</div><div class="desc">Feed RSS pubblici senza abbonamenti n&eacute; chiavi API.</div></div></div>
+              {sw_news}
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_src}</span><div><div class="label">Categoria notizie</div><div class="desc">Modificabile anche direttamente in basso nella Nuova Scheda.</div></div></div>
+              <select onchange="applySetting('general.news_category', this.value)">
+                {news_cat_options}
+              </select>
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">Rileva automaticamente la lingua</div><div class="desc">Traduce i testi della pagina in locale senza alterare l'URL.</div></div></div>
+              {sw_tx_auto}
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">Lingua di traduzione</div><div class="desc">Lingua di destinazione predefinita per il pulsante Traduci.</div></div></div>
+              <select onchange="applySetting('general.translation_target_lang', this.value)">
+                <option value="it" {tx_it}>Italiano</option>
+                <option value="en" {tx_en}>English</option>
+              </select>
+            </div>
+            <div class="b-row-col">
+              <div class="label">Pacchetti lingua locali</div>
+              <div class="desc">Inglese preinstallato di default; scarica pacchetti aggiuntivi offline.</div>
+              <div class="cell-grid">{lang_packs_html}</div>
             </div>
           </div>
         </section>
 
-        <section id="sec-info" class="{s_inf}">
-          <div class="sec-title">Informazioni su IlPanda</div>
+        <section id="sec-aspetto" class="{s_asp}">
+          <div class="panel-head"><h1>{ico_pal} Aspetto</h1><p>Layout, colori, Nuova Scheda e leggibilit&agrave;.</p></div>
+          <div class="sec-title">Layout</div>
+          <div class="b-card">
+            <div class="b-row-col">
+              <div class="layout-grid">
+                <button type="button" class="layout-card {ly_v}" onclick="applySetting('appearance.tab_layout', 'vertical')">
+                  <svg class="layout-preview" viewBox="0 0 120 54" fill="none" aria-hidden="true">
+                    <rect x="4" y="4" width="28" height="46" rx="4" fill="#2A2D3A"/>
+                    <rect x="8" y="10" width="20" height="5" rx="2" fill="#8B9CFF"/>
+                    <rect x="8" y="19" width="20" height="4" rx="2" fill="#3F4457"/>
+                    <rect x="8" y="26" width="20" height="4" rx="2" fill="#3F4457"/>
+                    <rect x="36" y="4" width="80" height="46" rx="5" fill="#181A22" stroke="#2D3140"/>
+                  </svg>
+                  <strong style="font-size:0.88em;">Barra Laterale</strong>
+                  <span style="font-size:0.76em;color:#9CA3AF;">Schede verticali &amp; spazi</span>
+                </button>
+                <button type="button" class="layout-card {ly_h}" onclick="applySetting('appearance.tab_layout', 'horizontal')">
+                  <svg class="layout-preview" viewBox="0 0 120 54" fill="none" aria-hidden="true">
+                    <rect x="4" y="4" width="112" height="10" rx="3" fill="#2A2D3A"/>
+                    <rect x="8" y="7" width="26" height="4" rx="2" fill="#8B9CFF"/>
+                    <rect x="38" y="7" width="22" height="4" rx="2" fill="#3F4457"/>
+                    <rect x="4" y="17" width="112" height="33" rx="5" fill="#181A22" stroke="#2D3140"/>
+                  </svg>
+                  <strong style="font-size:0.88em;">Orizzontale</strong>
+                  <span style="font-size:0.76em;color:#9CA3AF;">Disposizione classica</span>
+                </button>
+                <button type="button" class="layout-card {ly_c}" onclick="applySetting('appearance.compact_mode', '{cmp_toggle}')">
+                  <svg class="layout-preview" viewBox="0 0 120 54" fill="none" aria-hidden="true">
+                    <rect x="4" y="4" width="112" height="46" rx="5" fill="#181A22" stroke="#2D3140"/>
+                    <rect x="6" y="16" width="3" height="22" rx="1.5" fill="#8B9CFF"/>
+                  </svg>
+                  <strong style="font-size:0.88em;">Compatta</strong>
+                  <span style="font-size:0.76em;color:#9CA3AF;">Barra a scomparsa</span>
+                </button>
+              </div>
+            </div>
+            <div class="b-row">
+              <div><div class="label">Posizione barra</div><div class="desc">Lato di ancoraggio del pannello laterale.</div></div>
+              <select aria-label="Posizione barra laterale" onchange="applySetting('appearance.sidebar_position', this.value)">
+                <option value="left" {sp_l}>Sinistra</option>
+                <option value="right" {sp_r}>Destra</option>
+              </select>
+            </div>
+            <div class="b-row">
+              <div><div class="label">Modalit&agrave; Compatta</div><div class="desc">Nasconde la barra laterale finch&eacute; il cursore non tocca il bordo.</div></div>
+              {sw_compact}
+            </div>
+          </div>
+
+          <div class="sec-title">Tema &amp; Colori</div>
+          <div class="b-card">
+            <div class="b-row-col">
+              <div class="label">Preset rapidi</div>
+              <div class="swatch-row">
+                <button type="button" class="swatch-btn {sw_adp}" onclick="applySetting('appearance.theme', 'adaptive')"><span class="swatch-dot" style="background:linear-gradient(135deg,#8B9CFF,#10B981);"></span>Adattivo</button>
+                <button type="button" class="swatch-btn {sw_slt}" onclick="applySetting('appearance.theme', 'must_slate')"><span class="swatch-dot" style="background:#1B1D24;"></span>Must Slate</button>
+                <button type="button" class="swatch-btn {sw_crl}" onclick="applySetting('appearance.theme', 'must_coral')"><span class="swatch-dot" style="background:#F58A8E;"></span>Must Coral</button>
+                <button type="button" class="swatch-btn {sw_bam}" onclick="applySetting('appearance.theme', 'bamboo')"><span class="swatch-dot" style="background:#2D5A27;"></span>Bamboo</button>
+                <button type="button" class="swatch-btn {sw_oled}" onclick="applySetting('appearance.theme', 'oled')"><span class="swatch-dot" style="background:#000000;"></span>OLED</button>
+              </div>
+            </div>
+            <div class="b-row">
+              <div><div class="label">Tema</div><div class="desc">Adattivo ai siti visitati o statico WCAG AA.</div></div>
+              <select aria-label="Tema interfaccia" onchange="applySetting('appearance.theme', this.value)">
+                <option value="adaptive" {t_adp}>Adattivo</option>
+                <option value="must_slate" {t_slt}>Must Slate</option>
+                <option value="must_coral" {t_crl}>Must Coral</option>
+                <option value="panda_dark" {t_pdk}>Panda Dark</option>
+                <option value="bamboo" {t_bam}>Bamboo Green</option>
+                <option value="oled" {t_oled}>Pure Black OLED</option>
+                <option value="custom" {t_cust}>Personalizzato</option>
+              </select>
+            </div>
+            <div class="b-row">
+              <div><div class="label">Colore personalizzato</div><div class="desc">Attuale: {custom_hex}</div></div>
+              <input type="color" aria-label="Colore personalizzato" value="{custom_hex}" onchange="applySetting('appearance.custom_color', this.value)" />
+            </div>
+            <div class="b-row">
+              <div><div class="label">Gradiente locale (Nuova Scheda)</div><div class="desc">Sfondo CSS locale senza traffico di rete.</div></div>
+              {sw_ambient}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Sfondi remoti (Opt-in GDPR)</div><div class="desc">Disattivato di default; scarica una foto al giorno da Unsplash.</div></div>
+              {sw_remote_bg}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Smart Dark Mode</div><div class="desc">Adatta i siti chiari preservando immagini e video.</div></div>
+              {sw_sdark}
+            </div>
+          </div>
+
+          <div class="sec-title">Accessibilit&agrave;</div>
           <div class="b-card">
             <div class="b-row">
-              <div><div class="label">IlPanda Browser &bull; v{app_ver} ({engine})</div><div class="desc">Autore: <strong>{author}</strong> &bull; Licenza: <strong>{license}</strong></div></div>
+              <div><div class="label">Riduci animazioni</div><div class="desc">Disattiva transizioni per ridurre consumo CPU.</div></div>
+              {sw_reduced_motion}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Dimensione carattere (px)</div><div class="desc">Testo delle pagine interne.</div></div>
+              <input type="number" aria-label="Dimensione carattere" min="11" max="24" value="{font_sz}" onchange="applySetting('appearance.font_size', this.value)" />
+            </div>
+            <div class="b-row">
+              <div><div class="label">Zoom predefinito (%)</div><div class="desc">Livello di zoom iniziale delle schede.</div></div>
+              <input type="number" aria-label="Zoom predefinito" min="50" max="200" step="10" value="{zoom}" onchange="applySetting('appearance.zoom', this.value)" />
+            </div>
+          </div>
+        </section>
+
+        <section id="sec-privacy" class="{s_pri}">
+          <div class="panel-head"><h1>{ico_shd} Privacy</h1><p>AdBlock, sandbox container, permessi e cassaforte.</p></div>
+          <div class="sec-title">AdBlock &amp; Protezioni</div>
+          <div class="b-card">
+            <a class="b-row" href="panda://adblock">
+              <div class="row-main"><span class="row-ico">{ico_shd}</span><div><div class="label">AdBlock Nativo</div><div class="desc">Blocco annunci e tracker 100% Rust con filtri cosmetici.</div></div></div>
+              <span class="pill">ATTIVO v{shield_ver}</span>
+            </a>
+            <div class="b-row">
+              <div><div class="label">Isolamento Sandbox</div><div class="desc">Container per origine schemeful, Landlock LSM e trappole Canary.</div></div>
+              <select onchange="applySetting('privacy.sandbox_mode', this.value)">
+                <option value="strict" {sb_str}>Strict Containers</option>
+                <option value="standard" {sb_std}>Standard</option>
+              </select>
+            </div>
+            <div class="b-row">
+              <div><div class="label">Solo HTTPS</div><div class="desc">Aggiorna automaticamente HTTP a HTTPS cifrato.</div></div>
+              {sw_https}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Anti-Fingerprinting</div><div class="desc">Protegge Canvas, WebGL, SpeechSynthesis e MediaDevices.</div></div>
+              {sw_afp}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Normalizza User-Agent</div><div class="desc">Maschera distro e dettagli OS dietro profilo standard.</div></div>
+              {sw_ua}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Scudo AudioContext</div><div class="desc">Neutralizza fingerprinting basato su audio muto.</div></div>
+              {sw_aud}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Blocca cookie di terze parti</div><div class="desc">Isolamento completo dei cookie per sito.</div></div>
+              {sw_ck}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Protezione leak IP WebRTC</div><div class="desc">Forza relay ICE evitando l'esposizione dell'IP locale.</div></div>
+              {sw_wrtc}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Cancella dati alla chiusura</div><div class="desc">Svuota cache e compatta memoria all'uscita.</div></div>
+              {sw_clr}
+            </div>
+          </div>
+
+          <div class="sec-title">Permessi &amp; Cassaforte</div>
+          <div class="b-card">
+            <a class="b-row" href="panda://permissions">
+              <div class="row-main"><span class="row-ico">{ico_sld}</span><div><div class="label">Permessi</div><div class="desc">Controllo a 4 stati (Consenti, Una volta, Nega, Simula).</div></div></div>
+              <span style="color:#9CA3AF;">{ico_chev}</span>
+            </a>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_lock}</span><div><div class="label">Sblocco Cassaforte</div><div class="desc">Decifratura locale ChaCha20-Poly1305 + PBKDF2.</div></div></div>
+              <select onchange="applySetting('vault.unlock_mode', this.value)">
+                <option value="master_password" {v_pw}>Master Password</option>
+                <option value="explicit_approval" {v_ap}>Approvazione Esplicita</option>
+              </select>
+            </div>
+            <a class="b-row" href="panda://vault">
+              <div class="row-main"><span class="row-ico">{ico_lock}</span><div><div class="label">Cassaforte</div><div class="desc">Gestisci credenziali cifrate localmente.</div></div></div>
+              <span style="color:#9CA3AF;">{ico_chev}</span>
+            </a>
+          </div>
+        </section>
+
+        <section id="sec-sistema" class="{s_sys}">
+          <div class="panel-head"><h1>{ico_cpu} Sistema</h1><p>Prestazioni, profili, estensioni e WebApp native.</p></div>
+          <div class="sec-title">Prestazioni &amp; Memoria</div>
+          <div class="b-card">
+            <div class="b-row">
+              <div><div class="label">Risparmio RAM</div><div class="desc">Sospensione schede inattive, budget memoria e compattazione heap.</div></div>
+              <span class="pill">AUTOMATICO &bull; ATTIVO</span>
+            </div>
+            <div class="b-row">
+              <div><div class="label">Ottimizzazione Pagine &amp; Rete</div><div class="desc">DNS prefetch, lazy-loading e filtri AdBlock.</div></div>
+              <span class="pill">AUTOMATICO &bull; ATTIVO</span>
+            </div>
+            <div class="b-row">
+              <div><div class="label">Schede attive massime</div><div class="desc">Oltre questa soglia il browser sospende automaticamente le schede meno recenti.</div></div>
+              <input type="number" min="1" max="100" value="{max_tabs}" onchange="applySetting('performance.max_active_tabs', this.value)" />
+            </div>
+            <div class="b-row">
+              <div><div class="label">Timeout sospensione (minuti)</div><div class="desc">Inattivit&agrave; prima del congelamento schede.</div></div>
+              <input type="number" min="1" max="120" value="{susp_min}" onchange="applySetting('performance.suspension_timeout', this.value)" />
+            </div>
+            <div class="b-row">
+              <div><div class="label">Limite RAM per scheda (MB)</div><div class="desc">Budget massimo per prevenire picchi.</div></div>
+              <input type="number" min="64" max="2048" step="32" value="{max_ram}" onchange="applySetting('performance.max_ram_mb', this.value)" />
+            </div>
+          </div>
+
+          <div class="sec-title">Profili, Estensioni &amp; WebApp</div>
+          <div class="b-card">
+            <a class="b-row" href="panda://profiles">
+              <div class="row-main"><span class="row-ico">{ico_user}</span><div><div class="label">Profili</div><div class="desc">Attivo: <strong>{prof_name}</strong> ({prof_kind}) &bull; {prof_cnt} attivi.</div></div></div>
+              <span style="color:#9CA3AF;">{ico_chev}</span>
+            </a>
+            <div class="b-row">
+              <div><div class="label">Sessione Temporanea (RAM)</div><div class="desc">Sessione isolata in memoria che svanisce alla chiusura.</div></div>
+              <a class="btn" href="panda://action/profile-create?name=Ospite&temp=1">+ Avvia in RAM</a>
+            </div>
+            <a class="b-row" href="panda://extensions">
+              <div class="row-main"><span class="row-ico">{ico_puz}</span><div><div class="label">Estensioni ({ext_len})</div><div class="desc">Pacchetti Chrome (.crx) e Firefox (.xpi) in sandbox.</div></div></div>
+              <span style="color:#9CA3AF;">{ico_chev}</span>
+            </a>
+            <a class="b-row" href="panda://webapps">
+              <div class="row-main"><span class="row-ico">{ico_webapp}</span><div><div class="label">WebApp ({webapp_cnt})</div><div class="desc">Applicazioni web installate in finestra desktop dedicata.</div></div></div>
+              <span style="color:#9CA3AF;">{ico_chev}</span>
+            </a>
+          </div>
+        </section>
+
+        <section id="sec-info" class="{s_inf}">
+          <div class="panel-head"><h1>{ico_inf} Info</h1><p>Dettagli di versione, licenza e stato sicurezza.</p></div>
+          <div class="b-card">
+            <div class="b-row">
+              <div><div class="label">IlPanda &bull; v{app_ver} ({engine})</div><div class="desc">Autore: <strong>{author}</strong> &bull; Licenza: <strong>{license}</strong> &bull; ID: <code>{app_id}</code></div></div>
               <a class="kofi-btn" href="{kofi}">Dona su Ko-fi</a>
             </div>
             <div class="b-row">
-              <div><div class="label">Codice Sorgente</div><div class="desc">{repo}</div></div>
+              <div><div class="label">Repository GitHub</div><div class="desc">{repo}</div></div>
               <a class="btn" href="{repo}">GitHub</a>
             </div>
+            <a class="b-row" href="panda://about">
+              <div><div class="label">Dettagli completi &amp; Conformit&agrave; UE</div><div class="desc">Backend, Site Isolation, GDPR e audit crittografia.</div></div>
+              <span style="color:#9CA3AF;">{ico_chev}</span>
+            </a>
+            <a class="b-row" href="panda://adblock">
+              <div><div class="label">AdBlock &amp; Sandbox</div><div class="desc">Verifica runtime e stato protezione zero-trust.</div></div>
+              <span style="color:#9CA3AF;">{ico_chev}</span>
+            </a>
           </div>
         </section>
       </main>
@@ -1816,50 +2561,89 @@ impl InternalPagesRenderer {
             active_tab = escape_html(normalized_tab),
             n_gen = nav_cls("generale"),
             n_asp = nav_cls("aspetto"),
-            n_prf = nav_cls("profili"),
             n_pri = nav_cls("privacy"),
-            n_ric = nav_cls("ricerca"),
-            n_est = nav_cls("estensioni"),
-            n_vlt = nav_cls("vault"),
-            n_prm = nav_cls("permessi"),
-            n_pre = nav_cls("prestazioni"),
-            n_lng = nav_cls("lingue"),
+            n_sys = nav_cls("sistema"),
             n_inf = nav_cls("info"),
             s_gen = sec_cls("generale"),
             s_asp = sec_cls("aspetto"),
-            s_prf = sec_cls("profili"),
             s_pri = sec_cls("privacy"),
-            s_ric = sec_cls("ricerca"),
-            s_est = sec_cls("estensioni"),
-            s_vlt = sec_cls("vault"),
-            s_prm = sec_cls("permessi"),
-            s_pre = sec_cls("prestazioni"),
-            s_lng = sec_cls("lingue"),
+            s_sys = sec_cls("sistema"),
             s_inf = sec_cls("info"),
             ico_panda = ico_panda_img,
             ico_rocket = Self::svg_icon("rocket"),
             ico_pal = Self::svg_icon("palette"),
             ico_user = Self::svg_icon("user"),
+            ico_home = Self::svg_icon("home"),
+            ico_fld = Self::svg_icon("folder"),
             ico_shd = Self::svg_icon("shield"),
             ico_src = Self::svg_icon("search"),
             ico_puz = Self::svg_icon("puzzle"),
             ico_lock = Self::svg_icon("lock"),
             ico_sld = Self::svg_icon("sliders"),
-            ico_blt = Self::svg_icon("bolt"),
+            ico_cpu = Self::svg_icon("cpu"),
+            ico_webapp = Self::svg_icon("webapp"),
+            ico_dl = Self::svg_icon("download"),
             ico_glb = Self::svg_icon("globe"),
             ico_inf = Self::svg_icon("info"),
             ico_chev = Self::svg_icon("chevron"),
             ext_len = extensions.len(),
+            webapp_cnt = webapps.len(),
             app_ver = version(),
             engine = ENGINE_NAME,
             app_id = APP_ID,
             prof_name = escape_html(prof_name),
-            prof_kind = if prof_is_temp { "Temporaneo in RAM" } else { "Persistente" },
+            prof_kind = if prof_is_temp { "RAM" } else { "Persistente" },
             prof_cnt = workspace.profiles.len(),
             r_new = chk_radio(startup_val == "newtab"),
             r_res = chk_radio(startup_val == "restore"),
+            sw_picker = Self::toggle_switch(
+                config.general.show_profile_picker_on_startup,
+                "applySetting('general.show_profile_picker', this.checked)"
+            ),
             homepage = escape_html(&config.general.homepage_url),
-            sw_bkm = Self::toggle_switch(config.general.bookmarks_bar_visible, "applySetting('general.bookmarks_bar', this.checked)"),
+            sw_bkm = Self::toggle_switch(
+                config.general.bookmarks_bar_visible,
+                "applySetting('general.bookmarks_bar', this.checked)"
+            ),
+            ly_v = if config.appearance.tab_layout == TabLayout::Vertical
+                && !config.appearance.compact_mode
+            {
+                "active"
+            } else {
+                ""
+            },
+            ly_h = if config.appearance.tab_layout == TabLayout::Horizontal {
+                "active"
+            } else {
+                ""
+            },
+            ly_c = if config.appearance.compact_mode {
+                "active"
+            } else {
+                ""
+            },
+            cmp_toggle = if config.appearance.compact_mode {
+                "false"
+            } else {
+                "true"
+            },
+            sw_adp = if theme_val == "adaptive" {
+                "active"
+            } else {
+                ""
+            },
+            sw_slt = if theme_val == "must_slate" {
+                "active"
+            } else {
+                ""
+            },
+            sw_crl = if theme_val == "must_coral" {
+                "active"
+            } else {
+                ""
+            },
+            sw_bam = if theme_val == "bamboo" { "active" } else { "" },
+            sw_oled = if theme_val == "oled" { "active" } else { "" },
             t_adp = sel(theme_val == "adaptive"),
             t_slt = sel(theme_val == "must_slate"),
             t_crl = sel(theme_val == "must_coral"),
@@ -1870,34 +2654,93 @@ impl InternalPagesRenderer {
             custom_hex = escape_html(custom_hex),
             sp_l = sel(config.appearance.sidebar_position == SidebarPosition::Left),
             sp_r = sel(config.appearance.sidebar_position == SidebarPosition::Right),
+            sw_compact = Self::toggle_switch(
+                config.appearance.compact_mode,
+                "applySetting('appearance.compact_mode', this.checked)"
+            ),
+            sw_ambient = Self::toggle_switch(
+                config.appearance.ambient_gradient,
+                "applySetting('appearance.ambient_gradient', this.checked)"
+            ),
+            sw_remote_bg = Self::toggle_switch(
+                config.appearance.remote_newtab_wallpaper,
+                "applySetting('appearance.remote_newtab_wallpaper', this.checked)"
+            ),
+            sw_reduced_motion = Self::toggle_switch(
+                config.appearance.reduced_motion,
+                "applySetting('appearance.reduced_motion', this.checked)"
+            ),
             font_sz = config.appearance.font_size_px,
             zoom = config.appearance.page_zoom_percent,
-            sw_sdark = Self::toggle_switch(config.appearance.force_smart_dark_mode, "applySetting('appearance.smart_dark_mode', this.checked)"),
+            sw_sdark = Self::toggle_switch(
+                config.appearance.force_smart_dark_mode,
+                "applySetting('appearance.smart_dark_mode', this.checked)"
+            ),
             shield_ver = escape_html(&config.privacy.must_shield_version),
             sb_str = sel(config.privacy.sandbox_mode == SandboxMode::StrictContainers),
             sb_std = sel(config.privacy.sandbox_mode == SandboxMode::Standard),
-            sw_https = Self::toggle_switch(config.privacy.https_only_mode, "applySetting('privacy.https_only', this.checked)"),
-            sw_afp = Self::toggle_switch(config.privacy.anti_fingerprinting, "applySetting('privacy.anti_fingerprinting', this.checked)"),
-            sw_ua = Self::toggle_switch(config.privacy.normalize_user_agent, "applySetting('privacy.normalize_user_agent', this.checked)"),
-            sw_aud = Self::toggle_switch(config.privacy.anti_audio_fingerprint, "applySetting('privacy.anti_audio_fingerprint', this.checked)"),
-            sw_ck = Self::toggle_switch(config.privacy.block_third_party_cookies, "applySetting('privacy.block_third_party_cookies', this.checked)"),
-            sw_wrtc = Self::toggle_switch(config.privacy.webrtc_ip_leak_protection, "applySetting('privacy.webrtc_protection', this.checked)"),
-            sw_clr = Self::toggle_switch(config.privacy.clear_on_exit, "applySetting('privacy.clear_on_exit', this.checked)"),
+            sw_https = Self::toggle_switch(
+                config.privacy.https_only_mode,
+                "applySetting('privacy.https_only', this.checked)"
+            ),
+            sw_afp = Self::toggle_switch(
+                config.privacy.anti_fingerprinting,
+                "applySetting('privacy.anti_fingerprinting', this.checked)"
+            ),
+            sw_ua = Self::toggle_switch(
+                config.privacy.normalize_user_agent,
+                "applySetting('privacy.normalize_user_agent', this.checked)"
+            ),
+            sw_aud = Self::toggle_switch(
+                config.privacy.anti_audio_fingerprint,
+                "applySetting('privacy.anti_audio_fingerprint', this.checked)"
+            ),
+            sw_ck = Self::toggle_switch(
+                config.privacy.block_third_party_cookies,
+                "applySetting('privacy.block_third_party_cookies', this.checked)"
+            ),
+            sw_wrtc = Self::toggle_switch(
+                config.privacy.webrtc_ip_leak_protection,
+                "applySetting('privacy.webrtc_protection', this.checked)"
+            ),
+            sw_clr = Self::toggle_switch(
+                config.privacy.clear_on_exit,
+                "applySetting('privacy.clear_on_exit', this.checked)"
+            ),
             e_ddg = sel(engine_val == "duckduckgo"),
             e_sp = sel(engine_val == "startpage"),
             e_qw = sel(engine_val == "qwant"),
             e_br = sel(engine_val == "bravesearch"),
             e_ec = sel(engine_val == "ecosia"),
             e_gg = sel(engine_val == "google"),
-            sw_strip = Self::toggle_switch(config.search.strip_tracking_params, "applySetting('search.strip_tracking', this.checked)"),
+            sw_strip = Self::toggle_switch(
+                config.search.strip_tracking_params,
+                "applySetting('search.strip_tracking', this.checked)"
+            ),
             v_pw = sel(config.vault.unlock_mode == VaultUnlockMode::MasterPassword),
             v_ap = sel(config.vault.unlock_mode == VaultUnlockMode::ExplicitUserApproval),
             susp_min = config.performance.tab_suspension_timeout_minutes,
             max_ram = config.performance.max_ram_mb_per_tab,
+            max_tabs = config.performance.max_active_tabs,
             l_it = sel(config.general.language == "it"),
             l_en = sel(config.general.language == "en"),
+            sw_news = Self::toggle_switch(
+                config.general.news_enabled,
+                "applySetting('general.news_enabled', this.checked)"
+            ),
+            news_cat_options = news_cat_options,
+            sw_tx_auto = Self::toggle_switch(
+                config.general.translation_auto_detect,
+                "applySetting('general.translation_auto_detect', this.checked)"
+            ),
+            tx_it = sel(config.general.translation_target_lang == "it"),
+            tx_en = sel(config.general.translation_target_lang == "en"),
+            lang_packs_html = lang_packs_html,
             dl_dir = escape_html(&config.general.download_dir),
-            sw_ask_dl = Self::toggle_switch(config.general.ask_before_download, "applySetting('general.ask_before_download', this.checked)"),
+            sw_ask_dl = Self::toggle_switch(
+                config.general.ask_before_download,
+                "applySetting('general.ask_before_download', this.checked)"
+            ),
             author = AUTHOR,
             license = LICENSE_NAME,
             kofi = KOFI_URL,
@@ -1910,15 +2753,16 @@ impl InternalPagesRenderer {
         for p in &workspace.profiles {
             let is_active = p.id == workspace.active_profile_id;
             let badge = if p.is_temporary {
-                r#"<span class="pill" style="background:rgba(245,158,11,0.16);color:#FCD34D;">TEMPORANEO (RAM)</span>"#
+                r#"<span class="pill" style="background:rgba(245,158,11,0.16);color:#FCD34D;">RAM</span>"#
             } else {
-                r#"<span class="pill">PERSISTENTE</span>"#
+                r#"<span class="pill">Persistente</span>"#
             };
             let active_badge = if is_active {
-                r#"<span class="pill" style="background:rgba(123,140,255,0.18);color:#A5B4FC;">ATTIVO</span>"#
+                r#"<span class="pill pill-accent">Attivo</span>"#
             } else {
                 ""
             };
+            let kind_tag = if p.is_temporary { "ram" } else { "persist" };
             let del_btn = format!(
                 r#"<a class="btn btn-danger" href="panda://action/profile-delete?id={id}">Elimina</a>"#,
                 id = url_encode(&p.id)
@@ -1933,16 +2777,18 @@ impl InternalPagesRenderer {
             };
             let total_bm: usize = p.folders.iter().map(|f| f.bookmarks.len()).sum();
             cards.push_str(&format!(
-                r#"<div class="row">
+                r#"<div class="row prof-row" data-kind="{kind}" data-search="{search}">
   <div>
     <div class="label" style="display:flex;align-items:center;gap:8px;">
       <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{accent};"></span>
       {name} {active_badge} {badge}
     </div>
-    <div class="desc">{ws_cnt} sezioni di lavoro &bull; {fld_cnt} cartelle &bull; {bm_cnt} segnalibri</div>
+    <div class="desc">{ws_cnt} spazi &bull; {fld_cnt} cartelle &bull; {bm_cnt} segnalibri</div>
   </div>
   <div style="display:flex;gap:8px;">{switch_btn} {del_btn}</div>
 </div>"#,
+                kind = kind_tag,
+                search = escape_html(&p.name.to_lowercase()),
                 accent = escape_html(&p.accent_color),
                 name = escape_html(&p.name),
                 active_badge = active_badge,
@@ -1956,7 +2802,7 @@ impl InternalPagesRenderer {
         }
 
         if cards.is_empty() {
-            cards = r#"<div class="row"><div class="desc">Nessun profilo utente salvato. Crea un profilo persistente oppure avvia una sessione temporanea (Solo RAM).</div></div>"#.to_string();
+            cards = r#"<div class="row"><div class="desc">Nessun profilo utente salvato. Crea un profilo persistente oppure avvia una sessione in RAM.</div></div>"#.to_string();
         }
 
         format!(
@@ -1964,35 +2810,63 @@ impl InternalPagesRenderer {
 <html lang="it">
 <head>
   <meta charset="UTF-8">
-  <title>Profili &amp; Sessioni — IlPanda</title>
+  <title>Profili — IlPanda</title>
   {styles}
   <script>
+    let profFilter = 'all';
     function createProfile(isTemp) {{
       const inp = document.getElementById('prof-name');
-      const name = (inp ? inp.value.trim() : '') || (isTemp ? 'Sessione Temporanea' : 'Nuovo Profilo');
+      const name = (inp ? inp.value.trim() : '') || (isTemp ? 'Ospite' : 'Nuovo Profilo');
       window.location.href = 'panda://action/profile-create?name=' + encodeURIComponent(name) + '&temp=' + (isTemp ? '1' : '0');
+    }}
+    function setProfFilter(kind, btn) {{
+      profFilter = kind;
+      document.querySelectorAll('.seg-tab').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      filterProfs();
+    }}
+    function filterProfs() {{
+      const q = (document.getElementById('profSearch').value || '').trim().toLowerCase();
+      document.querySelectorAll('.prof-row').forEach(r => {{
+        const k = r.getAttribute('data-kind');
+        const txt = r.getAttribute('data-search') || '';
+        const okKind = profFilter === 'all' || k === profFilter;
+        const okText = !q || txt.includes(q);
+        r.style.display = (okKind && okText) ? '' : 'none';
+      }});
     }}
   </script>
 </head>
 <body>
   <div class="container">
-    <div class="card">
-      <h1 style="margin-top:0;display:flex;align-items:center;gap:10px;">{ico_user} Profili, Sessioni Temporanee &amp; Spazi</h1>
-      <p style="color:var(--muted);">Ogni profilo ha le proprie sezioni di lavoro, cartelle e segnalibri. I profili <strong>Temporanei (Solo RAM)</strong> non vengono mai salvati su disco e svaniscono alla chiusura.</p>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
-        <input id="prof-name" type="text" placeholder="Nome profilo (es. Lavoro, Dev, Guest)" style="flex:1;min-width:220px;" />
-        <button class="btn btn-primary" onclick="createProfile(false)">+ Crea Profilo Persistente</button>
-        <button class="btn" onclick="createProfile(true)">+ Crea Profilo Temporaneo (RAM)</button>
+    <div class="page-top">
+      <div>
+        <h1 class="page-title">{ico_user} Profili</h1>
+        <p class="page-sub">Spazi di lavoro, segnalibri e cookie isolati. I profili in RAM svaniscono alla chiusura.</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="prof-name" type="text" placeholder="Nome profilo..." style="min-width:180px;" />
+        <button class="btn btn-primary" onclick="createProfile(false)">+ Persistente</button>
+        <button class="btn" onclick="createProfile(true)">+ Temporaneo (RAM)</button>
       </div>
     </div>
-    <div class="card">
-      {cards}
+
+    <div class="toolbar-row">
+      <div class="search-wrap">{ico_src}<input id="profSearch" type="text" placeholder="Cerca profilo..." oninput="filterProfs()" /></div>
+      <div class="seg-bar">
+        <button class="seg-tab active" onclick="setProfFilter('all', this)">Tutti</button>
+        <button class="seg-tab" onclick="setProfFilter('persist', this)">Persistenti</button>
+        <button class="seg-tab" onclick="setProfFilter('ram', this)">RAM</button>
+      </div>
     </div>
+
+    <div class="card">{cards}</div>
   </div>
 </body>
 </html>"##,
             styles = Self::base_styles(config),
             ico_user = Self::svg_icon("user"),
+            ico_src = Self::svg_icon("search"),
             cards = cards,
         )
     }
@@ -2002,40 +2876,53 @@ impl InternalPagesRenderer {
         for dl in downloads {
             let kind_badge = match &dl.kind {
                 DownloadKind::HttpSegmented { connections } => {
-                    format!(r#"<span class="pill" style="background:rgba(123,140,255,0.16);color:#A5B4FC;">HTTP &bull; {} connessioni</span>"#, connections)
+                    format!(
+                        r#"<span class="pill pill-accent">HTTP &bull; {} connessioni</span>"#,
+                        connections
+                    )
                 }
-                DownloadKind::TorrentMagnet { peers_discovered, .. } => {
-                    format!(r#"<span class="pill" style="background:rgba(16,185,129,0.16);color:#34D399;">Torrent/Magnet &bull; {} peer</span>"#, peers_discovered)
+                DownloadKind::TorrentMagnet {
+                    peers_discovered, ..
+                } => {
+                    format!(
+                        r#"<span class="pill">Magnet &bull; {} peer</span>"#,
+                        peers_discovered
+                    )
                 }
             };
-            let status_badge = match &dl.status {
-                DownloadStatus::Queued => r#"<span class="pill">In coda</span>"#.to_string(),
-                DownloadStatus::Downloading => r#"<span class="pill" style="background:rgba(56,189,248,0.16);color:#38BDF8;">Scaricamento...</span>"#.to_string(),
-                DownloadStatus::Completed => r#"<span class="pill" style="background:rgba(16,185,129,0.18);color:#34D399;">Completato</span>"#.to_string(),
-                DownloadStatus::Failed(err) => format!(r#"<span class="pill" style="background:rgba(239,68,68,0.16);color:#F87171;">Errore: {}</span>"#, escape_html(err)),
+            let (status_tag, status_badge) = match &dl.status {
+                DownloadStatus::Queued => ("active", r#"<span class="pill pill-muted">In coda</span>"#.to_string()),
+                DownloadStatus::Downloading => ("active", r#"<span class="pill" style="background:rgba(56,189,248,0.16);color:#38BDF8;">In corso</span>"#.to_string()),
+                DownloadStatus::Completed => ("done", r#"<span class="pill">Completato</span>"#.to_string()),
+                DownloadStatus::Failed(err) => ("done", format!(r#"<span class="pill" style="background:rgba(239,68,68,0.16);color:#F87171;">Errore: {}</span>"#, escape_html(err))),
             };
             let pct = if dl.total_bytes > 0 {
-                ((dl.downloaded_bytes as f64 / dl.total_bytes as f64) * 100.0).clamp(0.0, 100.0) as u32
+                ((dl.downloaded_bytes as f64 / dl.total_bytes as f64) * 100.0).clamp(0.0, 100.0)
+                    as u32
             } else if matches!(dl.status, DownloadStatus::Completed) {
                 100
             } else {
                 25
             };
             let size_label = if dl.total_bytes > 0 {
-                format!("{:.2} / {:.2} MB", dl.downloaded_bytes as f64 / 1_048_576.0, dl.total_bytes as f64 / 1_048_576.0)
+                format!(
+                    "{:.2} / {:.2} MB",
+                    dl.downloaded_bytes as f64 / 1_048_576.0,
+                    dl.total_bytes as f64 / 1_048_576.0
+                )
             } else {
                 format!("{:.2} MB", dl.downloaded_bytes as f64 / 1_048_576.0)
             };
 
             rows.push_str(&format!(
-                r##"<div class="card">
+                r##"<div class="card dl-card" data-status="{status_tag}" data-search="{search}">
   <div class="row" style="border-bottom:none;padding:0;">
     <div style="flex:1;min-width:0;">
       <div class="label" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         {name} {kind_badge} {status_badge}
       </div>
-      <div class="desc">{note} &bull; {size_label} &bull; Salvato in <code>{dest}</code></div>
-      <div style="margin-top:8px;height:6px;background:#111216;border-radius:999px;overflow:hidden;">
+      <div class="desc">{note} &bull; {size_label} &bull; <code>{dest}</code></div>
+      <div style="margin-top:8px;height:5px;background:#111216;border-radius:999px;overflow:hidden;">
         <div style="height:100%;width:{pct}%;background:linear-gradient(90deg,#7B8CFF,#10B981);"></div>
       </div>
     </div>
@@ -2044,6 +2931,8 @@ impl InternalPagesRenderer {
     </div>
   </div>
 </div>"##,
+                status_tag = status_tag,
+                search = escape_html(&dl.filename.to_lowercase()),
                 name = escape_html(&dl.filename),
                 kind_badge = kind_badge,
                 status_badge = status_badge,
@@ -2056,7 +2945,7 @@ impl InternalPagesRenderer {
         }
 
         if rows.is_empty() {
-            rows = r#"<div class="card" style="text-align:center;color:var(--muted);">Nessun download attivo. Avvia un link HTTP multiconnessione, un collegamento <code>magnet:?</code> o carica un file <code>.torrent</code>.</div>"#.to_string();
+            rows = r#"<div class="card" style="text-align:center;color:var(--muted);">Nessun download presente. Supporta URL HTTP multiconnessione, link <code>magnet:?</code> e file <code>.torrent</code>.</div>"#.to_string();
         }
 
         format!(
@@ -2067,6 +2956,7 @@ impl InternalPagesRenderer {
   <title>Download — IlPanda</title>
   {styles}
   <script>
+    let dlFilter = 'all';
     function startDownload() {{
       const u = document.getElementById('dlUrl').value.trim();
       const c = document.getElementById('dlConns').value;
@@ -2074,38 +2964,67 @@ impl InternalPagesRenderer {
         window.location.href = 'panda://action/download-start?url=' + encodeURIComponent(u) + '&conns=' + encodeURIComponent(c);
       }}
     }}
+    function setDlFilter(kind, btn) {{
+      dlFilter = kind;
+      document.querySelectorAll('.seg-tab').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      filterDls();
+    }}
+    function filterDls() {{
+      const q = (document.getElementById('dlSearch').value || '').trim().toLowerCase();
+      document.querySelectorAll('.dl-card').forEach(c => {{
+        const st = c.getAttribute('data-status');
+        const txt = c.getAttribute('data-search') || '';
+        const okSt = dlFilter === 'all' || st === dlFilter;
+        const okTxt = !q || txt.includes(q);
+        c.style.display = (okSt && okTxt) ? '' : 'none';
+      }});
+    }}
   </script>
 </head>
 <body>
   <div class="container">
-    <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
-        <div>
-          <h1 style="margin:0;">Gestore Download (HTTP Multiconnessione &amp; Torrent/Magnet)</h1>
-          <p style="color:var(--muted);margin:4px 0 0 0;">Cartella predefinita: <code>{dl_dir}</code> &bull; Accelerazione parallela fino a 16 connessioni.</p>
-        </div>
-        <div style="display:flex;gap:8px;">
-          <a class="btn" href="panda://action/download-torrent-file">+ Apri .torrent</a>
-          <a class="btn" href="panda://downloads">Aggiorna stato</a>
-          <a class="btn btn-danger" href="panda://action/download-clear">Pulisci completati</a>
-        </div>
+    <div class="page-top">
+      <div>
+        <h1 class="page-title">{ico_dl} Download</h1>
+        <p class="page-sub">Cartella: <code>{dl_dir}</code> &bull; HTTP multiconnessione e Torrent/Magnet.</p>
       </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;">
-        <input id="dlUrl" type="text" placeholder="Incolla URL file https://... oppure magnet:?xt=urn:btih:..." style="flex:1;min-width:260px;" />
-        <select id="dlConns" style="min-width:165px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a class="btn" href="panda://action/download-torrent-file">+ Apri .torrent</a>
+        <a class="btn" href="panda://downloads">Aggiorna</a>
+        <a class="btn btn-danger" href="panda://action/download-clear">Pulisci completati</a>
+      </div>
+    </div>
+
+    <div class="card" style="padding:14px 16px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="dlUrl" type="text" placeholder="URL file https://... o magnet:?xt=urn:btih:..." style="flex:1;min-width:240px;" />
+        <select id="dlConns" style="min-width:155px;">
           <option value="8" selected>8 connessioni</option>
           <option value="16">16 connessioni</option>
           <option value="4">4 connessioni</option>
           <option value="2">2 connessioni</option>
         </select>
-        <button class="btn btn-primary" onclick="startDownload()">Avvia Download</button>
+        <button class="btn btn-primary" onclick="startDownload()">Scarica</button>
       </div>
     </div>
+
+    <div class="toolbar-row">
+      <div class="search-wrap">{ico_src}<input id="dlSearch" type="text" placeholder="Cerca download..." oninput="filterDls()" /></div>
+      <div class="seg-bar">
+        <button class="seg-tab active" onclick="setDlFilter('all', this)">Tutti</button>
+        <button class="seg-tab" onclick="setDlFilter('active', this)">Attivi</button>
+        <button class="seg-tab" onclick="setDlFilter('done', this)">Completati</button>
+      </div>
+    </div>
+
     {rows}
   </div>
 </body>
 </html>"##,
             styles = Self::base_styles(config),
+            ico_dl = Self::svg_icon("download"),
+            ico_src = Self::svg_icon("search"),
             dl_dir = escape_html(&config.general.download_dir),
             rows = rows,
         )
@@ -2119,7 +3038,12 @@ impl InternalPagesRenderer {
             "linear-gradient(135deg, #F59E0B 0%, #EF4444 100%)",
             "linear-gradient(135deg, #6366F1 0%, #06B6D4 100%)",
         ];
-        for (i, p) in workspace.profiles.iter().filter(|p| !p.is_temporary).enumerate() {
+        for (i, p) in workspace
+            .profiles
+            .iter()
+            .filter(|p| !p.is_temporary)
+            .enumerate()
+        {
             let grad = gradients[i % gradients.len()];
             let initial = p
                 .name
@@ -2128,18 +3052,19 @@ impl InternalPagesRenderer {
                 .unwrap_or('U')
                 .to_uppercase()
                 .to_string();
-            let del_html = format!(
-                r#"<a class="w-card-dots" title="Elimina profilo" href="panda://action/profile-delete?id={id}" onclick="event.stopPropagation();">&times;</a>"#,
-                id = url_encode(&p.id)
+            let select_url = format!(
+                "panda://action/profile-select-start?id={}",
+                url_encode(&p.id)
             );
+            let del_url = format!("panda://action/profile-delete?id={}", url_encode(&p.id));
             prof_cards.push_str(&format!(
-                r##"<a class="w-card" href="panda://action/profile-select-start?id={id}">
-  {del_html}
+                r##"<div class="w-card" role="button" tabindex="0" onclick="window.location.href='{select_url}'" onkeydown="if(event.key==='Enter'||event.key===' ')window.location.href='{select_url}'">
+  <button type="button" class="w-card-dots" title="Elimina profilo" aria-label="Elimina profilo" onclick="event.stopPropagation();window.location.href='{del_url}'">&times;</button>
   <div class="w-title">{name}</div>
   <div class="w-avatar" style="background:{grad};"><span>{initial}</span></div>
-</a>"##,
-                id = url_encode(&p.id),
-                del_html = del_html,
+</div>"##,
+                select_url = select_url,
+                del_url = del_url,
                 name = escape_html(&p.name),
                 grad = grad,
                 initial = escape_html(&initial),
@@ -2151,7 +3076,7 @@ impl InternalPagesRenderer {
             ""
         };
         let empty_hint = if workspace.profiles.iter().all(|p| p.is_temporary) {
-            r#"<div style="margin-top:18px;font-size:0.86em;color:#9CA3AF;">Nessun utente configurato: crea il tuo profilo con <strong>+ Aggiungi</strong> oppure avvia in <strong>Modalit&agrave; ospite (Solo RAM)</strong>.</div>"#
+            r#"<div style="margin-top:18px;font-size:0.86em;color:#9CA3AF;">Nessun utente configurato: crea un profilo con <strong>Aggiungi</strong> oppure usa <strong>Modalit&agrave; ospite (Solo RAM)</strong>.</div>"#
         } else {
             ""
         };
@@ -2165,76 +3090,76 @@ impl InternalPagesRenderer {
   {styles}
   <style>
     body {{
-      background: #18181D; color: #F3F4F6; min-height: 100vh;
+      background: #131418; color: #F3F4F6; min-height: 100vh;
       display: flex; flex-direction: column; justify-content: space-between;
     }}
     .w-center {{
       flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
       padding: 40px 24px 20px 24px; text-align: center;
-      animation: fadeSlideUp 220ms cubic-bezier(0.16, 1, 0.3, 1);
+      animation: fadeSlideUp 200ms cubic-bezier(0.16, 1, 0.3, 1);
     }}
     .w-emblem {{ display: flex; align-items: center; justify-content: center; }}
-    .w-emblem img {{ width: 60px; height: 60px; border-radius: 15px; box-shadow: 0 8px 24px rgba(0,0,0,0.48); }}
-    .w-center h1 {{ margin: 16px 0 10px 0; font-size: 1.75em; font-weight: 700; letter-spacing: -0.02em; }}
+    .w-emblem img {{ width: 58px; height: 58px; border-radius: 14px; }}
+    .w-center h1 {{ margin: 16px 0 8px 0; font-size: 1.72em; font-weight: 700; letter-spacing: -0.02em; }}
     .w-sub {{
-      max-width: 470px; margin: 0 auto 36px auto;
-      color: #9CA3AF; font-size: 0.92em; line-height: 1.5;
+      max-width: 460px; margin: 0 auto 32px auto;
+      color: #9CA3AF; font-size: 0.91em; line-height: 1.5;
     }}
     .w-grid {{
-      display: flex; flex-wrap: wrap; justify-content: center; gap: 18px;
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 16px;
       max-width: 860px;
     }}
     .w-card, .w-add-card {{
-      position: relative; width: 170px; height: 196px;
-      background: #202128; border: 1px solid rgba(255,255,255,0.08);
+      position: relative; width: 168px; height: 192px;
+      background: #191A20; border: 1px solid rgba(255,255,255,0.08);
       border-radius: 12px; display: flex; flex-direction: column;
       align-items: center; justify-content: center; gap: 18px;
       color: #F3F4F6; cursor: pointer; text-decoration: none;
-      transition: transform 150ms ease, border-color 150ms ease, background-color 150ms ease;
+      transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease;
     }}
     .w-card:hover, .w-add-card:hover {{
-      transform: translateY(-3px); border-color: #7B8CFF; background: #262730;
+      transform: translateY(-2px); border-color: #7B8CFF; background: #20222A;
     }}
-    .w-add-card {{ background: transparent; border: 1px dashed rgba(255,255,255,0.22); }}
+    .w-add-card {{ background: transparent; border: 1px dashed rgba(255,255,255,0.20); }}
     .w-card-dots {{
-      position: absolute; top: 8px; right: 10px; color: #8E929F;
-      font-size: 15px; line-height: 1; padding: 2px 6px; border-radius: 6px;
+      position: absolute; top: 8px; right: 8px;
+      background: transparent; border: none; color: #8E929F;
+      font-size: 16px; line-height: 1; padding: 3px 7px; border-radius: 6px; cursor: pointer;
     }}
     .w-card-dots:hover {{ background: rgba(239,68,68,0.22); color: #F87171; }}
-    .w-title {{ font-size: 0.96em; font-weight: 600; max-width: 144px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+    .w-title {{ font-size: 0.95em; font-weight: 600; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
     .w-avatar {{
-      width: 78px; height: 78px; border-radius: 50%;
+      width: 76px; height: 76px; border-radius: 50%;
       display: flex; align-items: center; justify-content: center;
-      box-shadow: 0 8px 22px rgba(0,0,0,0.35);
       font-size: 1.65em; font-weight: 800; color: #FFFFFF;
     }}
     .w-plus {{
-      width: 74px; height: 74px; border-radius: 50%;
-      background: rgba(255,255,255,0.16); display: flex; align-items: center; justify-content: center;
+      width: 72px; height: 72px; border-radius: 50%;
+      background: rgba(255,255,255,0.08); display: flex; align-items: center; justify-content: center;
       color: #E5E7EB;
     }}
     .w-bottom {{
       display: flex; align-items: center; justify-content: space-between;
-      padding: 20px 36px; font-size: 0.88em; color: #D1D5DB;
+      padding: 18px 34px; font-size: 0.87em; color: #D1D5DB;
     }}
     .w-guest {{
       display: inline-flex; align-items: center; gap: 8px;
       color: #D1D5DB; padding: 7px 12px; border-radius: 8px; font-weight: 500;
     }}
-    .w-guest:hover {{ background: rgba(255,255,255,0.07); color: #FFFFFF; }}
+    .w-guest:hover {{ background: rgba(255,255,255,0.06); color: #FFFFFF; }}
     .w-check {{ display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }}
-    .w-check input {{ accent-color: #7B8CFF; width: 16px; height: 16px; cursor: pointer; }}
+    .w-check input {{ accent-color: #7B8CFF; width: 15px; height: 15px; cursor: pointer; }}
     .w-modal-bg {{
-      position: fixed; inset: 0; background: rgba(0,0,0,0.62); backdrop-filter: blur(6px);
+      position: fixed; inset: 0; background: rgba(0,0,0,0.72);
       display: none; align-items: center; justify-content: center; z-index: 99;
     }}
     .w-modal-bg.open {{ display: flex; }}
     .w-modal {{
-      width: 340px; background: #1E2028; border: 1px solid rgba(255,255,255,0.12);
-      border-radius: 14px; padding: 20px; text-align: left;
-      box-shadow: 0 18px 44px rgba(0,0,0,0.55); display: flex; flex-direction: column; gap: 12px;
+      width: 340px; background: #191A20; border: 1px solid rgba(255,255,255,0.10);
+      border-radius: 12px; padding: 20px; text-align: left;
+      display: flex; flex-direction: column; gap: 12px;
     }}
-    .w-modal h3 {{ margin: 0; font-size: 1.05em; }}
+    .w-modal h3 {{ margin: 0; font-size: 1.04em; }}
   </style>
   <script>
     function openNewProfileModal() {{
@@ -2258,14 +3183,14 @@ impl InternalPagesRenderer {
   <div class="w-center">
     <div class="w-emblem"><img src="{icon_uri}" alt="IlPanda" /></div>
     <h1>Chi usa IlPanda?</h1>
-    <p class="w-sub">Con i profili IlPanda puoi separare spazi di lavoro, segnalibri, cookie e sessioni temporanee per lavoro, studio o svago.</p>
+    <p class="w-sub">Separa spazi di lavoro, segnalibri, cookie e sessioni temporanee in RAM.</p>
     <div class="w-grid">
       <a class="w-card" href="panda://action/profile-select-start?temp=1">
         <div class="w-title">Guest</div>
         <div class="w-avatar" style="background:linear-gradient(135deg,#374151 0%,#111827 100%);"><span>G</span></div>
       </a>
       {prof_cards}
-      <button class="w-add-card" onclick="openNewProfileModal()">
+      <button type="button" class="w-add-card" onclick="openNewProfileModal()">
         <div class="w-title">Aggiungi</div>
         <div class="w-plus">{ico_plus}</div>
       </button>
@@ -2278,11 +3203,11 @@ impl InternalPagesRenderer {
   </div>
   <div id="wModal" class="w-modal-bg" onclick="if(event.target===this)closeNewProfileModal()">
     <div class="w-modal">
-      <h3>Nuovo profilo utente</h3>
+      <h3>Nuovo profilo</h3>
       <input id="wProfName" type="text" placeholder="Nome profilo (es. Personale, Lavoro)" onkeydown="if(event.key==='Enter')submitNewProfile()" />
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button class="btn" onclick="closeNewProfileModal()">Annulla</button>
-        <button class="btn btn-primary" onclick="submitNewProfile()">Crea ed entra</button>
+        <button class="btn btn-primary" onclick="submitNewProfile()">Crea</button>
       </div>
     </div>
   </div>
@@ -2298,6 +3223,122 @@ impl InternalPagesRenderer {
         )
     }
 
+    fn render_onboarding(config: &MasterConfig) -> String {
+        format!(
+            r##"<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <title>Benvenuto in IlPanda</title>
+  {styles}
+  <style>
+    body {{
+      background: #131418; color: #F3F4F6; min-height: 100vh;
+      display: flex; flex-direction: column; justify-content: space-between;
+    }}
+    .ob-wrap {{
+      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 36px 24px;
+      animation: fadeSlideUp 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    }}
+    .ob-card {{
+      width: 100%; max-width: 520px; background: #191A20;
+      border: 1px solid rgba(255,255,255,0.08); border-radius: 14px;
+      padding: 28px 28px 24px 28px;
+    }}
+    .ob-head {{
+      display: flex; flex-direction: column; align-items: center; text-align: center;
+      margin-bottom: 24px;
+    }}
+    .ob-head img {{ width: 56px; height: 56px; border-radius: 14px; margin-bottom: 14px; }}
+    .ob-head h1 {{ margin: 0 0 6px 0; font-size: 1.65em; font-weight: 700; letter-spacing: -0.02em; }}
+    .ob-head p {{ margin: 0; font-size: 0.9em; color: #9CA3AF; }}
+    .ob-field {{ margin-bottom: 18px; }}
+    .ob-lbl {{ display: block; font-size: 0.82em; font-weight: 700; color: #D1D5DB; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.04em; }}
+    .ob-choices {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }}
+    .ob-choices-3 {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }}
+    .ob-opt {{
+      display: flex; flex-direction: column; align-items: center; gap: 6px;
+      padding: 10px 8px; border-radius: 9px; background: #15161B;
+      border: 1px solid rgba(255,255,255,0.08); color: #D1D5DB;
+      font-size: 0.82em; font-weight: 600; cursor: pointer;
+      transition: border-color 130ms ease, background-color 130ms ease;
+    }}
+    .ob-opt:hover {{ border-color: rgba(123,140,255,0.5); }}
+    .ob-opt.active {{ border-color: #7B8CFF; background: rgba(123,140,255,0.16); color: #FFFFFF; }}
+    .ob-dot {{ width: 16px; height: 16px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.25); }}
+    .ob-actions {{
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      margin-top: 22px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.06);
+    }}
+  </style>
+  <script>
+    let chosenTheme = 'adaptive';
+    let chosenLayout = 'vertical';
+    function pickTheme(t, el) {{
+      chosenTheme = t;
+      document.querySelectorAll('.ob-theme-opt').forEach(b => b.classList.remove('active'));
+      el.classList.add('active');
+    }}
+    function pickLayout(l, el) {{
+      chosenLayout = l;
+      document.querySelectorAll('.ob-layout-opt').forEach(b => b.classList.remove('active'));
+      el.classList.add('active');
+    }}
+    function finishOnboarding() {{
+      const inp = document.getElementById('obName');
+      const name = (inp ? inp.value.trim() : '') || 'Personale';
+      window.location.href = 'panda://action/onboarding-complete?name=' + encodeURIComponent(name) + '&theme=' + encodeURIComponent(chosenTheme) + '&layout=' + encodeURIComponent(chosenLayout);
+    }}
+  </script>
+</head>
+<body>
+  <div class="ob-wrap">
+    <div class="ob-card">
+      <div class="ob-head">
+        <img src="{icon_uri}" alt="IlPanda" />
+        <h1>Benvenuto in IlPanda</h1>
+        <p>Configura il tuo profilo e scegli lo stile iniziale del browser.</p>
+      </div>
+
+      <div class="ob-field">
+        <label class="ob-lbl" for="obName">Il tuo nome</label>
+        <input id="obName" type="text" placeholder="Es. Personale" style="width:100%;" autofocus onkeydown="if(event.key==='Enter')finishOnboarding()" />
+      </div>
+
+      <div class="ob-field">
+        <span class="ob-lbl">Tema</span>
+        <div class="ob-choices">
+          <button type="button" class="ob-opt ob-theme-opt active" onclick="pickTheme('adaptive', this)"><span class="ob-dot" style="background:linear-gradient(135deg,#7B8CFF,#10B981);"></span>Adattivo</button>
+          <button type="button" class="ob-opt ob-theme-opt" onclick="pickTheme('must_slate', this)"><span class="ob-dot" style="background:#1B1D24;"></span>Slate</button>
+          <button type="button" class="ob-opt ob-theme-opt" onclick="pickTheme('bamboo', this)"><span class="ob-dot" style="background:#2D5A27;"></span>Bamboo</button>
+          <button type="button" class="ob-opt ob-theme-opt" onclick="pickTheme('oled', this)"><span class="ob-dot" style="background:#000000;"></span>OLED</button>
+        </div>
+      </div>
+
+      <div class="ob-field">
+        <span class="ob-lbl">Interfaccia</span>
+        <div class="ob-choices-3">
+          <button type="button" class="ob-opt ob-layout-opt active" onclick="pickLayout('vertical', this)">Laterale</button>
+          <button type="button" class="ob-opt ob-layout-opt" onclick="pickLayout('compact', this)">Compatta</button>
+          <button type="button" class="ob-opt ob-layout-opt" onclick="pickLayout('horizontal', this)">Orizzontale</button>
+        </div>
+      </div>
+
+      <div class="ob-actions">
+        <a href="panda://action/profile-select-start?temp=1" style="color:#9CA3AF;font-size:0.86em;display:inline-flex;align-items:center;gap:6px;">{ico_user} Ospite (Solo RAM)</a>
+        <button type="button" class="btn btn-primary" onclick="finishOnboarding()" style="padding:9px 20px;">Inizia</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"##,
+            styles = Self::base_styles(config),
+            icon_uri = Self::browser_icon_data_uri(),
+            ico_user = Self::svg_icon("user"),
+        )
+    }
+
     fn render_extensions(config: &MasterConfig, extensions: &[InstalledExtension]) -> String {
         let mut cards = String::new();
         for ext in extensions {
@@ -2305,9 +3346,16 @@ impl InternalPagesRenderer {
                 ExtensionSource::ChromeCrx => "Chrome .crx",
                 ExtensionSource::FirefoxXpi => "Firefox .xpi",
                 ExtensionSource::Unpacked => "Unpacked",
-                ExtensionSource::NativeSystem => "Circuito Nativo",
+                ExtensionSource::NativeSystem => "Nativo",
             };
-            let initial = ext.name.chars().next().unwrap_or('E').to_uppercase().to_string();
+            let kind_tag = if ext.enabled { "enabled" } else { "disabled" };
+            let initial = ext
+                .name
+                .chars()
+                .next()
+                .unwrap_or('E')
+                .to_uppercase()
+                .to_string();
             let toggle_html = if ext.immutable {
                 r#"<span class="pill">PROTETTA</span>"#.to_string()
             } else {
@@ -2316,33 +3364,39 @@ impl InternalPagesRenderer {
                     id = url_encode(&ext.id),
                     en = if ext.enabled { "false" } else { "true" }
                 );
-                Self::toggle_switch(ext.enabled, &format!("window.location.href='{}'", target_url))
+                Self::toggle_switch(
+                    ext.enabled,
+                    &format!("window.location.href='{}'", target_url),
+                )
             };
             let actions_left = if ext.immutable {
-                r#"<a class="ext-pill-btn" href="panda://shield">Dettagli</a>"#.to_string()
+                r#"<a class="btn" style="padding:4px 10px;font-size:0.8em;" href="panda://adblock">Dettagli</a>"#.to_string()
             } else {
                 format!(
-                    r#"<a class="ext-pill-btn" href="panda://permissions">Permessi</a><a class="ext-pill-btn ext-pill-danger" href="panda://action/remove-extension?id={id}">Rimuovi</a>"#,
+                    r#"<a class="btn" style="padding:4px 10px;font-size:0.8em;" href="panda://permissions">Permessi</a><a class="btn btn-danger" style="padding:4px 10px;font-size:0.8em;" href="panda://action/remove-extension?id={id}">Rimuovi</a>"#,
                     id = url_encode(&ext.id)
                 )
             };
 
             cards.push_str(&format!(
-                r#"<div class="ext-card" data-search="{search_key}">
+                r#"<div class="ext-card" data-kind="{kind_tag}" data-search="{search_key}">
   <div class="ext-card-top">
     <div class="ext-icon">{initial}</div>
     <div class="ext-meta">
       <div class="ext-title">{name} <span class="ext-ver">{ver}</span></div>
       <div class="ext-desc">{desc}</div>
-      <div class="ext-id">ID: <code>{id}</code> &bull; {badge} (MV{mv})</div>
+      <div class="ext-id"><code>{id}</code> &bull; {badge} (MV{mv})</div>
     </div>
   </div>
   <div class="ext-card-foot">
-    <div style="display:flex;gap:8px;align-items:center;">{actions_left}</div>
+    <div style="display:flex;gap:7px;align-items:center;">{actions_left}</div>
     <div>{toggle_html}</div>
   </div>
 </div>"#,
-                search_key = escape_html(&format!("{} {} {}", ext.name, ext.description, ext.id).to_lowercase()),
+                kind_tag = kind_tag,
+                search_key = escape_html(
+                    &format!("{} {} {}", ext.name, ext.description, ext.id).to_lowercase()
+                ),
                 initial = escape_html(&initial),
                 name = escape_html(&ext.name),
                 ver = escape_html(&ext.version),
@@ -2364,69 +3418,45 @@ impl InternalPagesRenderer {
   {styles}
   <style>
     :root {{ --accent: #7B8CFF; }}
-    body {{ background: #141418; color: #F3F4F6; }}
-    .ext-shell {{ max-width: 1180px; margin: 0 auto; padding: 20px 28px 48px 28px; animation: fadeSlideUp 180ms cubic-bezier(0.16, 1, 0.3, 1); }}
-    .ext-header {{
-      display: grid; grid-template-columns: 220px 1fr 220px; align-items: center; gap: 16px;
-      margin-bottom: 18px;
-    }}
-    .ext-brand {{ display: flex; align-items: center; gap: 10px; font-size: 1.25em; font-weight: 700; }}
-    .ext-search-box {{
-      display: flex; align-items: center; gap: 10px;
-      background: #1C1C22; border: 1.5px solid #2D2F3A; border-radius: 10px; padding: 8px 14px;
-    }}
-    .ext-search-box:focus-within {{ border-color: #7B8CFF; box-shadow: 0 0 0 3px rgba(123,140,255,0.16); }}
-    .ext-search-box input {{ flex: 1; background: transparent; border: none; color: #F3F4F6; padding: 0; outline: none; box-shadow: none; }}
-    .ext-search-box input:focus {{ box-shadow: none; }}
-    .ext-dev {{ display: flex; align-items: center; justify-content: flex-end; gap: 10px; font-size: 0.88em; color: #D1D5DB; }}
-    .ext-toolbar {{
-      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
-      padding: 12px 16px; background: #1A1B21; border: 1px solid #292B36; border-radius: 12px; margin-bottom: 24px;
-    }}
-    .store-pill {{
-      display: inline-flex; align-items: center; gap: 7px; padding: 7px 14px; border-radius: 999px;
-      border: 1px solid #353846; background: #22232B; color: #E5E7EB; font-size: 0.84em; font-weight: 600; cursor: pointer;
-    }}
-    .store-pill:hover {{ border-color: #7B8CFF; color: #FFFFFF; }}
-    .store-pill-accent {{ background: rgba(123,140,255,0.16); border-color: rgba(123,140,255,0.45); color: #C7D2FE; }}
-    .ext-url-bar {{ display: flex; gap: 8px; flex: 1; min-width: 280px; }}
-    .ext-url-bar input {{ flex: 1; border-radius: 999px; padding: 7px 14px; }}
     .ext-grid {{
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px;
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px;
     }}
     .ext-card {{
-      background: #1C1C22; border: 1px solid #2A2B36; border-radius: 12px; padding: 16px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
       display: flex; flex-direction: column; justify-content: space-between; gap: 14px;
-      transition: border-color 150ms ease;
+      transition: border-color 140ms ease;
     }}
     .ext-card:hover {{ border-color: rgba(123,140,255,0.42); }}
-    .ext-card-top {{ display: flex; gap: 14px; align-items: flex-start; }}
+    .ext-card-top {{ display: flex; gap: 12px; align-items: flex-start; }}
     .ext-icon {{
-      width: 42px; height: 42px; border-radius: 10px; flex-shrink: 0;
+      width: 40px; height: 40px; border-radius: 10px; flex-shrink: 0;
       background: linear-gradient(135deg, #7B8CFF 0%, #4F46E5 100%);
       display: flex; align-items: center; justify-content: center;
-      font-weight: 800; font-size: 1.15em; color: #FFFFFF;
+      font-weight: 800; font-size: 1.1em; color: #FFFFFF;
     }}
     .ext-meta {{ min-width: 0; flex: 1; }}
-    .ext-title {{ font-weight: 700; font-size: 0.96em; color: #F9FAFB; }}
-    .ext-ver {{ font-weight: 400; color: #9CA3AF; font-size: 0.88em; margin-left: 4px; }}
-    .ext-desc {{ font-size: 0.83em; color: #9CA3AF; margin-top: 4px; line-height: 1.4; }}
-    .ext-id {{ font-size: 0.75em; color: #717684; margin-top: 6px; word-break: break-all; }}
-    .ext-card-foot {{ display: flex; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid #272833; }}
-    .ext-pill-btn {{
-      padding: 5px 13px; border-radius: 999px; border: 1px solid #353846;
-      color: #E5E7EB; font-size: 0.80em; font-weight: 600;
-    }}
-    .ext-pill-btn:hover {{ border-color: #7B8CFF; color: #FFFFFF; }}
-    .ext-pill-danger:hover {{ border-color: #F87171; color: #F87171; }}
-    @media (max-width: 820px) {{ .ext-header {{ grid-template-columns: 1fr; }} }}
+    .ext-title {{ font-weight: 700; font-size: 0.95em; color: var(--text); }}
+    .ext-ver {{ font-weight: 400; color: var(--muted); font-size: 0.86em; margin-left: 4px; }}
+    .ext-desc {{ font-size: 0.83em; color: var(--muted); margin-top: 3px; line-height: 1.4; }}
+    .ext-id {{ font-size: 0.74em; color: #717684; margin-top: 6px; word-break: break-all; }}
+    .ext-card-foot {{ display: flex; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--border); }}
   </style>
   <script>
-    function filterExts(q) {{
-      const s = (q || '').trim().toLowerCase();
+    let extFilter = 'all';
+    function setExtFilter(kind, btn) {{
+      extFilter = kind;
+      document.querySelectorAll('.seg-tab').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      filterExts();
+    }}
+    function filterExts() {{
+      const s = (document.getElementById('extSearch').value || '').trim().toLowerCase();
       document.querySelectorAll('.ext-card').forEach(c => {{
+        const k = c.getAttribute('data-kind');
         const txt = c.getAttribute('data-search') || '';
-        c.style.display = (!s || txt.includes(s)) ? '' : 'none';
+        const okKind = extFilter === 'all' || k === extFilter;
+        const okText = !s || txt.includes(s);
+        c.style.display = (okKind && okText) ? '' : 'none';
       }});
     }}
     function installFromStoreUrl() {{
@@ -2438,34 +3468,33 @@ impl InternalPagesRenderer {
   </script>
 </head>
 <body>
-  <div class="ext-shell">
-    <div class="ext-header">
-      <div class="ext-brand">{ico_puz}<span>Estensioni</span></div>
-      <div class="ext-search-box">
-        <span style="color:#8E929F;display:flex;">{ico_src}</span>
-        <input type="text" placeholder="Cerca tra le estensioni" oninput="filterExts(this.value)" />
+  <div class="container">
+    <div class="page-top">
+      <div>
+        <h1 class="page-title">{ico_puz} Estensioni</h1>
+        <p class="page-sub">Supporto pacchetti Chrome (.crx) e Firefox (.xpi) in sandbox isolata.</p>
       </div>
-      <div class="ext-dev">
-        <span>Modalit&agrave; sviluppatore</span>
-        {sw_dev}
-      </div>
-    </div>
-
-    <div class="ext-toolbar">
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <a class="store-pill store-pill-accent" href="https://chromewebstore.google.com/">Chrome Web Store</a>
-        <a class="store-pill store-pill-accent" href="https://addons.mozilla.org/">Firefox Add-ons</a>
-        <a class="store-pill" href="panda://action/install-extension">+ Carica .crx / .xpi</a>
-      </div>
-      <div class="ext-url-bar">
-        <input id="storeUrlInput" type="text" placeholder="Incolla link Chrome Web Store o addons.mozilla.org..." />
-        <button class="store-pill store-pill-accent" onclick="installFromStoreUrl()">Installa</button>
+        <a class="btn" href="https://chromewebstore.google.com/">Chrome Store</a>
+        <a class="btn" href="https://addons.mozilla.org/">Firefox Add-ons</a>
+        <a class="btn btn-primary" href="panda://action/install-extension">+ Carica .crx / .xpi</a>
       </div>
     </div>
 
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-      <span style="font-size:0.95em;font-weight:600;color:#E5E7EB;">Tutte le estensioni ({ext_count})</span>
-      <span style="font-size:0.82em;color:#9CA3AF;">Apri uno Store qui sopra: comparir&agrave; il tasto &laquo;+ Aggiungi a IlPanda&raquo;</span>
+    <div class="card" style="padding:14px 16px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="storeUrlInput" type="text" placeholder="Link Chrome Web Store o addons.mozilla.org..." style="flex:1;min-width:240px;" />
+        <button class="btn btn-primary" onclick="installFromStoreUrl()">Installa</button>
+      </div>
+    </div>
+
+    <div class="toolbar-row">
+      <div class="search-wrap">{ico_src}<input id="extSearch" type="text" placeholder="Cerca tra le estensioni..." oninput="filterExts()" /></div>
+      <div class="seg-bar">
+        <button class="seg-tab active" onclick="setExtFilter('all', this)">Tutte ({ext_count})</button>
+        <button class="seg-tab" onclick="setExtFilter('enabled', this)">Attive</button>
+        <button class="seg-tab" onclick="setExtFilter('disabled', this)">Disattive</button>
+      </div>
     </div>
 
     <div class="ext-grid">
@@ -2477,76 +3506,166 @@ impl InternalPagesRenderer {
             styles = Self::base_styles(config),
             ico_puz = Self::svg_icon("puzzle"),
             ico_src = Self::svg_icon("search"),
-            sw_dev = Self::toggle_switch(true, ""),
             ext_count = extensions.len(),
             cards = cards,
         )
     }
 
-    fn render_about(config: &MasterConfig, active_containers: usize) -> String {
+    fn render_about(
+        config: &MasterConfig,
+        active_containers: usize,
+        runtime_status: &RuntimeStatusSnapshot,
+    ) -> String {
         format!(
             r#"<!DOCTYPE html>
 <html lang="it">
 <head><meta charset="UTF-8"><title>Informazioni — IlPanda</title>{styles}</head>
 <body>
-  <div class="container">
+  <main class="container" role="main">
+    <div class="page-top">
+      <div>
+        <h1 class="page-title">{ico_inf} Informazioni</h1>
+        <p class="page-sub">IlPanda v{app_ver} &bull; Architettura {engine} ({license})</p>
+      </div>
+      <span class="pill">100% Rust Clean-Room</span>
+    </div>
+
     <div class="card">
-      <div class="pill">Architettura {engine} v1.0.0 &bull; 100% Rust</div>
-      <h1 style="margin:12px 0 6px 0;">IlPanda Browser</h1>
-      <p style="color:var(--muted);">
-        Progettato da <strong>{author}</strong> sotto licenza <strong>{license}</strong>.<br>
-        <strong>Identificativo App (Flatpak):</strong> <code>{app_id}</code><br>
-        <strong>Container Sandbox Attivi:</strong> {active_containers}
-      </p>
-      <p>
-        L'architettura originale <strong>Must</strong> unisce isolamento per origine e sospensione delle schede,
-        motore filtri first-party <strong>Must Shield</strong> e scudo anti-fingerprinting in Rust con impronta RAM minima.
-      </p>
-      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:16px;">
-        <a class="kofi-btn" href="{kofi}">Supporta {author} su Ko-fi</a>
-        <a class="btn" href="{repo}">Repository GitHub</a>
+      <div class="row">
+        <div><div class="label">Autore &amp; Identificativo</div><div class="desc"><strong>{author}</strong> &bull; Flatpak ID: <code>{app_id}</code></div></div>
+        <a class="kofi-btn" href="{kofi}">Ko-fi</a>
+      </div>
+      <div class="row">
+        <div><div class="label">Backend di rendering</div><div class="desc">{backend_label} (LFR: {lfr:.1}%)</div></div>
+        <span class="pill pill-accent">{active_containers} container</span>
+      </div>
+      <div class="row">
+        <div><div class="label">Architettura Must &amp; AdBlock</div><div class="desc">Isolamento schemeful con Public Suffix List, AdBlock nativo, Anti-Fingerprinting e confinamento FFI in <code>must-sys</code>.</div></div>
+        <a class="btn" href="panda://adblock">AdBlock</a>
+      </div>
+      <div class="row">
+        <div><div class="label">Crittografia Cassaforte (CRY-6)</div><div class="desc">{crypto_note}</div></div>
+        <span class="pill pill-muted">TRASPARENTE</span>
+      </div>
+      <div class="row">
+        <div><div class="label">Conformit&agrave; Normativa UE &amp; Italia</div><div class="desc">GDPR (UE 2016/679), ePrivacy (2002/58/CE), D.Lgs. 196/2003, EU CRA (Reg. UE 2024/2847), EAA (Dir. UE 2019/882) &amp; L. 4/2004, L. 633/1941.</div></div>
+        <span class="pill">ZERO TELEMETRIA</span>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;">
+        <a class="btn" href="{repo}">GitHub</a>
+        <a class="btn" href="panda://adblock">AdBlock</a>
         <a class="btn" href="panda://settings">Impostazioni</a>
       </div>
     </div>
-  </div>
+  </main>
 </body>
 </html>"#,
             styles = Self::base_styles(config),
+            ico_inf = Self::svg_icon("info"),
             engine = ENGINE_NAME,
+            app_ver = version(),
             author = AUTHOR,
             license = LICENSE_NAME,
             app_id = APP_ID,
+            backend_label = escape_html(&runtime_status.backend_label),
+            lfr = runtime_status.lfr_percent,
             active_containers = active_containers,
+            crypto_note = escape_html(ilpanda_core::CRYPTO_AUDIT_DISCLOSURE),
             kofi = KOFI_URL,
             repo = REPO_URL,
         )
     }
 
-    fn render_security(config: &MasterConfig, active_containers: usize) -> String {
+    fn render_security(
+        config: &MasterConfig,
+        active_containers: usize,
+        runtime_status: &RuntimeStatusSnapshot,
+    ) -> String {
+        let warn_banner = match &runtime_status.sandbox_warning {
+            Some(w) => format!(
+                r#"<div class="card" style="border-color:rgba(239,68,68,0.55);background:rgba(127,29,29,0.18);"><div class="label" style="color:#FCA5A5;">Avviso Sandbox</div><div class="desc" style="color:#FECACA;">{}</div></div>"#,
+                escape_html(w)
+            ),
+            None => String::new(),
+        };
+        let sandbox_pill = if runtime_status.sandbox_warning.is_some() {
+            "ATTENZIONE"
+        } else {
+            "VERIFICATO"
+        };
         format!(
             r#"<!DOCTYPE html>
 <html lang="it">
-<head><meta charset="UTF-8"><title>Sicurezza &amp; Must Shield — IlPanda</title>{styles}</head>
+<head><meta charset="UTF-8"><title>AdBlock — IlPanda</title>{styles}</head>
 <body>
-  <div class="container">
-    <div class="card">
-      <h1 style="margin:0 0 8px 0;display:flex;align-items:center;gap:10px;">{ico_shd} Sicurezza Container &amp; Must Shield</h1>
-      <p style="color:var(--muted);">Must Shield (Circuito originale 100% Rust di {author} / {license}) &bull; Architettura {engine} Zero-Trust.</p>
-      <div class="row"><div><div class="label">Container per scheda attivi</div><div class="desc">Isolamento stile Docker (Landlock LSM + VFS effimero + rlimit + PR_SET_NO_NEW_PRIVS + Canary inotify).</div></div><span class="pill">{active_containers} attivi</span></div>
-      <div class="row"><div><div class="label">Must Shield Nativo</div><div class="desc">Versione v{shield_ver} (blocco domini traccianti, filtri cosmetici CSS e neutralizzazione telemetria).</div></div><span class="pill">PROTETTO</span></div>
-      <div class="row"><div><div class="label">Anti-Fingerprinting &amp; HTTPS-Only</div><div class="desc">Protezione attiva contro tracciamento passivo, AudioContext silente e downgrade HTTP.</div></div><span class="pill">ATTIVO</span></div>
+  <main class="container" role="main">
+    <div class="page-top">
+      <div>
+        <h1 class="page-title">{ico_shd} AdBlock</h1>
+        <p class="page-sub">Motore nativo 100% Rust di {author} ({license}) &bull; {engine} v{app_ver}.</p>
+      </div>
+      <span class="pill">PROTETTO</span>
     </div>
-  </div>
+    {warn_banner}
+    <div class="card">
+      <div class="cell-grid" style="margin-bottom:14px;">
+        <div class="cell-row">
+          <span class="cell-lbl">{ico_shd} AdBlock Nativo</span>
+          <span class="pill">v{shield_ver}</span>
+        </div>
+        <div class="cell-row">
+          <span class="cell-lbl">{ico_cpu} Container Attivi</span>
+          <span class="pill pill-accent">{active_containers} attivi</span>
+        </div>
+        <div class="cell-row">
+          <span class="cell-lbl">{ico_lock} Sandbox Renderer</span>
+          <span class="pill">{sandbox_pill}</span>
+        </div>
+        <div class="cell-row">
+          <span class="cell-lbl">{ico_glb} HTTPS-Only &amp; Fingerprint</span>
+          <span class="pill">ATTIVO</span>
+        </div>
+      </div>
+      <div class="row"><div><div class="label">Stato Sandbox WebKitGTK</div><div class="desc">{sandbox_status}</div></div><span class="pill">{sandbox_pill}</span></div>
+      <div class="row"><div><div class="label">Site Isolation Schemeful (PSL-1..4)</div><div class="desc">Isolamento per <code>(spazio, schema, eTLD+1)</code> con Public Suffix List canonica (ICANN + PRIVATE).</div></div><span class="pill pill-accent">{active_containers} container</span></div>
+      <div class="row"><div><div class="label">Filtri AdBlock &amp; Anti-Telemetria</div><div class="desc">Lookup suffissi zero-allocazione, regole cosmetiche CSS e neutralizzazione tracker SDK.</div></div><span class="pill">PROTETTO</span></div>
+      <div class="row"><div><div class="label">Anti-Fingerprinting &amp; AudioContext</div><div class="desc">Protezione Canvas, WebGL, AudioContext silente e rimozione parametri di tracciamento.</div></div><span class="pill">ATTIVO</span></div>
+      <div class="row"><div><div class="label">Trasparenza Crittografica (CRY-6)</div><div class="desc">{crypto_note}</div></div><span class="pill pill-muted">INFO</span></div>
+    </div>
+  </main>
 </body>
 </html>"#,
             styles = Self::base_styles(config),
+            warn_banner = warn_banner,
             ico_shd = Self::svg_icon("shield"),
+            ico_cpu = Self::svg_icon("cpu"),
+            ico_lock = Self::svg_icon("lock"),
+            ico_glb = Self::svg_icon("globe"),
             author = AUTHOR,
             license = LICENSE_NAME,
             engine = ENGINE_NAME,
+            app_ver = version(),
+            sandbox_status = escape_html(&runtime_status.sandbox_status),
+            sandbox_pill = sandbox_pill,
             active_containers = active_containers,
             shield_ver = escape_html(&config.privacy.must_shield_version),
+            crypto_note = escape_html(ilpanda_core::CRYPTO_AUDIT_DISCLOSURE),
         )
+    }
+
+    fn permission_icon(p: PermissionType) -> &'static str {
+        let key = match p {
+            PermissionType::Camera | PermissionType::CameraMicrophone => "camera",
+            PermissionType::Microphone => "mic",
+            PermissionType::Geolocation => "pin",
+            PermissionType::Clipboard => "clipboard",
+            PermissionType::Notifications => "bell",
+            PermissionType::Sensors => "sensor",
+            PermissionType::FileSystem => "folder",
+            PermissionType::Midi => "midi",
+            _ => "sliders",
+        };
+        Self::svg_icon(key)
     }
 
     fn render_permissions_with_data(
@@ -2576,7 +3695,11 @@ impl InternalPagesRenderer {
         }
         for k in permissions_map.keys() {
             if !subjects.iter().any(|s| s.subject == *k) {
-                let kind = if k.starts_with("ext:") { "Estensione" } else { "Personalizzato" };
+                let kind = if k.starts_with("ext:") {
+                    "Estensione"
+                } else {
+                    "Personalizzato"
+                };
                 subjects.push(PermSubject {
                     subject: k.clone(),
                     kind,
@@ -2632,8 +3755,8 @@ impl InternalPagesRenderer {
                     .unwrap_or("simulated_fake");
                 let sel = |k: &str| if cur == k { "selected" } else { "" };
                 rows.push_str(&format!(
-                    r##"<div class="perm-cell">
-  <span class="perm-name">{label}</span>
+                    r##"<div class="cell-row">
+  <span class="cell-lbl">{p_ico} <span>{label}</span></span>
   <select onchange="setPerm('{subj_js}', '{pkey}', this.value)">
     <option value="always_allow" {sa}>Consenti sempre</option>
     <option value="allow_once" {so}>Consenti solo una volta</option>
@@ -2641,6 +3764,7 @@ impl InternalPagesRenderer {
     <option value="simulated_fake" {sf}>Simula (Dati falsi coerenti)</option>
   </select>
 </div>"##,
+                    p_ico = Self::permission_icon(*p),
                     label = p.label_it(),
                     subj_js = escape_html(&escape_js_single_quoted(&item.subject)),
                     pkey = p.key(),
@@ -2653,14 +3777,20 @@ impl InternalPagesRenderer {
 
             let open_attr = if idx < 2 { "open" } else { "" };
             let visit_badge = if item.visits > 0 {
-                format!(r#"<span class="pill" style="background:rgba(123,140,255,0.14);color:#A5B4FC;">{} visite</span>"#, item.visits)
+                format!(
+                    r#"<span class="pill pill-accent">{} visite</span>"#,
+                    item.visits
+                )
             } else {
                 String::new()
             };
             let custom_badge = if configured_count > 0 {
-                format!(r#"<span class="pill">{} personalizzati</span>"#, configured_count)
+                format!(
+                    r#"<span class="pill">{} personalizzati</span>"#,
+                    configured_count
+                )
             } else {
-                r#"<span class="pill" style="background:rgba(255,255,255,0.06);color:#9CA3AF;">Simula (Predefinito)</span>"#.to_string()
+                r#"<span class="pill pill-muted">Simula (Predefinito)</span>"#.to_string()
             };
             let filter_tag = if item.kind == "Estensione" {
                 "ext"
@@ -2669,22 +3799,34 @@ impl InternalPagesRenderer {
             } else {
                 "recent"
             };
+            let badge_char = item
+                .subject
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_start_matches("ext:")
+                .chars()
+                .next()
+                .unwrap_or('S')
+                .to_uppercase()
+                .to_string();
 
             blocks.push_str(&format!(
                 r#"<details class="perm-acc" data-filter="{filter_tag}" data-search="{search_key}" {open_attr}>
   <summary class="perm-summary">
     <div style="display:flex;align-items:center;gap:10px;min-width:0;">
-      <strong style="overflow:hidden;text-overflow:ellipsis;">{subj}</strong>
+      <span class="site-badge">{badge_char}</span>
+      <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{subj}</strong>
       <span class="pill">{kind}</span>
       {visit_badge}
     </div>
-    <div style="display:flex;align-items:center;gap:8px;">{custom_badge}</div>
+    <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">{custom_badge}</div>
   </summary>
   <div class="perm-grid">{rows}</div>
 </details>"#,
                 filter_tag = filter_tag,
                 search_key = escape_html(&item.subject.to_lowercase()),
                 open_attr = open_attr,
+                badge_char = escape_html(&badge_char),
                 subj = escape_html(&item.subject),
                 kind = item.kind,
                 visit_badge = visit_badge,
@@ -2694,7 +3836,7 @@ impl InternalPagesRenderer {
         }
 
         if blocks.is_empty() {
-            blocks = r#"<div class="card" style="text-align:center;color:var(--muted);">Nessun sito visitato ancora in questo profilo. Naviga su un sito web oppure aggiungilo qui sopra per personalizzarne i permessi.</div>"#.to_string();
+            blocks = r#"<div class="card" style="text-align:center;color:var(--muted);">Nessun sito visitato in questo profilo. Naviga su un sito web oppure aggiungilo sopra per personalizzarne i permessi.</div>"#.to_string();
         }
 
         format!(
@@ -2706,35 +3848,20 @@ impl InternalPagesRenderer {
   {styles}
   <style>
     :root {{ --accent: #7B8CFF; }}
-    body {{ background: #141418; }}
-    .perm-top {{
-      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
-      margin-bottom: 18px;
-    }}
-    .perm-filters {{ display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; align-items: center; }}
-    .f-pill {{
-      padding: 6px 14px; border-radius: 999px; border: 1px solid #2E303D; background: #1C1C22;
-      color: #9CA3AF; font-size: 0.84em; font-weight: 600; cursor: pointer;
-    }}
-    .f-pill.active, .f-pill:hover {{ border-color: #7B8CFF; color: #FFFFFF; background: rgba(123,140,255,0.14); }}
     .perm-acc {{
-      background: #1C1C22; border: 1px solid #2A2B36; border-radius: 11px; margin-bottom: 10px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 11px; margin-bottom: 10px;
       overflow: hidden;
     }}
     .perm-summary {{
-      list-style: none; cursor: pointer; padding: 14px 18px;
+      list-style: none; cursor: pointer; padding: 13px 16px;
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
     }}
-    .perm-summary:hover {{ background: rgba(255,255,255,0.03); }}
+    .perm-summary::-webkit-details-marker {{ display: none; }}
+    .perm-summary:hover {{ background: rgba(255,255,255,0.025); }}
     .perm-grid {{
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 10px;
-      padding: 4px 18px 16px 18px; border-top: 1px solid #272833;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 9px;
+      padding: 12px 16px 16px 16px; border-top: 1px solid var(--border);
     }}
-    .perm-cell {{
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 8px 10px; border-radius: 8px; background: #15161B; border: 1px solid #262730;
-    }}
-    .perm-name {{ font-size: 0.86em; font-weight: 600; color: #E5E7EB; }}
   </style>
   <script>
     let activeFilter = 'all';
@@ -2747,7 +3874,7 @@ impl InternalPagesRenderer {
     }}
     function applyFilter(kind, btn) {{
       activeFilter = kind;
-      document.querySelectorAll('.f-pill').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.seg-tab').forEach(b => b.classList.remove('active'));
       if (btn) btn.classList.add('active');
       filterPerms();
     }}
@@ -2765,23 +3892,28 @@ impl InternalPagesRenderer {
 </head>
 <body>
   <div class="container">
-    <div class="perm-top">
+    <div class="page-top">
       <div>
-        <h1 style="margin:0;display:flex;align-items:center;gap:10px;">{ico_sliders} Gestore Permessi (Siti &amp; Estensioni)</h1>
-        <p style="color:var(--muted);margin:4px 0 0 0;">Siti visitati di recente, frequenti e personalizzati. Modalit&agrave; predefinita: <strong>Simula (Dati falsi coerenti)</strong>.</p>
+        <h1 class="page-title">{ico_sliders} Permessi</h1>
+        <p class="page-sub">Siti visitati e personalizzati. Modalit&agrave; predefinita: <strong>Simula (Dati falsi coerenti)</strong>.</p>
       </div>
-      <div style="display:flex;gap:8px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <input id="newSite" type="text" placeholder="https://esempio.com" />
-        <button class="btn btn-primary" onclick="addSitePerm()">+ Aggiungi Sito</button>
+        <button class="btn btn-primary" onclick="addSitePerm()">+ Aggiungi sito</button>
       </div>
     </div>
 
-    <div class="perm-filters">
-      <input id="permSearch" type="text" placeholder="Cerca siti o permessi..." oninput="filterPerms()" style="flex:1;min-width:220px;" />
-      <button class="f-pill active" onclick="applyFilter('all', this)">Tutti</button>
-      <button class="f-pill" onclick="applyFilter('recent', this)">Recenti &amp; Frequenti</button>
-      <button class="f-pill" onclick="applyFilter('custom', this)">Personalizzati</button>
-      <button class="f-pill" onclick="applyFilter('ext', this)">Estensioni</button>
+    <div class="toolbar-row">
+      <div class="search-wrap">
+        {ico_src}
+        <input id="permSearch" type="text" placeholder="Cerca siti o permessi..." oninput="filterPerms()" />
+      </div>
+      <div class="seg-bar">
+        <button class="seg-tab active" onclick="applyFilter('all', this)">Tutti</button>
+        <button class="seg-tab" onclick="applyFilter('recent', this)">Recenti</button>
+        <button class="seg-tab" onclick="applyFilter('custom', this)">Personalizzati</button>
+        <button class="seg-tab" onclick="applyFilter('ext', this)">Estensioni</button>
+      </div>
     </div>
 
     {blocks}
@@ -2790,6 +3922,7 @@ impl InternalPagesRenderer {
 </html>"##,
             styles = Self::base_styles(config),
             ico_sliders = Self::svg_icon("sliders"),
+            ico_src = Self::svg_icon("search"),
             blocks = blocks,
         )
     }
@@ -2802,19 +3935,19 @@ impl InternalPagesRenderer {
         let body = if !unlocked {
             let unlock_ui = match config.vault.unlock_mode {
                 VaultUnlockMode::MasterPassword => {
-                    r##"<p style="color:var(--muted);">La cassaforte è cifrata con <strong>ChaCha20-Poly1305 (RFC 8439)</strong> e <strong>PBKDF2-HMAC-SHA256</strong>. Inserisci la Master Password (al primo avvio imposta la tua password).</p>
-<div style="display:flex;gap:10px;margin-top:14px;">
-  <input id="mpw" type="password" placeholder="Master Password..." style="flex:1;" />
-  <button class="btn btn-primary" onclick="unlockVault()">Sblocca Cassaforte</button>
+                    r##"<p class="page-sub" style="margin-bottom:16px;">Cifrata con <strong>ChaCha20-Poly1305 (RFC 8439)</strong> e <strong>PBKDF2-HMAC-SHA256</strong>. Inserisci la Master Password.</p>
+<div style="display:flex;gap:10px;">
+  <input id="mpw" type="password" placeholder="Master Password..." style="flex:1;" onkeydown="if(event.key==='Enter')unlockVault()" />
+  <button class="btn btn-primary" onclick="unlockVault()">Sblocca</button>
 </div>"##
                 }
                 VaultUnlockMode::ExplicitUserApproval => {
-                    r##"<p style="color:var(--muted);">Modalità <strong>Autorizzazione Esplicita</strong> attiva. Le password rimangono cifrate su disco fino al tuo clic di conferma.</p>
-<button class="btn btn-primary" onclick="window.location.href='panda://action/vault-unlock?approve=1'">Autorizza e Sblocca Ora</button>"##
+                    r##"<p class="page-sub" style="margin-bottom:16px;">Approvazione esplicita attiva. Sblocca con un clic per leggere le credenziali cifrate.</p>
+<button class="btn btn-primary" onclick="window.location.href='panda://action/vault-unlock?approve=1'">Sblocca ora</button>"##
                 }
             };
             format!(
-                r#"<div class="card"><h1 style="display:flex;align-items:center;gap:10px;">{} Cassaforte Password Bloccata</h1>{}</div>"#,
+                r#"<div class="page-top"><div><h1 class="page-title">{} Cassaforte</h1></div><span class="pill pill-muted">BLOCCATA</span></div><div class="card">{}</div>"#,
                 Self::svg_icon("lock"),
                 unlock_ui
             )
@@ -2822,33 +3955,41 @@ impl InternalPagesRenderer {
             let mut rows = String::new();
             for e in entries {
                 rows.push_str(&format!(
-                    r#"<div class="row">
+                    r#"<div class="row vault-row" data-search="{search}">
   <div><div class="label">{dom}</div><div class="desc">Utente: <code>{usr}</code> &bull; Password: <code>{pwd}</code></div></div>
   <span class="pill">ChaCha20-Poly1305</span>
 </div>"#,
+                    search = escape_html(&format!("{} {}", e.domain, e.username).to_lowercase()),
                     dom = escape_html(&e.domain),
                     usr = escape_html(&e.username),
                     pwd = escape_html(&e.password),
                 ));
             }
             if rows.is_empty() {
-                rows = "<p style=\"color:var(--muted);\">Nessuna password salvata nella cassaforte.</p>".to_string();
+                rows = "<p style=\"color:var(--muted);margin:6px 0;\">Nessuna credenziale salvata.</p>".to_string();
             }
             format!(
-                r##"<div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-    <h1 style="margin:0;display:flex;align-items:center;gap:10px;">{ico_lock} Cassaforte Sbloccata</h1>
-    <a class="btn btn-danger" href="panda://action/vault-lock">Blocca &amp; Pulisci RAM</a>
+                r##"<div class="page-top">
+  <div>
+    <h1 class="page-title">{ico_lock} Cassaforte</h1>
+    <p class="page-sub">Archivio locale cifrato ChaCha20-Poly1305.</p>
   </div>
-  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
-    <input id="vdom" type="text" placeholder="Sito (es. github.com)" />
-    <input id="vusr" type="text" placeholder="Username / Email" />
-    <input id="vpwd" type="password" placeholder="Password" />
-    <button class="btn btn-primary" onclick="addCred()">+ Salva Password</button>
+  <a class="btn btn-danger" href="panda://action/vault-lock">Blocca</a>
+</div>
+<div class="card" style="padding:14px 16px;">
+  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <input id="vdom" type="text" placeholder="Sito (es. github.com)" style="flex:1;min-width:160px;" />
+    <input id="vusr" type="text" placeholder="Utente / Email" style="flex:1;min-width:160px;" />
+    <input id="vpwd" type="password" placeholder="Password" style="flex:1;min-width:140px;" />
+    <button class="btn btn-primary" onclick="addCred()">+ Salva</button>
   </div>
-  {rows}
-</div>"##,
+</div>
+<div class="toolbar-row">
+  <div class="search-wrap">{ico_src}<input id="vaultSearch" type="text" placeholder="Cerca credenziali..." oninput="filterVault()" /></div>
+</div>
+<div class="card">{rows}</div>"##,
                 ico_lock = Self::svg_icon("lock"),
+                ico_src = Self::svg_icon("search"),
                 rows = rows
             )
         };
@@ -2858,7 +3999,7 @@ impl InternalPagesRenderer {
 <html lang="it">
 <head>
   <meta charset="UTF-8">
-  <title>Cassaforte Password — IlPanda</title>
+  <title>Cassaforte — IlPanda</title>
   {styles}
   <script>
     function unlockVault() {{
@@ -2873,12 +4014,122 @@ impl InternalPagesRenderer {
         window.location.href = 'panda://action/vault-add?domain=' + encodeURIComponent(d) + '&user=' + encodeURIComponent(u) + '&pass=' + encodeURIComponent(p);
       }}
     }}
+    function filterVault() {{
+      const q = (document.getElementById('vaultSearch').value || '').trim().toLowerCase();
+      document.querySelectorAll('.vault-row').forEach(r => {{
+        const txt = r.getAttribute('data-search') || '';
+        r.style.display = (!q || txt.includes(q)) ? '' : 'none';
+      }});
+    }}
   </script>
 </head>
 <body><div class="container">{body}</div></body>
 </html>"##,
             styles = Self::base_styles(config),
             body = body,
+        )
+    }
+
+    fn render_webapps(config: &MasterConfig, webapps: &[WebAppView]) -> String {
+        let mut rows = String::new();
+        for app in webapps {
+            let initial = app
+                .name
+                .chars()
+                .next()
+                .unwrap_or('W')
+                .to_uppercase()
+                .to_string();
+            let iso_pill = if app.isolated {
+                r#"<span class="pill pill-accent">Container Isolato</span>"#
+            } else {
+                r#"<span class="pill">Condivisa</span>"#
+            };
+            rows.push_str(&format!(
+                r#"<div class="row wa-row" data-search="{search}">
+  <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+    <span class="site-badge" style="width:32px;height:32px;border-radius:9px;">{initial}</span>
+    <div style="min-width:0;">
+      <div class="label" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">{name} {iso_pill}</div>
+      <div class="desc" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{url}</div>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;flex-shrink:0;">
+    <a class="btn btn-primary" href="panda://action/webapp-launch?id={id}">{ico_ext} Apri</a>
+    <a class="btn btn-danger" href="panda://action/webapp-uninstall?id={id}">Rimuovi</a>
+  </div>
+</div>"#,
+                search = escape_html(&format!("{} {}", app.name, app.start_url).to_lowercase()),
+                initial = escape_html(&initial),
+                name = escape_html(&app.name),
+                iso_pill = iso_pill,
+                url = escape_html(&app.start_url),
+                id = url_encode(&app.id),
+                ico_ext = Self::svg_icon("external"),
+            ));
+        }
+        if rows.is_empty() {
+            rows = r#"<div class="row"><div class="desc">Nessuna WebApp installata. Aggiungi un sito qui sopra o usa il pulsante WebApp nella barra indirizzi.</div></div>"#.to_string();
+        }
+
+        format!(
+            r##"<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <title>WebApp — IlPanda</title>
+  {styles}
+  <script>
+    function installWebApp() {{
+      const u = document.getElementById('waUrl').value.trim();
+      const n = document.getElementById('waName').value.trim();
+      const iso = document.getElementById('waIso').value;
+      if (u) {{
+        window.location.href = 'panda://action/webapp-install?url=' + encodeURIComponent(u) + '&name=' + encodeURIComponent(n) + '&isolated=' + encodeURIComponent(iso);
+      }}
+    }}
+    function filterWebApps() {{
+      const q = (document.getElementById('waSearch').value || '').trim().toLowerCase();
+      document.querySelectorAll('.wa-row').forEach(r => {{
+        const txt = r.getAttribute('data-search') || '';
+        r.style.display = (!q || txt.includes(q)) ? '' : 'none';
+      }});
+    }}
+  </script>
+</head>
+<body>
+  <div class="container">
+    <div class="page-top">
+      <div>
+        <h1 class="page-title">{ico_wa} WebApp</h1>
+        <p class="page-sub">Installa siti web come applicazioni desktop indipendenti senza barre del browser.</p>
+      </div>
+    </div>
+
+    <div class="card" style="padding:14px 16px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="waUrl" type="text" placeholder="URL app (es. https://web.whatsapp.com)" style="flex:2;min-width:220px;" />
+        <input id="waName" type="text" placeholder="Nome app (opzionale)" style="flex:1;min-width:160px;" />
+        <select id="waIso" style="min-width:170px;">
+          <option value="1" selected>Container Isolato</option>
+          <option value="0">Condivisa col Profilo</option>
+        </select>
+        <button class="btn btn-primary" onclick="installWebApp()">+ Installa</button>
+      </div>
+    </div>
+
+    <div class="toolbar-row">
+      <div class="search-wrap">{ico_src}<input id="waSearch" type="text" placeholder="Cerca WebApp..." oninput="filterWebApps()" /></div>
+    </div>
+
+    <div class="card">{rows}</div>
+  </div>
+</body>
+</html>"##,
+            styles = Self::base_styles(config),
+            ico_wa = Self::svg_icon("webapp"),
+            ico_src = Self::svg_icon("search"),
+            rows = rows,
         )
     }
 }

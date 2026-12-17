@@ -10,11 +10,11 @@ name = "ilpanda-vaultd"
 path = "src/main.rs"
 
 [dependencies]
+must-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 sha2.workspace = true
-libc.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies]

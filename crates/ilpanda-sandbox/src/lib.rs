@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Must Container Sandbox Supervisor (Docker-like per-tab isolation in Rust)
 //!
 //! Each tab runs inside an isolated ephemeral container specification with:
@@ -7,7 +9,7 @@
 //! - Sub-millisecond SIGKILL + origin blacklisting on canary access
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,9 +67,10 @@ impl KernelContainerCapabilities {
         #[cfg(target_os = "linux")]
         {
             let inside_flatpak = Path::new("/.flatpak-info").exists();
-            let unprivileged_userns_supported = fs::read_to_string("/proc/sys/kernel/unprivileged_userns_clone")
-                .map(|s| s.trim() == "1")
-                .unwrap_or(!inside_flatpak);
+            let unprivileged_userns_supported =
+                fs::read_to_string("/proc/sys/kernel/unprivileged_userns_clone")
+                    .map(|s| s.trim() == "1")
+                    .unwrap_or(!inside_flatpak);
             let landlock_supported = fs::read_to_string("/sys/kernel/security/lsm")
                 .map(|s| s.split(',').any(|m| m.trim() == "landlock"))
                 .unwrap_or(false);
@@ -120,6 +123,7 @@ pub struct SandboxSupervisor {
     active_sandboxes: Arc<RwLock<Vec<TabSandbox>>>,
     blacklisted_domains: Arc<RwLock<HashSet<String>>>,
     intrusion_log: Arc<RwLock<Vec<IntrusionIncident>>>,
+    #[allow(dead_code)]
     is_running: Arc<AtomicBool>,
     default_limits: ContainerResourceLimits,
     capabilities: KernelContainerCapabilities,
@@ -144,7 +148,12 @@ impl SandboxSupervisor {
         &self.capabilities
     }
 
-    pub fn build_container_spec(&self, tab_id: &str, domain: &str, rootfs_path: PathBuf) -> ContainerSpec {
+    pub fn build_container_spec(
+        &self,
+        tab_id: &str,
+        domain: &str,
+        rootfs_path: PathBuf,
+    ) -> ContainerSpec {
         let isolation_level = if self.capabilities.inside_flatpak {
             ContainerIsolationLevel::FlatpakNested
         } else {
@@ -180,53 +189,30 @@ impl SandboxSupervisor {
         cmd.env("MUST_ORIGIN", &spec.origin);
         cmd.env("HOME", &spec.rootfs_path);
 
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::process::CommandExt;
-            let max_bytes = spec.limits.max_memory_mb.saturating_mul(1024 * 1024);
-            let max_files = spec.limits.max_open_files;
-            let no_new_privs = spec.no_new_privs;
-            let try_unshare = matches!(spec.isolation_level, ContainerIsolationLevel::LinuxNamespacesStrict)
-                && spec.namespaces_enabled.iter().any(|n| n == "user");
-            let use_landlock = spec.landlock_enabled;
-            let rootfs_c = std::ffi::CString::new(spec.rootfs_path.to_string_lossy().as_bytes()).ok();
-
-            unsafe {
-                cmd.pre_exec(move || {
-                    if no_new_privs {
-                        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-                    }
-                    let as_lim = libc::rlimit {
-                        rlim_cur: max_bytes as libc::rlim_t,
-                        rlim_max: max_bytes as libc::rlim_t,
-                    };
-                    let _ = libc::setrlimit(libc::RLIMIT_AS, &as_lim);
-
-                    let fd_lim = libc::rlimit {
-                        rlim_cur: max_files as libc::rlim_t,
-                        rlim_max: max_files as libc::rlim_t,
-                    };
-                    let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &fd_lim);
-
-                    if try_unshare {
-                        let _ = libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWUTS | libc::CLONE_NEWIPC);
-                    }
-
-                    // Apply Linux Landlock LSM filesystem fence (blocks access to $HOME, ~/.ssh, personal docs)
-                    if use_landlock {
-                        apply_landlock_fence(rootfs_c.as_deref());
-                    }
-                    Ok(())
-                });
-            }
-        }
+        let cfg = must_sys::sandbox::ChildConfinementConfig {
+            max_memory_mb: spec.limits.max_memory_mb,
+            max_open_files: spec.limits.max_open_files,
+            no_new_privs: spec.no_new_privs,
+            try_user_namespaces: matches!(
+                spec.isolation_level,
+                ContainerIsolationLevel::LinuxNamespacesStrict
+            ) && spec.namespaces_enabled.iter().any(|n| n == "user"),
+            use_landlock: spec.landlock_enabled,
+            allow_rw_rootfs: Some(spec.rootfs_path.clone()),
+        };
+        must_sys::sandbox::configure_child_confinement(&mut cmd, &cfg);
 
         let child = cmd.spawn()?;
         Ok(child)
     }
 
     /// Creates an ephemeral virtual tab container filesystem and arms kernel Canary honeypots
-    pub async fn create_tab_sandbox(&self, tab_id: &str, domain: &str, tab_pid: Option<u32>) -> anyhow::Result<PathBuf> {
+    pub async fn create_tab_sandbox(
+        &self,
+        tab_id: &str,
+        domain: &str,
+        tab_pid: Option<u32>,
+    ) -> anyhow::Result<PathBuf> {
         let safe_tab_id = sanitize_tab_id(tab_id)?;
         {
             let blacklist = self.blacklisted_domains.read().await;
@@ -238,7 +224,9 @@ impl SandboxSupervisor {
             }
         }
 
-        let tab_vfs = self.base_vfs_root.join(format!("must-container-{}", safe_tab_id));
+        let tab_vfs = self
+            .base_vfs_root
+            .join(format!("must-container-{}", safe_tab_id));
         fs::create_dir_all(&tab_vfs)?;
 
         // Plant alluring Honeypot / Canary Bait Files
@@ -296,17 +284,7 @@ impl SandboxSupervisor {
             let domain = sandbox.domain.clone();
 
             if rogue_pid > 0 {
-                #[cfg(unix)]
-                unsafe {
-                    libc::kill(rogue_pid as libc::pid_t, libc::SIGKILL);
-                    libc::kill(-(rogue_pid as libc::pid_t), libc::SIGKILL);
-                }
-                #[cfg(windows)]
-                {
-                    let _ = std::process::Command::new("taskkill")
-                        .args(["/F", "/T", "/PID", &rogue_pid.to_string()])
-                        .output();
-                }
+                must_sys::sandbox::kill_process_group(rogue_pid);
             }
 
             {
@@ -352,74 +330,34 @@ impl SandboxSupervisor {
     pub fn start_inotify_monitor(self: Arc<Self>) {
         #[cfg(target_os = "linux")]
         std::thread::spawn(move || {
-            let inotify_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-            if inotify_fd < 0 {
-                return;
-            }
-
-            let mut watched: HashMap<String, (libc::c_int, PathBuf)> = HashMap::new();
-            let mut wd_to_tab: HashMap<libc::c_int, (String, PathBuf)> = HashMap::new();
-            let mut buf = [0u8; 4096];
+            let mut watcher = match must_sys::sandbox::InotifyWatcher::new() {
+                Some(w) => w,
+                None => return,
+            };
 
             while self.is_running.load(Ordering::Relaxed) {
                 if let Ok(guard) = self.active_sandboxes.try_read() {
                     for sb in guard.iter() {
-                        if !watched.contains_key(&sb.tab_id) {
-                            if let Ok(c_path) = std::ffi::CString::new(sb.vfs_path.to_string_lossy().as_bytes()) {
-                                let wd = unsafe {
-                                    libc::inotify_add_watch(
-                                        inotify_fd,
-                                        c_path.as_ptr(),
-                                        libc::IN_OPEN | libc::IN_ACCESS | libc::IN_MODIFY,
-                                    )
-                                };
-                                if wd >= 0 {
-                                    watched.insert(sb.tab_id.clone(), (wd, sb.vfs_path.clone()));
-                                    wd_to_tab.insert(wd, (sb.tab_id.clone(), sb.vfs_path.clone()));
-                                }
-                            }
-                        }
+                        watcher.watch_dir(&sb.tab_id, &sb.vfs_path);
                     }
                 }
 
-                let len = unsafe {
-                    libc::read(
-                        inotify_fd,
-                        buf.as_mut_ptr() as *mut libc::c_void,
-                        buf.len(),
-                    )
-                };
-                if len > 0 {
-                    let mut offset = 0usize;
-                    let total = len as usize;
-                    while offset + std::mem::size_of::<libc::inotify_event>() <= total {
-                        let ev_ptr = unsafe { buf.as_ptr().add(offset) as *const libc::inotify_event };
-                        let ev = unsafe { &*ev_ptr };
-                        let name_len = ev.len as usize;
-                        if let Some((tab_id, vfs_path)) = wd_to_tab.get(&ev.wd).cloned() {
-                            let name_slice = &buf[offset + std::mem::size_of::<libc::inotify_event>()..total.min(offset + std::mem::size_of::<libc::inotify_event>() + name_len)];
-                            let fname = String::from_utf8_lossy(name_slice)
-                                .trim_end_matches('\0')
-                                .to_string();
-                            if matches!(fname.as_str(), "Login Data" | "cookies.sqlite" | ".panda_master_key") {
-                                let sup = self.clone();
-                                let path = vfs_path.join(&fname);
-                                if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                                    rt.spawn(async move {
-                                        let _ = sup.trigger_canary_tripwire(&tab_id, &path).await;
-                                    });
-                                }
-                            }
+                for (tab_id, vfs_path, fname) in watcher.poll_events() {
+                    if matches!(
+                        fname.as_str(),
+                        "Login Data" | "cookies.sqlite" | ".panda_master_key"
+                    ) {
+                        let sup = self.clone();
+                        let path = vfs_path.join(&fname);
+                        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                            rt.spawn(async move {
+                                let _ = sup.trigger_canary_tripwire(&tab_id, &path).await;
+                            });
                         }
-                        offset += std::mem::size_of::<libc::inotify_event>() + name_len;
                     }
                 }
 
                 std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-
-            unsafe {
-                libc::close(inotify_fd);
             }
         });
     }
@@ -451,71 +389,11 @@ fn sanitize_tab_id(tab_id: &str) -> anyhow::Result<&str> {
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains('\0')
-        || !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
     {
         anyhow::bail!("Invalid or unsafe sandbox tab_id: '{}'", tab_id);
     }
     Ok(trimmed)
-}
-
-#[cfg(target_os = "linux")]
-unsafe fn apply_landlock_fence(allow_rw_rootfs: Option<&std::ffi::CStr>) {
-    #[repr(C)]
-    struct LandlockRulesetAttr {
-        handled_access_fs: u64,
-    }
-    #[repr(C)]
-    struct LandlockPathBeneathAttr {
-        allowed_access: u64,
-        parent_fd: i32,
-    }
-
-    const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
-    const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
-    const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
-    const LANDLOCK_RULE_PATH_BENEATH: libc::c_uint = 1;
-    const ACCESS_FS_READ: u64 = (1 << 2) | (1 << 3); // READ_FILE | READ_DIR
-    const ACCESS_FS_RW: u64 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 9);
-
-    let attr = LandlockRulesetAttr {
-        handled_access_fs: ACCESS_FS_RW,
-    };
-    let ruleset_fd = libc::syscall(
-        SYS_LANDLOCK_CREATE_RULESET,
-        &attr as *const LandlockRulesetAttr,
-        std::mem::size_of::<LandlockRulesetAttr>(),
-        0 as libc::c_uint,
-    ) as i32;
-    if ruleset_fd < 0 {
-        return;
-    }
-
-    let allow_path = |c_path: &std::ffi::CStr, access: u64| {
-        let fd = libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
-        if fd >= 0 {
-            let rule = LandlockPathBeneathAttr {
-                allowed_access: access,
-                parent_fd: fd,
-            };
-            let _ = libc::syscall(
-                SYS_LANDLOCK_ADD_RULE,
-                ruleset_fd,
-                LANDLOCK_RULE_PATH_BENEATH,
-                &rule as *const LandlockPathBeneathAttr,
-                0 as libc::c_uint,
-            );
-            libc::close(fd);
-        }
-    };
-
-    if let Some(p) = allow_rw_rootfs {
-        allow_path(p, ACCESS_FS_RW);
-    }
-    allow_path(c"/usr", ACCESS_FS_READ);
-    allow_path(c"/lib", ACCESS_FS_READ);
-    allow_path(c"/lib64", ACCESS_FS_READ);
-    allow_path(c"/etc/ssl", ACCESS_FS_READ);
-
-    let _ = libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0 as libc::c_uint);
-    libc::close(ruleset_fd);
 }

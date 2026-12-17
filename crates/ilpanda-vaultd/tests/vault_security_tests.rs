@@ -28,8 +28,14 @@ async fn test_vault_user_action_token_gating() {
     };
     let req_bytes = serde_json::to_vec(&unauthorized_req).unwrap();
     let resp = VaultServer::handle_client_request(
-        &req_bytes, creds.clone(), tokens.clone(), &storage_file, failed.clone(), last_fail.clone(),
-    ).await;
+        &req_bytes,
+        creds.clone(),
+        tokens.clone(),
+        &storage_file,
+        failed.clone(),
+        last_fail.clone(),
+    )
+    .await;
 
     assert!(matches!(resp, VaultResponse::AccessDenied(_)));
 
@@ -37,8 +43,14 @@ async fn test_vault_user_action_token_gating() {
     let gen_req = VaultRequest::GenerateUserActionToken;
     let gen_bytes = serde_json::to_vec(&gen_req).unwrap();
     let gen_resp = VaultServer::handle_client_request(
-        &gen_bytes, creds.clone(), tokens.clone(), &storage_file, failed.clone(), last_fail.clone(),
-    ).await;
+        &gen_bytes,
+        creds.clone(),
+        tokens.clone(),
+        &storage_file,
+        failed.clone(),
+        last_fail.clone(),
+    )
+    .await;
 
     let valid_token = match gen_resp {
         VaultResponse::TokenGenerated(t) => t,
@@ -52,8 +64,14 @@ async fn test_vault_user_action_token_gating() {
     };
     let store_bytes = serde_json::to_vec(&authorized_store).unwrap();
     let store_resp = VaultServer::handle_client_request(
-        &store_bytes, creds.clone(), tokens.clone(), &storage_file, failed.clone(), last_fail.clone(),
-    ).await;
+        &store_bytes,
+        creds.clone(),
+        tokens.clone(),
+        &storage_file,
+        failed.clone(),
+        last_fail.clone(),
+    )
+    .await;
     assert!(matches!(store_resp, VaultResponse::Success));
 
     // 4. Token is single-use; reusing it must fail
@@ -63,16 +81,28 @@ async fn test_vault_user_action_token_gating() {
     };
     let reuse_bytes = serde_json::to_vec(&reuse_req).unwrap();
     let reuse_resp = VaultServer::handle_client_request(
-        &reuse_bytes, creds.clone(), tokens.clone(), &storage_file, failed.clone(), last_fail.clone(),
-    ).await;
+        &reuse_bytes,
+        creds.clone(),
+        tokens.clone(),
+        &storage_file,
+        failed.clone(),
+        last_fail.clone(),
+    )
+    .await;
     assert!(matches!(reuse_resp, VaultResponse::AccessDenied(_)));
 
     // 5. Generate fresh token to retrieve credential
     let gen_req2 = VaultRequest::GenerateUserActionToken;
     let gen_bytes2 = serde_json::to_vec(&gen_req2).unwrap();
     let gen_resp2 = VaultServer::handle_client_request(
-        &gen_bytes2, creds.clone(), tokens.clone(), &storage_file, failed.clone(), last_fail.clone(),
-    ).await;
+        &gen_bytes2,
+        creds.clone(),
+        tokens.clone(),
+        &storage_file,
+        failed.clone(),
+        last_fail.clone(),
+    )
+    .await;
     let valid_token2 = match gen_resp2 {
         VaultResponse::TokenGenerated(t) => t,
         _ => panic!("Expected token generated"),
@@ -84,8 +114,14 @@ async fn test_vault_user_action_token_gating() {
     };
     let get_bytes = serde_json::to_vec(&get_req).unwrap();
     let get_resp = VaultServer::handle_client_request(
-        &get_bytes, creds.clone(), tokens.clone(), &storage_file, failed.clone(), last_fail.clone(),
-    ).await;
+        &get_bytes,
+        creds.clone(),
+        tokens.clone(),
+        &storage_file,
+        failed.clone(),
+        last_fail.clone(),
+    )
+    .await;
 
     match get_resp {
         VaultResponse::CredentialFound(Some(found)) => {

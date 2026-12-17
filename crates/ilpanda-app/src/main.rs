@@ -21,11 +21,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
-    if args.iter().any(|a| a == "--test-suite" || a == "--run-master-tests") {
+    if args
+        .iter()
+        .any(|a| a == "--test-suite" || a == "--run-master-tests")
+    {
         println!("🐼 ===================================================================");
         println!("🐼 Executing IlPanda Must Master Verification & Security Test Suite");
         println!("🐼 ===================================================================");
@@ -128,16 +131,37 @@ async fn main() -> anyhow::Result<()> {
     let ext_mgr = MustExtensionManager::new(extensions_dir.clone());
     let exts = ext_mgr.list_extensions();
 
-    let cli_url = args
-        .iter()
-        .skip(1)
-        .find(|a| !a.starts_with('-'))
-        .map(|s| s.as_str());
-    let initial_url = match cli_url {
-        Some(u) => u,
-        None if cfg.general.show_profile_picker_on_startup => "panda://welcome",
-        None => cfg.general.homepage_url.as_str(),
-    };
+    let mut app_url: Option<String> = None;
+    let mut app_name: Option<String> = None;
+    let mut pos_url: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        let a = &args[i];
+        if let Some(v) = a.strip_prefix("--app=") {
+            app_url = Some(v.to_string());
+        } else if a == "--app" && i + 1 < args.len() {
+            i += 1;
+            app_url = Some(args[i].clone());
+        } else if let Some(v) = a.strip_prefix("--app-name=") {
+            app_name = Some(v.to_string());
+        } else if a == "--app-name" && i + 1 < args.len() {
+            i += 1;
+            app_name = Some(args[i].clone());
+        } else if a.starts_with("--container=") {
+            // Container flag reserved for isolated WebApp process context
+        } else if !a.starts_with('-') && pos_url.is_none() {
+            pos_url = Some(a.clone());
+        }
+        i += 1;
+    }
+
+    let webapp_mode = app_url.map(|u| (MustEngine::normalize_and_route_url(&u), app_name));
+    let has_explicit_url = pos_url.is_some();
+    let initial_url = webapp_mode
+        .as_ref()
+        .map(|(u, _)| u.as_str())
+        .or(pos_url.as_deref())
+        .unwrap_or(cfg.general.homepage_url.as_str());
     let routed_url = MustEngine::normalize_and_route_url(initial_url);
 
     let html_to_render = if routed_url.starts_with("panda://") {
@@ -149,22 +173,31 @@ async fn main() -> anyhow::Result<()> {
         );
         InternalPagesRenderer::render_must_browser_shell(
             &cfg.appearance.tab_layout,
-            "IlPanda Browser",
+            "IlPanda",
             &routed_url,
             &theme,
         )
     };
 
+    let win_title = webapp_mode
+        .as_ref()
+        .and_then(|(_, n)| n.as_deref())
+        .unwrap_or("IlPanda")
+        .to_string();
     let ran_gui = GuiRunner::try_run_gtk_window(
-        "IlPanda",
+        &win_title,
         &html_to_render,
         &routed_url,
+        has_explicit_url,
+        webapp_mode,
         cfg,
         config_path,
         extensions_dir,
     );
     if !ran_gui {
-        println!("🐼 Running in headless background event loop mode (Press Ctrl+C to terminate)...");
+        println!(
+            "🐼 Running in headless background event loop mode (Press Ctrl+C to terminate)..."
+        );
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 println!("🐼 IlPanda Browser shutdown signal received. Exiting gracefully.");
@@ -201,8 +234,34 @@ pub async fn run_full_master_test_suite() -> anyhow::Result<()> {
     Ok(())
 }
 
+struct SelfTestTempDir {
+    path: PathBuf,
+}
+
+impl SelfTestTempDir {
+    fn new() -> anyhow::Result<Self> {
+        let mut rnd = [0u8; 8];
+        let _ = ilpanda_core::crypto::try_generate_random_bytes(&mut rnd);
+        let hex: String = rnd.iter().map(|b| format!("{:02x}", b)).collect();
+        let path =
+            std::env::temp_dir().join(format!("ilpanda-selftest-{}-{}", std::process::id(), hex));
+        std::fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for SelfTestTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
 async fn test_security_audit_and_sandbox_escape() -> anyhow::Result<()> {
-    let tmp_dir = tempfile::tempdir()?;
+    let tmp_dir = SelfTestTempDir::new()?;
     let supervisor = SandboxSupervisor::new(tmp_dir.path().to_path_buf());
 
     let tab_id = "test-tab-rogue-01";
@@ -230,7 +289,9 @@ async fn test_security_audit_and_sandbox_escape() -> anyhow::Result<()> {
 
     let base_prof_dir = tmp_dir.path().join("profiles_test");
     let prof_mgr = ProfileManager::new(base_prof_dir);
-    prof_mgr.unlock_profile("alice", "alice_secret_pass").await?;
+    prof_mgr
+        .unlock_profile("alice", "alice_secret_pass")
+        .await?;
     prof_mgr
         .save_encrypted_file("alice", "wallet_backup.txt", b"ALICE_CONFIDENTIAL_DATA")
         .await?;
@@ -246,8 +307,14 @@ async fn test_security_audit_and_sandbox_escape() -> anyhow::Result<()> {
     let failed = Arc::new(RwLock::new(0));
     let last_fail = Arc::new(RwLock::new(Instant::now()));
 
-    assert!(VaultServer::constant_time_compare("exact_match_token", "exact_match_token"));
-    assert!(!VaultServer::constant_time_compare("exact_match_token", "wrong_match_token"));
+    assert!(VaultServer::constant_time_compare(
+        "exact_match_token",
+        "exact_match_token"
+    ));
+    assert!(!VaultServer::constant_time_compare(
+        "exact_match_token",
+        "wrong_match_token"
+    ));
 
     let bad_req = VaultRequest::StoreCredential {
         user_action_token: "invalid".to_string(),
@@ -276,7 +343,7 @@ async fn test_security_audit_and_sandbox_escape() -> anyhow::Result<()> {
 }
 
 async fn test_functional_profiles_permissions_webapps_updater() -> anyhow::Result<()> {
-    let tmp_dir = tempfile::tempdir()?;
+    let tmp_dir = SelfTestTempDir::new()?;
     let master_cfg = MasterConfig::default();
     let prof_mgr = ProfileManager::new(tmp_dir.path().join("prof_data"));
 
@@ -287,13 +354,25 @@ async fn test_functional_profiles_permissions_webapps_updater() -> anyhow::Resul
     modified_b.appearance.theme_mode = ThemeMode::StaticBambooGreen;
     prof_mgr.save_profile_config_override("prof_b", &modified_b)?;
 
-    let cow_cfg_b =
-        prof_mgr.get_profile_config("prof_b", ProfileSharingMode::IsolatedCopyOnWrite, &master_cfg);
-    assert_eq!(cow_cfg_b.appearance.theme_mode, ThemeMode::StaticBambooGreen);
+    let cow_cfg_b = prof_mgr.get_profile_config(
+        "prof_b",
+        ProfileSharingMode::IsolatedCopyOnWrite,
+        &master_cfg,
+    );
+    assert_eq!(
+        cow_cfg_b.appearance.theme_mode,
+        ThemeMode::StaticBambooGreen
+    );
 
-    let cow_cfg_a =
-        prof_mgr.get_profile_config("prof_a", ProfileSharingMode::IsolatedCopyOnWrite, &master_cfg);
-    assert_eq!(cow_cfg_a.appearance.theme_mode, master_cfg.appearance.theme_mode);
+    let cow_cfg_a = prof_mgr.get_profile_config(
+        "prof_a",
+        ProfileSharingMode::IsolatedCopyOnWrite,
+        &master_cfg,
+    );
+    assert_eq!(
+        cow_cfg_a.appearance.theme_mode,
+        master_cfg.appearance.theme_mode
+    );
 
     let interceptor = PermissionInterceptor::new();
     interceptor
@@ -304,20 +383,26 @@ async fn test_functional_profiles_permissions_webapps_updater() -> anyhow::Resul
             Some("tab_123".to_string()),
         )
         .await;
-    assert!(interceptor
-        .check_permission("ext_translator", PermissionType::Clipboard, Some("tab_123"))
-        .await);
-    assert!(!interceptor
-        .check_permission("ext_translator", PermissionType::Clipboard, Some("tab_999"))
-        .await);
+    assert!(
+        interceptor
+            .check_permission("ext_translator", PermissionType::Clipboard, Some("tab_123"))
+            .await
+    );
+    assert!(
+        !interceptor
+            .check_permission("ext_translator", PermissionType::Clipboard, Some("tab_999"))
+            .await
+    );
     assert_eq!(
         PermissionInterceptor::generate_mock_response(PermissionType::Clipboard).mock_value,
         ""
     );
     interceptor.on_tab_closed("tab_123").await;
-    assert!(!interceptor
-        .check_permission("ext_translator", PermissionType::Clipboard, Some("tab_123"))
-        .await);
+    assert!(
+        !interceptor
+            .check_permission("ext_translator", PermissionType::Clipboard, Some("tab_123"))
+            .await
+    );
 
     let synthetic_manifest = WebAppManager::create_synthetic_manifest(
         "https://web.whatsapp.com",
@@ -351,7 +436,8 @@ async fn test_ui_aesthetic_must_and_kofi() -> anyhow::Result<()> {
     assert_eq!(default_config.appearance.tab_layout, TabLayout::Vertical);
     assert_eq!(default_config.appearance.theme_mode, ThemeMode::Adaptive);
 
-    let theme = AdaptiveChromaticEngine::resolve_theme(&ThemeMode::Adaptive, RgbColor::new(222, 88, 51));
+    let theme =
+        AdaptiveChromaticEngine::resolve_theme(&ThemeMode::Adaptive, RgbColor::new(222, 88, 51));
     let gtk_css = theme.generate_gtk_css();
     assert!(gtk_css.contains(".must-sidebar"));
     assert!(gtk_css.contains(".must-viewport-frame"));
@@ -361,20 +447,23 @@ async fn test_ui_aesthetic_must_and_kofi() -> anyhow::Result<()> {
     assert!(about_html.contains("io.github.d4ruerk.IlPanda"));
     assert!(about_html.contains("d4ruerk"));
     assert!(about_html.contains("GNU GPL v3.0"));
+    assert!(about_html.contains("WebKit2GTK (transitorio"));
 
     let newtab_html = InternalPagesRenderer::render_page("panda://newtab");
     assert!(newtab_html.contains("STATISTICHE"));
     assert!(newtab_html.contains("Indicatori &amp; annunci bloccati"));
-    assert!(newtab_html.contains("Foto di "));
+    assert!(newtab_html.contains("Zero Egress"));
+    assert!(!newtab_html.contains("images.unsplash.com"));
     assert!(!newtab_html.contains("https://duckduckgo.com"));
 
     let settings_html = InternalPagesRenderer::render_page("panda://settings");
     assert!(settings_html.contains("https://ko-fi.com/d4ruerk"));
-    assert!(settings_html.contains("Come iniziare"));
+    assert!(settings_html.contains("Generale"));
     assert!(settings_html.contains("Motore di ricerca"));
     assert!(settings_html.contains("Cerca nelle impostazioni"));
     assert!(settings_html.contains("Privacy"));
-    assert!(settings_html.contains("Cassaforte Password"));
+    assert!(settings_html.contains("Cassaforte"));
+    assert!(settings_html.contains("AdBlock"));
 
     let profiles_html = InternalPagesRenderer::render_page("panda://profiles");
     assert!(profiles_html.contains("Nessun profilo utente salvato"));
@@ -411,7 +500,7 @@ async fn test_ui_aesthetic_must_and_kofi() -> anyhow::Result<()> {
 }
 
 async fn test_must_shield_native_and_updater() -> anyhow::Result<()> {
-    let tmp_dir = tempfile::tempdir()?;
+    let tmp_dir = SelfTestTempDir::new()?;
     let prof_mgr = ProfileManager::new(tmp_dir.path().to_path_buf());
 
     let exts = prof_mgr.get_installed_extensions().await;
@@ -464,7 +553,7 @@ async fn test_must_and_extensions() -> anyhow::Result<()> {
     let c2 = OriginSiteIsolator::container_id_for("Work", "https://github.com/d4ruerk");
     assert_ne!(c1, c2);
 
-    let tmp_dir = tempfile::tempdir()?;
+    let tmp_dir = SelfTestTempDir::new()?;
     let ext_dir = tmp_dir.path().join("unpacked_ext");
     std::fs::create_dir_all(&ext_dir)?;
     std::fs::write(
@@ -487,7 +576,7 @@ async fn test_must_and_extensions() -> anyhow::Result<()> {
 }
 
 async fn test_gdpr_shredding_and_resource_optimization() -> anyhow::Result<()> {
-    let tmp_dir = tempfile::tempdir()?;
+    let tmp_dir = SelfTestTempDir::new()?;
 
     let export_dir = tmp_dir.path().join("gdpr_export");
     let user_data = ExportableUserData {
@@ -517,7 +606,12 @@ async fn test_gdpr_shredding_and_resource_optimization() -> anyhow::Result<()> {
 
     let efficiency_mgr = MustMemoryManager::new(Duration::from_millis(50));
     let mut tabs = vec![
-        MustTab::new("tab_active", "Active Tab", "https://news.ycombinator.com", "Personal"),
+        MustTab::new(
+            "tab_active",
+            "Active Tab",
+            "https://news.ycombinator.com",
+            "Personal",
+        ),
         MustTab {
             id: "tab_idle".to_string(),
             title: "Old Idle Tab".to_string(),

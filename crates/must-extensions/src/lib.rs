@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Must Extensions Runtime (Pure Rust)
 //!
 //! Native support for both Chrome (.crx MV2/MV3) and Firefox (.xpi WebExtensions):
@@ -187,9 +189,9 @@ impl MustExtensionManager {
                 id.clone(),
                 InstalledExtension {
                     id,
-                    name: "Must Shield".to_string(),
+                    name: "AdBlock".to_string(),
                     version: "1.0.0".to_string(),
-                    description: "Circuito proprietario Must per blocco annunci, tracker e filtri cosmetici (GNU GPL v3.0).".to_string(),
+                    description: "Motore AdBlock nativo per blocco annunci, tracker e filtri cosmetici (GNU GPL v3.0).".to_string(),
                     manifest_version: 3,
                     source: ExtensionSource::NativeSystem,
                     enabled: true,
@@ -231,7 +233,11 @@ impl MustExtensionManager {
 
     pub fn list_extensions(&self) -> Vec<InstalledExtension> {
         let mut list: Vec<InstalledExtension> = self.extensions.values().cloned().collect();
-        list.sort_by(|a, b| b.immutable.cmp(&a.immutable).then_with(|| a.name.cmp(&b.name)));
+        list.sort_by(|a, b| {
+            b.immutable
+                .cmp(&a.immutable)
+                .then_with(|| a.name.cmp(&b.name))
+        });
         list
     }
 
@@ -243,8 +249,10 @@ impl MustExtensionManager {
                 if bytes.len() < 16 {
                     anyhow::bail!("Truncated CRX2 header");
                 }
-                let pubkey_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
-                let sig_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+                let pubkey_len =
+                    u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+                let sig_len =
+                    u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
                 let offset = 16usize
                     .checked_add(pubkey_len)
                     .and_then(|v| v.checked_add(sig_len))
@@ -254,7 +262,8 @@ impl MustExtensionManager {
                 }
                 return Ok((ExtensionPackageFormat::Crx2, &bytes[offset..]));
             } else if version == 3 {
-                let header_size = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+                let header_size =
+                    u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
                 let offset = 12usize
                     .checked_add(header_size)
                     .ok_or_else(|| anyhow::anyhow!("CRX3 header length overflow"))?;
@@ -269,7 +278,9 @@ impl MustExtensionManager {
         if bytes.len() >= 4 && &bytes[0..2] == b"PK" {
             return Ok((ExtensionPackageFormat::ZipXpi, bytes));
         }
-        anyhow::bail!("Unsupported extension package format (expected Chrome .crx or Firefox .xpi ZIP)")
+        anyhow::bail!(
+            "Unsupported extension package format (expected Chrome .crx or Firefox .xpi ZIP)"
+        )
     }
 
     /// Installs a Chrome (.crx), Firefox (.xpi), or unpacked extension directory
@@ -284,16 +295,26 @@ impl MustExtensionManager {
             let ext_id = derive_extension_id(&manifest, path.to_string_lossy().as_bytes());
             let target_dir = self.extensions_root.join(&ext_id);
             copy_dir_recursive(path, &target_dir)?;
-            return self.register_installed(ext_id, manifest, ExtensionSource::Unpacked, target_dir);
+            return self.register_installed(
+                ext_id,
+                manifest,
+                ExtensionSource::Unpacked,
+                target_dir,
+            );
         }
 
         let raw_bytes = fs::read(path)?;
         if raw_bytes.len() > MAX_PACKAGE_BYTES {
-            anyhow::bail!("Extension package exceeds maximum allowed size ({} MB)", MAX_PACKAGE_BYTES / (1024 * 1024));
+            anyhow::bail!(
+                "Extension package exceeds maximum allowed size ({} MB)",
+                MAX_PACKAGE_BYTES / (1024 * 1024)
+            );
         }
         let (fmt, zip_slice) = Self::detect_format(&raw_bytes)?;
         let source = match fmt {
-            ExtensionPackageFormat::Crx2 | ExtensionPackageFormat::Crx3 => ExtensionSource::ChromeCrx,
+            ExtensionPackageFormat::Crx2 | ExtensionPackageFormat::Crx3 => {
+                ExtensionSource::ChromeCrx
+            }
             ExtensionPackageFormat::ZipXpi => {
                 if path
                     .extension()
@@ -345,7 +366,8 @@ impl MustExtensionManager {
         let mut perms = manifest.permissions.clone();
         perms.extend(manifest.host_permissions.clone());
 
-        let locale_messages = load_locale_messages(&install_dir, manifest.default_locale.as_deref());
+        let locale_messages =
+            load_locale_messages(&install_dir, manifest.default_locale.as_deref());
         let resolved_name = resolve_msg_placeholder(&manifest.name, &locale_messages);
         let raw_desc = manifest
             .description
@@ -385,7 +407,10 @@ impl MustExtensionManager {
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("Extension '{}' not found", id))?;
         if ext.immutable && !enabled {
-            anyhow::bail!("System extension '{}' is protected and cannot be disabled", id);
+            anyhow::bail!(
+                "System extension '{}' is protected and cannot be disabled",
+                id
+            );
         }
         ext.enabled = enabled;
         self.persist_registry()?;
@@ -393,9 +418,16 @@ impl MustExtensionManager {
     }
 
     pub fn uninstall(&mut self, id: &str) -> anyhow::Result<()> {
-        let is_immutable = self.extensions.get(id).map(|e| e.immutable).unwrap_or(false);
+        let is_immutable = self
+            .extensions
+            .get(id)
+            .map(|e| e.immutable)
+            .unwrap_or(false);
         if is_immutable {
-            anyhow::bail!("System extension '{}' is immutable and cannot be uninstalled", id);
+            anyhow::bail!(
+                "System extension '{}' is immutable and cannot be uninstalled",
+                id
+            );
         }
         if let Some(ext) = self.extensions.remove(id) {
             if ext.install_dir.exists() {
@@ -465,11 +497,16 @@ impl MustExtensionManager {
 
     /// Generates an isolated unified `chrome.*` & `browser.*` WebExtension compatibility factory.
     pub fn generate_webext_polyfill_js(ext: &InstalledExtension) -> String {
-        let ext_id_json = serde_json::to_string(&ext.id).unwrap_or_else(|_| "\"must-ext\"".to_string());
-        let ext_name_json = serde_json::to_string(&ext.name).unwrap_or_else(|_| "\"Extension\"".to_string());
-        let ext_ver_json = serde_json::to_string(&ext.version).unwrap_or_else(|_| "\"1.0.0\"".to_string());
-        let msgs_json = serde_json::to_string(&ext.locale_messages).unwrap_or_else(|_| "{}".to_string());
-        let perms_json = serde_json::to_string(&ext.permissions).unwrap_or_else(|_| "[]".to_string());
+        let ext_id_json =
+            serde_json::to_string(&ext.id).unwrap_or_else(|_| "\"must-ext\"".to_string());
+        let ext_name_json =
+            serde_json::to_string(&ext.name).unwrap_or_else(|_| "\"Extension\"".to_string());
+        let ext_ver_json =
+            serde_json::to_string(&ext.version).unwrap_or_else(|_| "\"1.0.0\"".to_string());
+        let msgs_json =
+            serde_json::to_string(&ext.locale_messages).unwrap_or_else(|_| "{}".to_string());
+        let perms_json =
+            serde_json::to_string(&ext.permissions).unwrap_or_else(|_| "[]".to_string());
 
         format!(
             r#"/* Must WebExtension Isolated Runtime (Chrome MV2/MV3 + Firefox WebExtensions) */
@@ -628,7 +665,10 @@ function __mustCreateWebExtApi() {{
             let mut ext_js_end: Vec<(String, bool)> = Vec::new();
 
             for rule in &ext.content_scripts {
-                let matched = rule.matches.iter().any(|pat| matches_url_pattern(pat, target_url));
+                let matched = rule
+                    .matches
+                    .iter()
+                    .any(|pat| matches_url_pattern(pat, target_url));
                 let excluded = rule
                     .exclude_matches
                     .iter()
@@ -673,7 +713,10 @@ function __mustCreateWebExtApi() {{
                 bundle.matched_extensions.push(ext.id.clone());
                 let polyfill = Self::generate_webext_polyfill_js(ext);
                 if ext_js_start.is_empty() {
-                    let init_only = format!("(function(){{\n{}\n__mustCreateWebExtApi();\n}})();", polyfill);
+                    let init_only = format!(
+                        "(function(){{\n{}\n__mustCreateWebExtApi();\n}})();",
+                        polyfill
+                    );
                     bundle.js_document_start.push(init_only);
                     bundle.js_start_all_frames.push(false);
                 } else {
@@ -701,7 +744,10 @@ function __mustCreateWebExtApi() {{
     }
 }
 
-fn load_locale_messages(install_dir: &Path, default_locale: Option<&str>) -> HashMap<String, String> {
+fn load_locale_messages(
+    install_dir: &Path,
+    default_locale: Option<&str>,
+) -> HashMap<String, String> {
     let mut candidates: Vec<&str> = vec!["it"];
     if let Some(def) = default_locale {
         if !def.trim().is_empty() {
@@ -713,9 +759,13 @@ fn load_locale_messages(install_dir: &Path, default_locale: Option<&str>) -> Has
 
     for loc in candidates {
         if let Ok(safe_loc) = sanitize_relative_path(loc) {
-            let msg_path = install_dir.join("_locales").join(safe_loc).join("messages.json");
+            let msg_path = install_dir
+                .join("_locales")
+                .join(safe_loc)
+                .join("messages.json");
             if let Ok(raw) = fs::read_to_string(msg_path) {
-                if let Ok(parsed) = serde_json::from_str::<HashMap<String, serde_json::Value>>(&raw) {
+                if let Ok(parsed) = serde_json::from_str::<HashMap<String, serde_json::Value>>(&raw)
+                {
                     let mut map = HashMap::new();
                     for (k, v) in parsed {
                         if let Some(m) = v.get("message").and_then(|m| m.as_str()) {
@@ -928,7 +978,13 @@ fn derive_extension_id(manifest: &ExtensionManifest, raw_bytes: &[u8]) -> String
     {
         return gecko_id
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '-' | '_') { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
     }
 
@@ -1017,15 +1073,33 @@ fn extract_zip_entries(data: &[u8]) -> anyhow::Result<HashMap<String, Vec<u8>>> 
             anyhow::bail!("Invalid ZIP Central Directory header");
         }
         let method = u16::from_le_bytes([data[pos + 10], data[pos + 11]]);
-        let comp_size = u32::from_le_bytes([data[pos + 20], data[pos + 21], data[pos + 22], data[pos + 23]]) as usize;
-        let uncomp_size = u32::from_le_bytes([data[pos + 24], data[pos + 25], data[pos + 26], data[pos + 27]]) as usize;
+        let comp_size = u32::from_le_bytes([
+            data[pos + 20],
+            data[pos + 21],
+            data[pos + 22],
+            data[pos + 23],
+        ]) as usize;
+        let uncomp_size = u32::from_le_bytes([
+            data[pos + 24],
+            data[pos + 25],
+            data[pos + 26],
+            data[pos + 27],
+        ]) as usize;
         let name_len = u16::from_le_bytes([data[pos + 28], data[pos + 29]]) as usize;
         let extra_len = u16::from_le_bytes([data[pos + 30], data[pos + 31]]) as usize;
         let comment_len = u16::from_le_bytes([data[pos + 32], data[pos + 33]]) as usize;
-        let local_offset = u32::from_le_bytes([data[pos + 42], data[pos + 43], data[pos + 44], data[pos + 45]]) as usize;
+        let local_offset = u32::from_le_bytes([
+            data[pos + 42],
+            data[pos + 43],
+            data[pos + 44],
+            data[pos + 45],
+        ]) as usize;
 
         if uncomp_size > MAX_SINGLE_FILE_BYTES {
-            anyhow::bail!("ZIP entry exceeds maximum single-file size ({} MB)", MAX_SINGLE_FILE_BYTES / (1024 * 1024));
+            anyhow::bail!(
+                "ZIP entry exceeds maximum single-file size ({} MB)",
+                MAX_SINGLE_FILE_BYTES / (1024 * 1024)
+            );
         }
 
         if pos + 46 + name_len > data.len() {
@@ -1039,11 +1113,14 @@ fn extract_zip_entries(data: &[u8]) -> anyhow::Result<HashMap<String, Vec<u8>>> 
         }
         let _ = sanitize_relative_path(&name)?;
 
-        if local_offset + 30 > data.len() || &data[local_offset..local_offset + 4] != b"PK\x03\x04" {
+        if local_offset + 30 > data.len() || &data[local_offset..local_offset + 4] != b"PK\x03\x04"
+        {
             anyhow::bail!("Invalid ZIP local file header for {}", name);
         }
-        let l_name_len = u16::from_le_bytes([data[local_offset + 26], data[local_offset + 27]]) as usize;
-        let l_extra_len = u16::from_le_bytes([data[local_offset + 28], data[local_offset + 29]]) as usize;
+        let l_name_len =
+            u16::from_le_bytes([data[local_offset + 26], data[local_offset + 27]]) as usize;
+        let l_extra_len =
+            u16::from_le_bytes([data[local_offset + 28], data[local_offset + 29]]) as usize;
         let data_start = local_offset + 30 + l_name_len + l_extra_len;
         let data_end = data_start
             .checked_add(comp_size)
@@ -1085,7 +1162,12 @@ fn inflate_raw(src: &[u8], max_out: usize) -> anyhow::Result<Vec<u8>> {
     }
     impl<'a> BitReader<'a> {
         fn new(data: &'a [u8]) -> Self {
-            Self { data, byte_pos: 0, bit_buf: 0, bit_cnt: 0 }
+            Self {
+                data,
+                byte_pos: 0,
+                bit_buf: 0,
+                bit_cnt: 0,
+            }
         }
         fn ensure(&mut self, n: u8) -> anyhow::Result<()> {
             while self.bit_cnt < n {
@@ -1185,7 +1267,9 @@ fn inflate_raw(src: &[u8], max_out: usize) -> anyhow::Result<Vec<u8>> {
         0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
         13, 13,
     ];
-    const CL_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+    const CL_ORDER: [usize; 19] = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
 
     let mut br = BitReader::new(src);
     let mut out = Vec::new();
@@ -1232,7 +1316,9 @@ fn inflate_raw(src: &[u8], max_out: usize) -> anyhow::Result<Vec<u8>> {
                         if sym < 16 {
                             lengths.push(sym as u8);
                         } else if sym == 16 {
-                            let prev = *lengths.last().ok_or_else(|| anyhow::anyhow!("Invalid repeat"))?;
+                            let prev = *lengths
+                                .last()
+                                .ok_or_else(|| anyhow::anyhow!("Invalid repeat"))?;
                             let rep = br.read_bits(2)? as usize + 3;
                             lengths.extend(std::iter::repeat_n(prev, rep));
                         } else if sym == 17 {
@@ -1263,12 +1349,14 @@ fn inflate_raw(src: &[u8], max_out: usize) -> anyhow::Result<Vec<u8>> {
                         if idx >= LEN_BASE.len() {
                             anyhow::bail!("Invalid length symbol");
                         }
-                        let length = LEN_BASE[idx] as usize + br.read_bits(LEN_EXTRA[idx])? as usize;
+                        let length =
+                            LEN_BASE[idx] as usize + br.read_bits(LEN_EXTRA[idx])? as usize;
                         let d_sym = dist_tree.decode(&mut br)? as usize;
                         if d_sym >= DIST_BASE.len() {
                             anyhow::bail!("Invalid distance symbol");
                         }
-                        let dist = DIST_BASE[d_sym] as usize + br.read_bits(DIST_EXTRA[d_sym])? as usize;
+                        let dist =
+                            DIST_BASE[d_sym] as usize + br.read_bits(DIST_EXTRA[d_sym])? as usize;
                         if dist == 0 || dist > out.len() {
                             anyhow::bail!("Invalid deflate back-reference distance");
                         }

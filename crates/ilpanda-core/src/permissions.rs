@@ -206,7 +206,9 @@ impl PermissionInterceptor {
         }
     }
 
-    pub fn load_disk_sync(path: &Path) -> HashMap<String, HashMap<PermissionType, PermissionState>> {
+    pub fn load_disk_sync(
+        path: &Path,
+    ) -> HashMap<String, HashMap<PermissionType, PermissionState>> {
         if let Ok(raw) = std::fs::read_to_string(path) {
             if let Ok(db) = serde_json::from_str::<DiskPermissionDb>(&raw) {
                 return db.subjects;
@@ -296,7 +298,9 @@ impl PermissionInterceptor {
                                 entry.used_once = true;
                                 Some(PermissionDecision::Allow)
                             } else {
-                                Some(PermissionDecision::SimulateFake(Self::generate_mock_response(permission)))
+                                Some(PermissionDecision::SimulateFake(
+                                    Self::generate_mock_response(permission),
+                                ))
                             }
                         }
                         PermissionState::TemporarySession => Some(PermissionDecision::Allow),
@@ -345,8 +349,12 @@ impl PermissionInterceptor {
 
         let granted = matches!(decision, PermissionDecision::Allow);
         let details = match &decision {
-            PermissionDecision::Allow => format!("Permission {:?} allowed for {}", permission, subject),
-            PermissionDecision::Deny => format!("Permission {:?} denied for {}", permission, subject),
+            PermissionDecision::Allow => {
+                format!("Permission {:?} allowed for {}", permission, subject)
+            }
+            PermissionDecision::Deny => {
+                format!("Permission {:?} denied for {}", permission, subject)
+            }
             PermissionDecision::SimulateFake(m) => format!(
                 "Permission {:?} simulated with benign fake data ({}) for {}",
                 permission, m.data_type, subject
@@ -372,7 +380,8 @@ impl PermissionInterceptor {
         current_tab_id: Option<&str>,
     ) -> bool {
         matches!(
-            self.evaluate_permission(subject, permission, current_tab_id).await,
+            self.evaluate_permission(subject, permission, current_tab_id)
+                .await,
             PermissionDecision::Allow
         )
     }
@@ -406,7 +415,9 @@ impl PermissionInterceptor {
                 data_type: "array".to_string(),
                 mock_value: "[]".to_string(),
             },
-            PermissionType::CameraMicrophone | PermissionType::Camera | PermissionType::Microphone => MockResponse {
+            PermissionType::CameraMicrophone
+            | PermissionType::Camera
+            | PermissionType::Microphone => MockResponse {
                 success: false,
                 data_type: "boolean".to_string(),
                 mock_value: "false".to_string(),
@@ -414,7 +425,8 @@ impl PermissionInterceptor {
             PermissionType::Geolocation => MockResponse {
                 success: true,
                 data_type: "coordinates".to_string(),
-                mock_value: "{\"latitude\":41.9028,\"longitude\":12.4964,\"accuracy\":2500}".to_string(),
+                mock_value: "{\"latitude\":41.9028,\"longitude\":12.4964,\"accuracy\":2500}"
+                    .to_string(),
             },
             PermissionType::Sensors => MockResponse {
                 success: true,
@@ -440,7 +452,9 @@ impl PermissionInterceptor {
     }
 
     /// Generates non-breaking JS shim enforcing the subject's permission states inside WebKit
-    pub fn generate_permission_enforcement_js(perms: &HashMap<PermissionType, PermissionState>) -> String {
+    pub fn generate_permission_enforcement_js(
+        perms: &HashMap<PermissionType, PermissionState>,
+    ) -> String {
         let state_of = |p: PermissionType| -> &str {
             perms.get(&p).map(|s| s.key()).unwrap_or("simulated_fake")
         };

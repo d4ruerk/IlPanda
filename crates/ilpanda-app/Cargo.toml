@@ -10,6 +10,9 @@ name = "ilpanda"
 path = "src/main.rs"
 
 [dependencies]
+must-sys.workspace = true
+must-render-api.workspace = true
+must-backend-webkit.workspace = true
 ilpanda-core = { path = "../ilpanda-core" }
 ilpanda-sandbox = { path = "../ilpanda-sandbox" }
 ilpanda-updater = { path = "../ilpanda-updater" }
@@ -24,6 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 sha2.workspace = true
-tempfile.workspace = true
 anyhow.workspace = true
-libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

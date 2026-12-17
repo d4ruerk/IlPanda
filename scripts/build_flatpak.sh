@@ -24,7 +24,7 @@ cargo build --release --workspace
 STAGING_DIR="${SOURCE_DIR}/target/flatpak-staging"
 BUILD_DIR="${STAGING_DIR}/build"
 REPO_DIR="${STAGING_DIR}/repo"
-BUNDLE_FILE="${ROOT_DIR}/IlPanda 1.0.0.flatpak"
+BUNDLE_FILE="${ROOT_DIR}/IlPanda-1.1.0.flatpak"
 
 rm -rf "${STAGING_DIR}"
 mkdir -p "${BUILD_DIR}/files/bin"

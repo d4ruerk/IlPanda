@@ -1,0 +1,36 @@
+name: IlPanda CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-and-test:
+    name: Workspace Check, Tests & Confinement Gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace (--locked)
+        run: cargo check --locked --workspace --all-targets
+
+      - name: Run workspace test suite
+        run: cargo test --locked --workspace
+
+      - name: Verify R4 WebKit symbol confinement
+        run: |
+          if grep -rn "webkit_" crates/ --exclude-dir=must-backend-webkit --exclude-dir=must-sys; then
+            echo "ERROR: Found webkit_ symbols outside must-backend-webkit / must-sys"
+            exit 1
+          fi
+
+      - name: Verify R7 unsafe confinement outside must-sys and GTK shell
+        run: |
+          if grep -rnE '\bunsafe\s*(\{|fn\b|impl\b|trait\b)|\bextern\s+"C"' crates/ --exclude-dir=must-sys --exclude=gui.rs; then
+            echo "ERROR: Found unsafe or extern C outside must-sys / audited gui.rs"
+            exit 1
+          fi

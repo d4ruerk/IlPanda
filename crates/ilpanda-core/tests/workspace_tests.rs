@@ -68,7 +68,11 @@ fn test_persistent_and_temporary_profiles_workspaces_folders_bookmarks() {
     assert_eq!(reloaded.profiles.len(), 1);
     assert!(reloaded.profiles.iter().all(|p| !p.is_temporary));
     assert!(!reloaded.profiles.iter().any(|p| p.id == temp_id));
-    let reloaded_work = reloaded.profiles.iter().find(|p| p.id == work_prof_id).unwrap();
+    let reloaded_work = reloaded
+        .profiles
+        .iter()
+        .find(|p| p.id == work_prof_id)
+        .unwrap();
     assert_eq!(reloaded_work.visited_sites.len(), 2);
     assert_eq!(reloaded_work.pinned_shortcuts[0].id, sc_id);
 

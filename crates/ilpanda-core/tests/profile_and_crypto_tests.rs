@@ -1,6 +1,8 @@
 use ilpanda_core::config::{MasterConfig, ProfileSharingMode, ThemeMode};
 use ilpanda_core::crypto::{decrypt_profile_data, encrypt_profile_data, SecureKey, NONCE_LEN};
-use ilpanda_core::privacy::{export_profile_gdpr, shred_directory, BookmarkItem, ExportableUserData, HistoryItem};
+use ilpanda_core::privacy::{
+    export_profile_gdpr, shred_directory, BookmarkItem, ExportableUserData, HistoryItem,
+};
 use ilpanda_core::profile::ProfileManager;
 
 #[tokio::test]
@@ -14,7 +16,8 @@ async fn test_secure_key_derivation_and_encryption() {
 
     assert_ne!(ciphertext, plaintext);
 
-    let decrypted = decrypt_profile_data(&key, &ciphertext, &nonce).expect("Decryption must succeed");
+    let decrypted =
+        decrypt_profile_data(&key, &ciphertext, &nonce).expect("Decryption must succeed");
     assert_eq!(decrypted, plaintext);
 
     // Tampered ciphertext must fail authentication
@@ -30,10 +33,15 @@ async fn test_horizontal_profile_isolation_and_zeroize() {
 
     // Alice
     mgr.unlock_profile("alice", "alice_pass").await.unwrap();
-    mgr.save_encrypted_file("alice", "bank_account.dat", b"ALICE_SECRET").await.unwrap();
+    mgr.save_encrypted_file("alice", "bank_account.dat", b"ALICE_SECRET")
+        .await
+        .unwrap();
 
     // Verify Alice can read her file
-    let data = mgr.read_decrypted_file("alice", "bank_account.dat").await.unwrap();
+    let data = mgr
+        .read_decrypted_file("alice", "bank_account.dat")
+        .await
+        .unwrap();
     assert_eq!(data, b"ALICE_SECRET");
 
     // Bob unlocks - Alice's key is zeroized and active profile becomes Bob
@@ -41,7 +49,10 @@ async fn test_horizontal_profile_isolation_and_zeroize() {
 
     // Bob trying to read Alice's data must fail
     let bob_read_alice = mgr.read_decrypted_file("alice", "bank_account.dat").await;
-    assert!(bob_read_alice.is_err(), "Bob must not be able to read Alice's encrypted data");
+    assert!(
+        bob_read_alice.is_err(),
+        "Bob must not be able to read Alice's encrypted data"
+    );
 }
 
 #[test]
@@ -57,13 +68,17 @@ fn test_profile_copy_on_write_mode() {
     // In CoW mode: prof_b modifies settings
     let mut b_override = master.clone();
     b_override.appearance.theme_mode = ThemeMode::StaticPureBlackOled;
-    mgr.save_profile_config_override("prof_b", &b_override).unwrap();
+    mgr.save_profile_config_override("prof_b", &b_override)
+        .unwrap();
 
     let b_cfg = mgr.get_profile_config("prof_b", ProfileSharingMode::IsolatedCopyOnWrite, &master);
     assert_eq!(b_cfg.appearance.theme_mode, ThemeMode::StaticPureBlackOled);
 
     let a_cfg = mgr.get_profile_config("prof_a", ProfileSharingMode::IsolatedCopyOnWrite, &master);
-    assert_eq!(a_cfg.appearance.theme_mode, master.appearance.theme_mode, "Profile A remains untouched");
+    assert_eq!(
+        a_cfg.appearance.theme_mode, master.appearance.theme_mode,
+        "Profile A remains untouched"
+    );
 }
 
 #[test]
@@ -95,5 +110,8 @@ fn test_gdpr_export_and_secure_shredding() {
 
     // Shredding
     shred_directory(&export_dir).unwrap();
-    assert!(!export_dir.exists(), "Directory must be completely erased after shredding");
+    assert!(
+        !export_dir.exists(),
+        "Directory must be completely erased after shredding"
+    );
 }

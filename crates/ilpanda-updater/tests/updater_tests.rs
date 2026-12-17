@@ -38,6 +38,12 @@ fn test_updater_release_detection_and_sha256() {
     h.update(fake_binary);
     let expected_hash = format!("{:x}", h.finalize());
 
-    assert!(PandaUpdater::verify_asset_sha256(fake_binary, &expected_hash));
-    assert!(!PandaUpdater::verify_asset_sha256(fake_binary, "deadbeef1234567890"));
+    assert!(PandaUpdater::verify_asset_sha256(
+        fake_binary,
+        &expected_hash
+    ));
+    assert!(!PandaUpdater::verify_asset_sha256(
+        fake_binary,
+        "deadbeef1234567890"
+    ));
 }

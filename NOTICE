@@ -1,0 +1,24 @@
+IlPanda Browser (io.github.d4ruerk.IlPanda)
+Copyright (C) 2026 d4ruerk <https://github.com/d4ruerk/IlPanda>
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Intellectual Property & Clean-Room Originality (Italian Law 633/1941):
+All Rust source code, Must architecture components, GTK/Web UI stylesheets,
+and documentation authored in this repository are original works created for
+d4ruerk/IlPanda using public technical standards (WHATWG, W3C, RFCs, Public
+Suffix List Format) without copying third-party browser code or themes.
+
+Third-Party Standard Data Attributions (GPL-3.0 Larger Work Compatible):
+1. Public Suffix List (`crates/ilpanda-engine/data/public_suffix_list.dat`)
+   - Source: https://publicsuffix.org/list/public_suffix_list.dat
+   - License: Mozilla Public License 2.0 (MPL-2.0, without Exhibit B opt-out)
+   - Included unmodified with its original license header intact pursuant to
+     MPL-2.0 Section 3.3 (Larger Work compatibility with GNU GPL-3.0-or-later).
+
+2. Public Suffix List Test Vectors (`crates/ilpanda-engine/tests/data/test_psl.txt`)
+   - Source: https://raw.githubusercontent.com/publicsuffix/list/master/tests/test_psl.txt
+   - License: CC0 1.0 Universal (Public Domain Dedication)

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(IlPanda LANGUAGES C CXX VERSION 1.0.0)
+project(IlPanda LANGUAGES C CXX VERSION 1.1.0)
 
 # Multi-platform build & packaging for IlPanda (Linux, Windows 11, macOS)
 message(STATUS "Configuring IlPanda Browser v${PROJECT_VERSION} on ${CMAKE_SYSTEM_NAME}")

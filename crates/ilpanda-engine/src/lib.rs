@@ -1,18 +1,21 @@
+#![forbid(unsafe_code)]
+
 //! Must Browser Architecture Engine (Pure Rust)
 //!
-//! "Must" is IlPanda's original browser architecture combining the best principles of:
-//! - Chromium: strict per-origin site isolation & aggressive background tab freezing
-//! - Gecko: Rust-native zero-copy request filtering, anti-fingerprinting & tracking protection
-//! - WebKit: minimal memory footprint, zero page cache in RAM, and declarative content blocking
+//! "Must" is IlPanda's original clean-room browser architecture engineered by `d4ruerk`
+//! from official public web standards (WHATWG URL & Origins, Public Suffix List, RFCs).
 //!
 //! Copyright (C) 2026 d4ruerk <https://github.com/d4ruerk/IlPanda>
 //! Licensed under the GNU General Public License v3.0.
 
+pub mod psl;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use url::Url;
+use url::{Host, Url};
 
 /// Architectural policies enforced by the Must Engine
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -36,7 +39,9 @@ pub enum MustPolicy {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TabState {
     Active,
-    Inactive { last_interaction: Instant },
+    Inactive {
+        last_interaction: Instant,
+    },
     Suspended {
         suspended_at: Instant,
         title: String,
@@ -69,7 +74,12 @@ fn default_tab_state() -> TabState {
 }
 
 impl MustTab {
-    pub fn new(id: impl Into<String>, title: impl Into<String>, url: impl Into<String>, space_id: impl Into<String>) -> Self {
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        url: impl Into<String>,
+        space_id: impl Into<String>,
+    ) -> Self {
         let url_str = url.into();
         let space = space_id.into();
         let container_id = OriginSiteIsolator::container_id_for(&space, &url_str);
@@ -88,34 +98,75 @@ impl MustTab {
     }
 }
 
-/// Assigns deterministic per-(space, origin) container IDs so unrelated sites never share sandbox state
+static NEXT_OPAQUE_SITE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Assigns deterministic per-(space, scheme, eTLD+1/host) container IDs so unrelated sites never share sandbox state.
+/// Implements schemeful site isolation (PSL-1..4):
+/// - PSL-1: Key includes scheme (`http` != `https`).
+/// - PSL-2: Trailing dot is preserved as distinct (`example.com.` != `example.com`).
+/// - PSL-3: Opaque origins (`about:blank`, `data:`, `file://`, malformed) never share a bucket.
+/// - PSL-4: Uses canonical Public Suffix List (ICANN + PRIVATE) + IPv4/IPv6 integrity.
 pub struct OriginSiteIsolator;
 
 impl OriginSiteIsolator {
+    /// Extracts a schemeful site key: `<scheme>://<registrable-or-ip>` or unique `opaque-<id>`.
     pub fn extract_origin_key(raw_url: &str) -> String {
-        if raw_url.starts_with("panda://") {
-            return "internal.panda".to_string();
+        let trimmed = raw_url.trim();
+        if trimmed.starts_with("panda://") {
+            return "panda://internal.panda".to_string();
         }
-        if let Ok(parsed) = Url::parse(raw_url) {
-            if let Some(host) = parsed.host_str() {
-                let parts: Vec<&str> = host.split('.').collect();
-                if parts.len() >= 2 {
-                    return format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+        if let Ok(parsed) = Url::parse(trimmed) {
+            let scheme = parsed.scheme().to_ascii_lowercase();
+            // File, data, blob, javascript, about, etc. yield unique opaque sites (PSL-3)
+            if matches!(
+                scheme.as_str(),
+                "file" | "data" | "about" | "blob" | "javascript"
+            ) {
+                let id = NEXT_OPAQUE_SITE_ID.fetch_add(1, Ordering::Relaxed);
+                return format!("opaque-{}", id);
+            }
+            match parsed.host() {
+                Some(Host::Ipv4(ip)) => {
+                    return format!("{}://ip4:{}", scheme, ip);
                 }
-                return host.to_string();
+                Some(Host::Ipv6(ip)) => {
+                    return format!("{}://ip6:{}", scheme, ip);
+                }
+                Some(Host::Domain(dom)) => {
+                    if let Some(ascii_dom) = psl::to_ascii_host(dom) {
+                        // Preserve trailing dot distinction (PSL-2)
+                        let site_host =
+                            psl::registrable_domain_ascii(&ascii_dom).unwrap_or(ascii_dom);
+                        return format!("{}://{}", scheme, site_host);
+                    }
+                }
+                None => {}
             }
         }
-        "opaque.origin".to_string()
+        let id = NEXT_OPAQUE_SITE_ID.fetch_add(1, Ordering::Relaxed);
+        format!("opaque-{}", id)
     }
 
+    /// Generates a filesystem-safe container identifier for `(space_id, raw_url)`.
     pub fn container_id_for(space_id: &str, raw_url: &str) -> String {
         let origin = Self::extract_origin_key(raw_url);
         let mut hasher = Sha256::new();
         hasher.update(space_id.as_bytes());
-        hasher.update(b":");
+        hasher.update(b"|");
         hasher.update(origin.as_bytes());
         let digest = format!("{:x}", hasher.finalize());
-        format!("must-{}-{}", origin.replace('.', "_"), &digest[..10])
+        let slug: String = origin
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(48)
+            .collect();
+        format!("must-{}-{}", slug.trim_matches('_'), &digest[..12])
     }
 }
 
@@ -213,7 +264,18 @@ impl MustAntiFingerprintEngine {
     Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4, configurable: true });
     Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0, configurable: true });
 
-    // Canvas 2D subtle noise (non-breaking)
+    // Preserve native-like Function.prototype.toString for wrapped getters/APIs
+    const origToString = Function.prototype.toString;
+    const maskedFns = new WeakSet();
+    Function.prototype.toString = function() {
+      if (maskedFns.has(this)) {
+        const name = this.name ? this.name : '';
+        return 'function ' + name + '() { [native code] }';
+      }
+      return origToString.apply(this, arguments);
+    };
+
+    // Canvas 2D subtle noise (non-breaking) across toDataURL & getImageData
     const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
     HTMLCanvasElement.prototype.toDataURL = function() {
       const ctx = this.getContext('2d');
@@ -222,6 +284,19 @@ impl MustAntiFingerprintEngine {
       }
       return origToDataURL.apply(this, arguments);
     };
+    maskedFns.add(HTMLCanvasElement.prototype.toDataURL);
+
+    if (window.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype.getImageData) {
+      const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+      CanvasRenderingContext2D.prototype.getImageData = function() {
+        const img = origGetImageData.apply(this, arguments);
+        if (img && img.data && img.data.length >= 4) {
+          img.data[0] = img.data[0] ^ 1;
+        }
+        return img;
+      };
+      maskedFns.add(CanvasRenderingContext2D.prototype.getImageData);
+    }
 
     // WebGL unmasked GPU vendor/renderer normalization
     const patchGL = (proto) => {
@@ -336,9 +411,7 @@ impl MustProcessScheduler {
     /// Strict Must process-sharing invariant: containers share a renderer process ONLY when
     /// profile, workspace, and eTLD+1 origin all match.
     pub fn can_share_process(a: &IsolatedContainerRecord, b: &IsolatedContainerRecord) -> bool {
-        a.profile_id == b.profile_id
-            && a.space_id == b.space_id
-            && a.origin_key == b.origin_key
+        a.profile_id == b.profile_id && a.space_id == b.space_id && a.origin_key == b.origin_key
     }
 
     pub fn schedule_navigation(
@@ -351,7 +424,8 @@ impl MustProcessScheduler {
         self.seq_counter = self.seq_counter.saturating_add(1);
         let origin_key = OriginSiteIsolator::extract_origin_key(raw_url);
         let composite_key = format!("{}::{}::{}", profile_id, space_id, origin_key);
-        let container_id = OriginSiteIsolator::container_id_for(&format!("{}:{}", profile_id, space_id), raw_url);
+        let container_id =
+            OriginSiteIsolator::container_id_for(&format!("{}:{}", profile_id, space_id), raw_url);
 
         for rec in self.containers.values_mut() {
             if rec.priority == ContainerPriority::Foreground {
@@ -444,8 +518,15 @@ impl MustProcessScheduler {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkDecision {
     Allow(String),
-    Redirect { from: String, to: String, reason: String },
-    Block { url: String, reason: String },
+    Redirect {
+        from: String,
+        to: String,
+        reason: String,
+    },
+    Block {
+        url: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -475,7 +556,7 @@ impl Default for MustNetworkPipeline {
 impl MustNetworkPipeline {
     pub fn new() -> Self {
         Self {
-            shield: MustShieldEngine::new("1.0.0"),
+            shield: MustShieldEngine::new("1.1.0"),
             stats: MustPipelineStats::default(),
         }
     }
@@ -504,7 +585,8 @@ impl MustNetworkPipeline {
             || lower.starts_with("vbscript:")
             || lower.starts_with("data:text/html")
         {
-            self.stats.blocked_dangerous_schemes = self.stats.blocked_dangerous_schemes.saturating_add(1);
+            self.stats.blocked_dangerous_schemes =
+                self.stats.blocked_dangerous_schemes.saturating_add(1);
             return NetworkDecision::Block {
                 url: trimmed.to_string(),
                 reason: "Blocked unsafe executable URI scheme".to_string(),
@@ -518,16 +600,18 @@ impl MustNetworkPipeline {
 
         if shield_enabled && self.shield.should_block(&routed) {
             self.stats.blocked_by_shield = self.stats.blocked_by_shield.saturating_add(1);
-            self.stats.estimated_bytes_saved = self.stats.estimated_bytes_saved.saturating_add(32_768);
+            self.stats.estimated_bytes_saved =
+                self.stats.estimated_bytes_saved.saturating_add(32_768);
             return NetworkDecision::Block {
                 url: routed,
-                reason: "Blocked by Must Shield".to_string(),
+                reason: "Blocked by AdBlock".to_string(),
             };
         }
 
         if external_extension_block(&routed) {
             self.stats.blocked_by_extensions = self.stats.blocked_by_extensions.saturating_add(1);
-            self.stats.estimated_bytes_saved = self.stats.estimated_bytes_saved.saturating_add(24_576);
+            self.stats.estimated_bytes_saved =
+                self.stats.estimated_bytes_saved.saturating_add(24_576);
             return NetworkDecision::Block {
                 url: routed,
                 reason: "Blocked by WebExtension declarativeNetRequest".to_string(),
@@ -612,6 +696,78 @@ impl MustSpeculativePreloader {
     }
 }
 
+#[inline]
+fn extract_http_host_and_path_fast(url: &str) -> Option<(&str, &str)> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let sep = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..sep];
+    let after_auth = &rest[sep..];
+    let path = after_auth.split(['?', '#']).next().unwrap_or("/");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        host_port
+            .find(']')
+            .map(|end| &host_port[..=end])
+            .unwrap_or(host_port)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    if host.is_empty() {
+        None
+    } else {
+        Some((host, if path.is_empty() { "/" } else { path }))
+    }
+}
+
+#[inline]
+fn host_matches_domain_set(host: &str, set: &HashSet<String>) -> bool {
+    if host.bytes().any(|b| b.is_ascii_uppercase()) {
+        let lower = host.to_ascii_lowercase();
+        let mut slice = lower.as_str();
+        loop {
+            if set.contains(slice) {
+                return true;
+            }
+            match slice.find('.') {
+                Some(dot) => slice = &slice[dot + 1..],
+                None => return false,
+            }
+        }
+    } else {
+        let mut slice = host;
+        loop {
+            if set.contains(slice) {
+                return true;
+            }
+            match slice.find('.') {
+                Some(dot) => slice = &slice[dot + 1..],
+                None => return false,
+            }
+        }
+    }
+}
+
+#[inline]
+fn is_tracking_param(k: &str) -> bool {
+    k.len() >= 2
+        && (k.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("utm_"))
+            || k.eq_ignore_ascii_case("fbclid")
+            || k.eq_ignore_ascii_case("gclid")
+            || k.eq_ignore_ascii_case("msclkid")
+            || k.eq_ignore_ascii_case("mc_eid")
+            || k.eq_ignore_ascii_case("igshid")
+            || k.eq_ignore_ascii_case("si")
+            || k.eq_ignore_ascii_case("spm")
+            || k.eq_ignore_ascii_case("yclid")
+            || k.eq_ignore_ascii_case("_hsenc")
+            || k.eq_ignore_ascii_case("scm")
+            || k.eq_ignore_ascii_case("pvid")
+            || k.eq_ignore_ascii_case("algo_pvid")
+            || k.eq_ignore_ascii_case("algo_exp_id"))
+}
+
 /// Core Must Architecture Engine
 pub struct MustEngine {
     active_policies: HashSet<MustPolicy>,
@@ -631,7 +787,7 @@ impl Default for MustEngine {
 
 impl MustEngine {
     pub const ARCHITECTURE_NAME: &'static str = "Must";
-    pub const ARCHITECTURE_VERSION: &'static str = "1.0.0";
+    pub const ARCHITECTURE_VERSION: &'static str = "1.1.0";
 
     pub fn new() -> Self {
         let mut policies = HashSet::new();
@@ -666,7 +822,7 @@ impl MustEngine {
             scheduler: MustProcessScheduler::new(),
             pipeline: MustNetworkPipeline::new(),
             preloader: MustSpeculativePreloader::new(),
-            shield: MustShieldEngine::new("1.0.0"),
+            shield: MustShieldEngine::new("1.1.0"),
         }
     }
 
@@ -724,29 +880,17 @@ impl MustEngine {
 
     /// Strips invasive tracking query parameters (e.g. fbclid, gclid, utm_*, igshid)
     pub fn strip_tracking_parameters(input_url: &str) -> String {
+        if !input_url.contains('?') {
+            return input_url.to_string();
+        }
         if let Ok(mut parsed) = Url::parse(input_url) {
+            let has_tracker = parsed.query_pairs().any(|(k, _)| is_tracking_param(&k));
+            if !has_tracker {
+                return input_url.to_string();
+            }
             let filtered_pairs: Vec<(String, String)> = parsed
                 .query_pairs()
-                .filter(|(k, _)| {
-                    let key = k.to_lowercase();
-                    !key.starts_with("utm_")
-                        && !matches!(
-                            key.as_str(),
-                            "fbclid"
-                                | "gclid"
-                                | "msclkid"
-                                | "mc_eid"
-                                | "igshid"
-                                | "si"
-                                | "spm"
-                                | "yclid"
-                                | "_hsenc"
-                                | "scm"
-                                | "pvid"
-                                | "algo_pvid"
-                                | "algo_exp_id"
-                        )
-                })
+                .filter(|(k, _)| !is_tracking_param(k))
                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
                 .collect();
 
@@ -764,15 +908,17 @@ impl MustEngine {
         }
     }
 
-    /// Checks if a request URL points to an ad or tracker that must be blocked
+    /// Checks if a request URL points to an ad or tracker that must be blocked (zero-alloc suffix lookup)
     pub fn should_block_request(&self, request_url: &str) -> bool {
+        if request_url.len() > 8192 {
+            return false;
+        }
+        if let Some((host, _)) = extract_http_host_and_path_fast(request_url) {
+            return host_matches_domain_set(host, &self.tracker_domains);
+        }
         if let Ok(parsed) = Url::parse(request_url) {
             if let Some(host) = parsed.host_str() {
-                for tracker in &self.tracker_domains {
-                    if host == tracker || host.ends_with(&format!(".{}", tracker)) {
-                        return true;
-                    }
-                }
+                return host_matches_domain_set(host, &self.tracker_domains);
             }
         }
         false
@@ -1001,7 +1147,7 @@ pub struct MustShieldEngine {
 
 impl Default for MustShieldEngine {
     fn default() -> Self {
-        Self::new("1.0.0")
+        Self::new("1.1.0")
     }
 }
 
@@ -1058,7 +1204,8 @@ impl MustShieldEngine {
     }
 
     pub fn total_blocked(&self) -> u64 {
-        self.total_blocked_requests.load(std::sync::atomic::Ordering::Relaxed)
+        self.total_blocked_requests
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn add_custom_domain(&mut self, domain: &str) {
@@ -1087,29 +1234,44 @@ impl MustShieldEngine {
          window._gaq = { push: function() {} };"
     }
 
-    /// O(labels) domain-suffix + path check (immune to ReDoS even on giant malformed URLs)
+    /// O(labels) domain-suffix + path check (zero-alloc on lowercase HTTP/HTTPS URLs; immune to ReDoS)
     pub fn should_block(&self, request_url: &str) -> bool {
         if request_url.len() > 8192 {
             return false;
         }
+        if let Some((host, path)) = extract_http_host_and_path_fast(request_url) {
+            if host_matches_domain_set(host, &self.blocked_domains) {
+                self.total_blocked_requests
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return true;
+            }
+            if self
+                .blocked_path_prefixes
+                .iter()
+                .any(|p| path.contains(p.as_str()))
+            {
+                self.total_blocked_requests
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return true;
+            }
+            return false;
+        }
         if let Ok(parsed) = Url::parse(request_url) {
             if let Some(host) = parsed.host_str() {
-                let lower_host = host.to_ascii_lowercase();
-                let mut slice = lower_host.as_str();
-                loop {
-                    if self.blocked_domains.contains(slice) {
-                        self.total_blocked_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        return true;
-                    }
-                    match slice.find('.') {
-                        Some(dot) => slice = &slice[dot + 1..],
-                        None => break,
-                    }
+                if host_matches_domain_set(host, &self.blocked_domains) {
+                    self.total_blocked_requests
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return true;
                 }
             }
             let path = parsed.path();
-            if self.blocked_path_prefixes.iter().any(|p| path.contains(p.as_str())) {
-                self.total_blocked_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if self
+                .blocked_path_prefixes
+                .iter()
+                .any(|p| path.contains(p.as_str()))
+            {
+                self.total_blocked_requests
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return true;
             }
         }
@@ -1179,14 +1341,19 @@ impl MustShieldRuleUpdater {
         }
     }
 
-    pub fn apply_update(&mut self, payload: &[u8], expected_sha256: &str, new_version: &str) -> MustRuleUpdateResult {
+    pub fn apply_update(
+        &mut self,
+        payload: &[u8],
+        expected_sha256: &str,
+        new_version: &str,
+    ) -> MustRuleUpdateResult {
         let mut hasher = Sha256::new();
         hasher.update(payload);
         let hash = format!("{:x}", hasher.finalize());
 
         if !hash.eq_ignore_ascii_case(expected_sha256.trim()) {
             return MustRuleUpdateResult::Failed(format!(
-                "SHA-256 verification failed for Must Shield rulepack: {} != {}",
+                "SHA-256 verification failed for AdBlock rulepack: {} != {}",
                 hash, expected_sha256
             ));
         }
@@ -1201,10 +1368,11 @@ impl MustShieldRuleUpdater {
     }
 }
 
-/// Must Memory & Resource Manager: Aggressive Tab Suspension, RAM Budget Enforcement & Heap Compaction
+/// Must Memory & Resource Manager: Smart 15-Tab Cap, Suspension, RAM Budget & Heap Compaction
 pub struct MustMemoryManager {
     timeout_duration: Duration,
     max_total_ram_kb: usize,
+    max_active_tabs: usize,
 }
 
 /// Backward-compatible alias
@@ -1221,6 +1389,7 @@ impl MustMemoryManager {
         Self {
             timeout_duration: timeout,
             max_total_ram_kb: 512 * 1024,
+            max_active_tabs: 15,
         }
     }
 
@@ -1228,33 +1397,81 @@ impl MustMemoryManager {
         Self {
             timeout_duration: timeout,
             max_total_ram_kb: max_total_ram_mb.max(128) * 1024,
+            max_active_tabs: 15,
         }
     }
 
-    /// Scans tabs and suspends those inactive longer than timeout, plus LRU eviction if RAM exceeds budget
+    pub fn with_limits(timeout: Duration, max_total_ram_mb: usize, max_active_tabs: usize) -> Self {
+        Self {
+            timeout_duration: timeout,
+            max_total_ram_kb: max_total_ram_mb.max(96) * 1024,
+            max_active_tabs: max_active_tabs.clamp(1, 100),
+        }
+    }
+
+    fn suspend_tab_at(tabs: &mut [MustTab], idx: usize, now: Instant) -> usize {
+        let tab = &mut tabs[idx];
+        let old_kb = tab.estimated_memory_kb;
+        tab.state = TabState::Suspended {
+            suspended_at: now,
+            title: tab.title.clone(),
+            url: tab.current_url.clone(),
+            scroll_y: 0,
+        };
+        tab.estimated_memory_kb = old_kb.min(4 * 1024);
+        old_kb.saturating_sub(tab.estimated_memory_kb)
+    }
+
+    /// Scans tabs and suspends those inactive longer than timeout, enforces `max_active_tabs` LRU cap,
+    /// and evicts oldest inactive tabs if estimated RAM exceeds `max_total_ram_kb`.
     pub fn process_tab_suspensions(&self, tabs: &mut [MustTab]) -> usize {
         let mut suspended_count = 0;
         let now = Instant::now();
 
-        for tab in tabs.iter_mut() {
-            if tab.is_pinned {
+        for idx in 0..tabs.len() {
+            if tabs[idx].is_pinned {
                 continue;
             }
-            if let TabState::Inactive { last_interaction } = tab.state {
+            if let TabState::Inactive { last_interaction } = tabs[idx].state {
                 if now.duration_since(last_interaction) >= self.timeout_duration {
-                    tab.state = TabState::Suspended {
-                        suspended_at: now,
-                        title: tab.title.clone(),
-                        url: tab.current_url.clone(),
-                        scroll_y: 0,
-                    };
-                    tab.estimated_memory_kb = tab.estimated_memory_kb.min(4 * 1024);
+                    Self::suspend_tab_at(tabs, idx, now);
                     suspended_count += 1;
                 }
             }
         }
 
-        // Budget enforcement: suspend oldest inactive non-pinned tabs if total RAM exceeds budget
+        // Enforce active-tab cap (default 15): keep newest interactions alive, suspend oldest inactive ones
+        let mut live_non_pinned: usize = tabs
+            .iter()
+            .filter(|t| !t.is_pinned && !matches!(t.state, TabState::Suspended { .. }))
+            .count();
+
+        if live_non_pinned > self.max_active_tabs {
+            let mut lru_inactive: Vec<(usize, Instant)> = tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, t)| {
+                    if !t.is_pinned {
+                        if let TabState::Inactive { last_interaction } = t.state {
+                            return Some((idx, last_interaction));
+                        }
+                    }
+                    None
+                })
+                .collect();
+            lru_inactive.sort_by_key(|(_, ts)| *ts);
+
+            for (idx, _) in lru_inactive {
+                if live_non_pinned <= self.max_active_tabs {
+                    break;
+                }
+                Self::suspend_tab_at(tabs, idx, now);
+                live_non_pinned = live_non_pinned.saturating_sub(1);
+                suspended_count += 1;
+            }
+        }
+
+        // Secondary budget enforcement: suspend oldest inactive non-pinned tabs if total RAM exceeds budget
         let mut total_kb: usize = tabs.iter().map(|t| t.estimated_memory_kb).sum();
         if total_kb > self.max_total_ram_kb {
             let mut candidates: Vec<(usize, Instant)> = tabs
@@ -1275,16 +1492,8 @@ impl MustMemoryManager {
                 if total_kb <= self.max_total_ram_kb {
                     break;
                 }
-                let tab = &mut tabs[idx];
-                let old_kb = tab.estimated_memory_kb;
-                tab.state = TabState::Suspended {
-                    suspended_at: now,
-                    title: tab.title.clone(),
-                    url: tab.current_url.clone(),
-                    scroll_y: 0,
-                };
-                tab.estimated_memory_kb = old_kb.min(4 * 1024);
-                total_kb = total_kb.saturating_sub(old_kb.saturating_sub(tab.estimated_memory_kb));
+                let freed_kb = Self::suspend_tab_at(tabs, idx, now);
+                total_kb = total_kb.saturating_sub(freed_kb);
                 suspended_count += 1;
             }
         }
@@ -1294,7 +1503,10 @@ impl MustMemoryManager {
 
     /// Unsuspends a tab when the user navigates back to it
     pub fn unsuspend_tab(tab: &mut MustTab) {
-        if let TabState::Suspended { ref title, ref url, .. } = tab.state {
+        if let TabState::Suspended {
+            ref title, ref url, ..
+        } = tab.state
+        {
             tab.title = title.clone();
             tab.current_url = url.clone();
             tab.state = TabState::Active;
@@ -1302,15 +1514,9 @@ impl MustMemoryManager {
         }
     }
 
-    /// Compacts host allocator heap on Linux using `malloc_trim(0)`
+    /// Compacts host allocator heap on Linux using `must_sys::mem::compact_host_heap()`
     pub fn compact_host_heap() {
-        #[cfg(target_os = "linux")]
-        unsafe {
-            extern "C" {
-                fn malloc_trim(pad: usize) -> std::ffi::c_int;
-            }
-            malloc_trim(0);
-        }
+        must_sys::mem::compact_host_heap();
     }
 
     /// Performs memory compaction estimate

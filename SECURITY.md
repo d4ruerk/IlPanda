@@ -1,37 +1,37 @@
-# Politica di Sicurezza / Security Policy - IlPanda
+# Politica di Sicurezza / Security Policy — IlPanda (v1.1.0)
 
 ## Versioni Supportate / Supported Versions
 
 | Versione | Supportata |
 | -------- | ---------- |
-| 1.0.x    | ✅ Sì      |
+| 1.1.x    | ✅ Sì      |
+| 1.0.x    | ⚠️ Aggiornare a 1.1.0 (risolve isolamento PSL e CSPRNG non-Unix) |
 | < 1.0    | ❌ No      |
 
 ---
 
-## 🛡️ Modello di Minaccia e Architettura di Sicurezza (Zero-Trust)
+## 🛡️ Architettura di Sicurezza Zero-Trust & Trasparenza (v1.1.0)
 
-IlPanda implementa una difesa in profondità a strati:
-1. **Out-of-Process Vault (`ilpanda-vaultd`):** Password e credenziali non risiedono nei processi di rendering web. Sono isolate in un demone dedicato protetto da `mlock()` e `prctl(PR_SET_DUMPABLE, 0)`.
-2. **Isolamento Per-Profilo & Modalità Ospite Ephemeral:** Ogni profilo utilizza un contesto WebKit separato con directory private (`0700`/`0600`) per dati/cache, mentre la modalità Ospite esegue in puro contesto effimero in RAM (`webkit_web_context_new_ephemeral()`).
-3. **Honeypot Canary Traps:** Directory effimere per scheda (`/tmp/panda-tab-<uuid>`) con finti file esca (`Login Data`, `cookies.sqlite`, `.panda_master_key`) monitorati da watcher `inotify`. Ogni tentativo di lettura attiva `SIGKILL` sul processo compromesso in $< 1\text{ ms}$.
-4. **Crittografia Autenticata Per-Profilo:** Cifratura `ChaCha20-Poly1305` (RFC 8439) con derivazione chiave `PBKDF2-HMAC-SHA256` e azzeramento RAM `zeroize` per le chiavi inattive.
-5. **Permessi Android-Style a 4 Stati:** Interceptor granulare per siti ed estensioni (*Consenti sempre*, *Consenti solo una volta*, *Non consentire*, *Simula con dati falsi coerenti*).
+1. **Confinamento `unsafe` e FFI (`must-sys`):** Tutte le chiamate FFI di sistema (`getrandom`, `prctl`, Landlock LSM, `mlock`, `malloc_trim`, `inotify`, simboli transitori WebKit2GTK) sono confinate in `crates/must-sys`. I crate di libreria, crittografia, engine, sandbox, vault, estensioni, UI, IPC e backend applicano `#![forbid(unsafe_code)]`. I residui binding GTK3 della shell grafica in `ilpanda-app/src/gui.rs` sono tracciati in `docs/UNSAFE_AUDIT.md`.
+2. **Site Isolation Schemeful (`PSL-1..4`):** Isolamento per `(space_id, scheme, eTLD+1)` mediante Public Suffix List canonica (`public_suffix_list.dat`, sezioni ICANN + PRIVATE), distinzione trailing-dot e origini opache univoche.
+3. **Out-of-Process Vault (`ilpanda-vaultd`) & Daemon Confinement:** `mlock()`, `PR_SET_DUMPABLE=0`, verifica UID socket (`SO_PEERCRED`/`getpeereid`) e confinamento Landlock/`PR_SET_NO_NEW_PRIVS` sui demoni `ilpanda-vaultd` e `ilpanda-mcp`.
+4. **Honeypot Canary Traps (`ilpanda-sandbox`):** File esca per scheda monitorati via `inotify` con terminazione immediata `SIGKILL` sul gruppo di processi compromesso.
+5. **Crittografia Locale (CRY-1..6):** `ChaCha20-Poly1305` (RFC 8439) + `PBKDF2-HMAC-SHA256` con CSPRNG di sistema operativo (`getrandom` / `/dev/urandom` / `SecRandomCopyBytes` / `BCryptGenRandom`) senza fallback deboli. **Nota (CRY-6):** *implementazione crittografica propria non ancora sottoposta ad audit esterno*.
+6. **Stato Backend Transitorio:** WebKit2GTK è utilizzato come backend di rendering transitorio su Linux (con verifica attiva di `webkit_web_context_get_sandbox_enabled` e `bwrap` fuori da Flatpak, visibile in `panda://shield`).
 
 ---
 
-## 📋 Conformità UE & Italia (CRA / GDPR / ACN)
+## 📋 Conformità UE & Italia (EU CRA 2024/2847 / GDPR / ACN / EAA)
 
-* **EU Cyber Resilience Act (Regolamento (UE) 2024/2847 — CRA):** Gestione strutturata delle vulnerabilità, SBOM verificabile via `Cargo.lock`, assenza di credenziali predefinite, configurazione sicura per impostazione predefinita (*Secure by Default*) e aggiornamenti firmati/verificati con SHA-256.
-* **GDPR (UE 2016/679) & D.Lgs. 196/2003 (Italia):** Zero telemetria, nessun invio di dati personali a terzi e permessi stretti `0700`/`0600` sui file locali dell'utente.
+* **EU Cyber Resilience Act (Regolamento (UE) 2024/2847):** SBOM verificabile tramite `Cargo.lock` incluso nel repository, nessuna credenziale predefinita, configurazione *Secure by Default* (sfondi remoti opt-in, zero telemetria), confinamento `unsafe` e suite test automatizzate in CI.
+* **GDPR (UE 2016/679) & D.Lgs. 196/2003:** Zero telemetria, permessi file `0700`/`0600`, portabilità e distruzione sicura su richiesta.
+* **EU Accessibility Act (Dir. 2019/882) & L. 4/2004:** Contrasto WCAG AA, `reduced_motion` e navigazione da tastiera.
 
 ---
 
 ## Segnalazione di Vulnerabilità / Reporting a Vulnerability
 
-Prendiamo molto sul serio la sicurezza. Se riscontri una vulnerabilità:
-1. **NON** aprire una issue pubblica su GitHub.
-2. Segnala la vulnerabilità aprendo una *Security Advisory* riservata su GitHub:
+1. **NON** aprire una issue pubblica su GitHub per bug di sicurezza attivi.
+2. Apri una *Security Advisory* privata su GitHub:
    [https://github.com/d4ruerk/IlPanda/security/advisories/new](https://github.com/d4ruerk/IlPanda/security/advisories/new)
-3. Fornisci un Proof-of-Concept (PoC) riproducibile, l'ambiente di test (Flatpak runtime, kernel Linux) e una descrizione dettagliata.
-4. Il team risponderà entro 48 ore per confermare la ricezione e concordare i tempi di rilascio del fix coordinato.
+3. Includi un PoC riproducibile, ambiente (es. Arch/CachyOS, Flatpak, kernel) e versione. Risposta iniziale entro 48 ore.

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use ilpanda_core::config::{MasterConfig, TabLayout, ThemeMode};
 use ilpanda_core::permissions::{PermissionInterceptor, PermissionState, PermissionType};
 use ilpanda_core::privacy::export_profile_gdpr;
@@ -11,7 +13,7 @@ use tokio::sync::RwLock;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const SERVER_NAME: &str = "ilpanda-mcp-server";
-pub const SERVER_VERSION: &str = "1.0.0";
+pub const SERVER_VERSION: &str = "1.1.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
@@ -75,7 +77,7 @@ impl IlPandaMcpState {
             tabs: Arc::new(RwLock::new(tabs)),
             active_tab_id: Arc::new(RwLock::new(Some("tab-1".to_string()))),
             config: Arc::new(RwLock::new(MasterConfig::default())),
-            shield_engine: Arc::new(RwLock::new(MustShieldEngine::new("1.0.0"))),
+            shield_engine: Arc::new(RwLock::new(MustShieldEngine::new("1.1.0"))),
             permissions: Arc::new(RwLock::new(PermissionInterceptor::new())),
             debloat_engine: Arc::new(MustEngine::new()),
         }
@@ -277,7 +279,7 @@ impl IlPandaMcpServer {
             },
             {
                 "name": "ilpanda_shield_action",
-                "description": "Manage first-party Must Shield ad & tracker blocker: query statistics, check rulepack updates, or inspect blocked requests.",
+                "description": "Manage first-party AdBlock ad & tracker blocker: query statistics, check rulepack updates, or inspect blocked requests.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -343,14 +345,19 @@ impl IlPandaMcpServer {
             }
             "ilpanda_list_tabs" => {
                 let tabs_map = self.state.tabs.read().await;
-                let tabs_list: Vec<Value> = tabs_map.values().map(|t| json!({
-                    "id": t.id,
-                    "title": t.title,
-                    "url": t.current_url,
-                    "is_pinned": t.is_pinned,
-                    "tab_group": t.tab_group,
-                    "estimated_memory_kb": t.estimated_memory_kb
-                })).collect();
+                let tabs_list: Vec<Value> = tabs_map
+                    .values()
+                    .map(|t| {
+                        json!({
+                            "id": t.id,
+                            "title": t.title,
+                            "url": t.current_url,
+                            "is_pinned": t.is_pinned,
+                            "tab_group": t.tab_group,
+                            "estimated_memory_kb": t.estimated_memory_kb
+                        })
+                    })
+                    .collect();
 
                 json!({
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&tabs_list).unwrap_or_default() }],
@@ -358,9 +365,18 @@ impl IlPandaMcpServer {
                 })
             }
             "ilpanda_open_tab" => {
-                let raw_url = args.get("url").and_then(|v| v.as_str()).unwrap_or("panda://newtab");
-                let pinned = args.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
-                let group = args.get("tab_group").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let raw_url = args
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("panda://newtab");
+                let pinned = args
+                    .get("pinned")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let group = args
+                    .get("tab_group")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
 
                 let cleaned_url = MustEngine::normalize_and_route_url(raw_url);
                 let stripped_url = MustEngine::strip_tracking_parameters(&cleaned_url);
@@ -418,13 +434,19 @@ impl IlPandaMcpServer {
                 }
             }
             "ilpanda_navigate" => {
-                let target_url = args.get("url").and_then(|v| v.as_str()).unwrap_or("panda://newtab");
+                let target_url = args
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("panda://newtab");
                 let cleaned_url = MustEngine::normalize_and_route_url(target_url);
                 let stripped_url = MustEngine::strip_tracking_parameters(&cleaned_url);
 
                 let mut tabs = self.state.tabs.write().await;
                 let active = self.state.active_tab_id.read().await;
-                let tab_id = args.get("tab_id").and_then(|v| v.as_str()).or(active.as_deref());
+                let tab_id = args
+                    .get("tab_id")
+                    .and_then(|v| v.as_str())
+                    .or(active.as_deref());
 
                 if let Some(id) = tab_id {
                     if let Some(tab) = tabs.get_mut(id) {
@@ -446,7 +468,10 @@ impl IlPandaMcpServer {
                 })
             }
             "ilpanda_set_layout" => {
-                let layout_str = args.get("layout").and_then(|v| v.as_str()).unwrap_or("Vertical");
+                let layout_str = args
+                    .get("layout")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Vertical");
                 let layout = match layout_str {
                     "Horizontal" => TabLayout::Horizontal,
                     _ => TabLayout::Vertical,
@@ -463,7 +488,10 @@ impl IlPandaMcpServer {
                 })
             }
             "ilpanda_set_theme" => {
-                let theme_str = args.get("theme_mode").and_then(|v| v.as_str()).unwrap_or("Adaptive");
+                let theme_str = args
+                    .get("theme_mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Adaptive");
                 let theme = match theme_str {
                     "Dark" | "StaticPandaDark" => ThemeMode::StaticPandaDark,
                     "Light" => ThemeMode::Adaptive,
@@ -493,7 +521,10 @@ impl IlPandaMcpServer {
                 })
             }
             "ilpanda_shield_action" => {
-                let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+                let action = args
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("status");
                 let shield = self.state.shield_engine.read().await;
 
                 let resp = match action {
@@ -505,7 +536,7 @@ impl IlPandaMcpServer {
                         "license": "GNU GPL-3.0-or-later"
                     }),
                     _ => json!({
-                        "component": "Must Shield (First-Party Rust)",
+                        "component": "AdBlock (First-Party Rust)",
                         "version": shield.version(),
                         "is_immutable": true,
                         "total_blocked_requests": shield.total_blocked(),
@@ -520,8 +551,14 @@ impl IlPandaMcpServer {
             }
             "ilpanda_manage_permissions" => {
                 let domain = args.get("domain").and_then(|v| v.as_str()).unwrap_or("");
-                let perm_str = args.get("permission").and_then(|v| v.as_str()).unwrap_or("Camera");
-                let state_str = args.get("state").and_then(|v| v.as_str()).unwrap_or("AlwaysAllow");
+                let perm_str = args
+                    .get("permission")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Camera");
+                let state_str = args
+                    .get("state")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("AlwaysAllow");
 
                 let perm = match perm_str {
                     "Clipboard" => PermissionType::Clipboard,
@@ -535,14 +572,18 @@ impl IlPandaMcpServer {
                 let state = match state_str {
                     "TemporaryOneHour" => PermissionState::TemporaryOneHour,
                     "TemporarySession" => PermissionState::TemporarySession,
-                    "TemporaryActiveTabOnly" => PermissionState::TemporaryActiveTabOnly("tab-1".to_string()),
+                    "TemporaryActiveTabOnly" => {
+                        PermissionState::TemporaryActiveTabOnly("tab-1".to_string())
+                    }
                     "AlwaysDeny" => PermissionState::AlwaysDeny,
                     "AskEveryTime" => PermissionState::AskEveryTime,
                     _ => PermissionState::AlwaysAllow,
                 };
 
                 let interceptor = self.state.permissions.write().await;
-                interceptor.set_permission(domain, perm, state.clone(), None).await;
+                interceptor
+                    .set_permission(domain, perm, state.clone(), None)
+                    .await;
 
                 json!({
                     "content": [{
@@ -553,32 +594,44 @@ impl IlPandaMcpServer {
                 })
             }
             "ilpanda_gdpr_export" => {
-                let format_str = args.get("format").and_then(|v| v.as_str()).unwrap_or("json");
-                let export_tmp = tempfile::tempdir();
+                let format_str = args
+                    .get("format")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("json");
                 let user_data = ilpanda_core::privacy::ExportableUserData {
-                    exported_at_utc: "2026-11-14T21:00:00Z".to_string(),
+                    exported_at_utc: "2026-12-15T21:00:00Z".to_string(),
                     profile_id: "default".to_string(),
                     bookmarks: vec![ilpanda_core::privacy::BookmarkItem {
                         title: "IlPanda GitHub".to_string(),
                         url: ilpanda_core::REPO_URL.to_string(),
-                        date_added: "2026-11-14".to_string(),
+                        date_added: "2026-12-15".to_string(),
                     }],
                     history: vec![],
                     preferences: serde_json::json!({ "theme": "adaptive" }),
                 };
 
-                let content = match export_tmp {
-                    Ok(tmp) => {
-                        let _ = export_profile_gdpr(&user_data, tmp.path());
-                        let file_to_read = match format_str {
-                            "html" => tmp.path().join("bookmarks.html"),
-                            "csv" => tmp.path().join("history_and_bookmarks.csv"),
-                            _ => tmp.path().join("gdpr_export.json"),
-                        };
-                        std::fs::read_to_string(file_to_read)
-                            .unwrap_or_else(|_| serde_json::to_string_pretty(&user_data).unwrap_or_default())
-                    }
-                    Err(_) => serde_json::to_string_pretty(&user_data).unwrap_or_default(),
+                let mut rand_suffix = [0u8; 8];
+                let _ = ilpanda_core::crypto::try_generate_random_bytes(&mut rand_suffix);
+                let suffix_hex: String = rand_suffix.iter().map(|b| format!("{:02x}", b)).collect();
+                let temp_dir = std::env::temp_dir().join(format!(
+                    "ilpanda-mcp-export-{}-{}",
+                    std::process::id(),
+                    suffix_hex
+                ));
+                let content = if std::fs::create_dir_all(&temp_dir).is_ok() {
+                    let _ = export_profile_gdpr(&user_data, &temp_dir);
+                    let file_to_read = match format_str {
+                        "html" => temp_dir.join("bookmarks.html"),
+                        "csv" => temp_dir.join("history_and_bookmarks.csv"),
+                        _ => temp_dir.join("gdpr_export.json"),
+                    };
+                    let res = std::fs::read_to_string(file_to_read).unwrap_or_else(|_| {
+                        serde_json::to_string_pretty(&user_data).unwrap_or_default()
+                    });
+                    let _ = std::fs::remove_dir_all(&temp_dir);
+                    res
+                } else {
+                    serde_json::to_string_pretty(&user_data).unwrap_or_default()
                 };
 
                 json!({
@@ -598,7 +651,7 @@ impl IlPandaMcpServer {
             {
                 "uri": "ilpanda://status",
                 "name": "Browser Health & Zero-Trust Status",
-                "description": "Live status of IlPanda Browser v1.0.0, security metrics, and active theme",
+                "description": "Live status of IlPanda Browser v1.1.0, security metrics, and active theme",
                 "mimeType": "application/json"
             },
             {
@@ -639,11 +692,16 @@ impl IlPandaMcpServer {
             }
             "ilpanda://tabs" => {
                 let tabs_map = self.state.tabs.read().await;
-                let list: Vec<Value> = tabs_map.values().map(|t| json!({
-                    "id": t.id,
-                    "title": t.title,
-                    "url": t.current_url
-                })).collect();
+                let list: Vec<Value> = tabs_map
+                    .values()
+                    .map(|t| {
+                        json!({
+                            "id": t.id,
+                            "title": t.title,
+                            "url": t.current_url
+                        })
+                    })
+                    .collect();
                 json!({
                     "contents": [{
                         "uri": uri,
@@ -705,7 +763,9 @@ pub async fn run_mcp_stdio_server() -> anyhow::Result<()> {
                     "message": "Parse error: Invalid JSON-RPC 2.0 request"
                 }
             });
-            stdout.write_all(serde_json::to_string(&err_resp)?.as_bytes()).await?;
+            stdout
+                .write_all(serde_json::to_string(&err_resp)?.as_bytes())
+                .await?;
             stdout.write_all(b"\n").await?;
             stdout.flush().await?;
         }
@@ -727,11 +787,14 @@ mod tests {
             method: "initialize".to_string(),
             params: Some(json!({
                 "protocolVersion": MCP_PROTOCOL_VERSION,
-                "clientInfo": { "name": "Antigravity", "version": "1.0.0" }
+                "clientInfo": { "name": "Antigravity", "version": "1.1.0" }
             })),
         };
 
-        let resp = server.handle_request(req).await.expect("Must return response");
+        let resp = server
+            .handle_request(req)
+            .await
+            .expect("Must return response");
         assert_eq!(resp.id, Some(json!(1)));
         let result = resp.result.unwrap();
         assert_eq!(result["serverInfo"]["name"], SERVER_NAME);
@@ -750,7 +813,10 @@ mod tests {
             params: None,
         };
         let list_resp = server.handle_request(list_req).await.unwrap();
-        let tools = list_resp.result.unwrap()["tools"].as_array().unwrap().clone();
+        let tools = list_resp.result.unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .clone();
         assert!(tools.iter().any(|t| t["name"] == "ilpanda_open_tab"));
         assert!(tools.iter().any(|t| t["name"] == "ilpanda_get_status"));
 
@@ -769,7 +835,10 @@ mod tests {
         };
         let call_resp = server.handle_request(call_req).await.unwrap();
         let content = &call_resp.result.unwrap()["content"][0]["text"];
-        assert!(content.as_str().unwrap().contains("Successfully opened tab"));
+        assert!(content
+            .as_str()
+            .unwrap()
+            .contains("Successfully opened tab"));
 
         // 3. Call tool: switch layout to Horizontal
         let layout_req = JsonRpcRequest {
@@ -782,7 +851,10 @@ mod tests {
             })),
         };
         let layout_resp = server.handle_request(layout_req).await.unwrap();
-        assert!(layout_resp.result.unwrap()["content"][0]["text"].as_str().unwrap().contains("Horizontal"));
+        assert!(layout_resp.result.unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Horizontal"));
     }
 
     #[tokio::test]
@@ -796,7 +868,10 @@ mod tests {
         };
 
         let res_resp = server.handle_request(res_req).await.unwrap();
-        let text = res_resp.result.unwrap()["contents"][0]["text"].as_str().unwrap().to_string();
+        let text = res_resp.result.unwrap()["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert!(text.contains("io.github.d4ruerk.IlPanda"));
     }
 }

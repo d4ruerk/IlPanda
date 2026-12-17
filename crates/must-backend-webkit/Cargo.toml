@@ -1,0 +1,15 @@
+[package]
+name = "must-backend-webkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Transitory WebKit2GTK ContentBackend adapter & sandbox verifier for IlPanda Must."
+
+[features]
+default = ["legacy-webkit"]
+legacy-webkit = []
+
+[dependencies]
+must-render-api.workspace = true
+must-sys.workspace = true

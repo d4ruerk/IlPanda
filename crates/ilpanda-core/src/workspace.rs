@@ -75,6 +75,8 @@ pub struct BrowserProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkspaceStore {
+    #[serde(default)]
+    pub schema_version: u32,
     pub profiles: Vec<BrowserProfile>,
     pub active_profile_id: String,
 }
@@ -110,6 +112,7 @@ impl WorkspaceStore {
     /// no workspaces, no folders, no bookmarks, and no visited sites.
     pub fn default_store() -> Self {
         Self {
+            schema_version: 2,
             profiles: Vec::new(),
             active_profile_id: String::new(),
         }
@@ -119,6 +122,10 @@ impl WorkspaceStore {
         if let Ok(raw) = fs::read_to_string(path) {
             if let Ok(mut parsed) = serde_json::from_str::<WorkspaceStore>(&raw) {
                 parsed.profiles.retain(|p| !p.is_temporary);
+                if parsed.schema_version < 2 {
+                    Self::strip_legacy_seed_data(&mut parsed);
+                    parsed.schema_version = 2;
+                }
                 if parsed.profiles.is_empty() {
                     return Self::default_store();
                 }
@@ -133,6 +140,33 @@ impl WorkspaceStore {
             }
         }
         Self::default_store()
+    }
+
+    fn strip_legacy_seed_data(store: &mut WorkspaceStore) {
+        const LEGACY_URLS: &[&str] = &[
+            "https://duckduckgo.com",
+            "https://it.wikipedia.org",
+            "https://en.wikipedia.org",
+            "https://github.com",
+            "https://github.com/d4ruerk/IlPanda",
+        ];
+        for prof in &mut store.profiles {
+            for fld in &mut prof.folders {
+                if fld.name == "Preferiti" || fld.name == "Sviluppo" {
+                    fld.bookmarks.retain(|bm| {
+                        let norm = bm.url.trim().trim_end_matches('/');
+                        !LEGACY_URLS.contains(&norm)
+                    });
+                }
+            }
+            prof.folders.retain(|fld| {
+                !((fld.name == "Preferiti" || fld.name == "Sviluppo") && fld.bookmarks.is_empty())
+            });
+        }
+    }
+
+    pub fn persistent_profile_count(&self) -> usize {
+        self.profiles.iter().filter(|p| !p.is_temporary).count()
     }
 
     /// Saves persistent profiles only; all temporary (`is_temporary == true`) RAM profiles
@@ -153,6 +187,7 @@ impl WorkspaceStore {
             .unwrap_or_default();
 
         let snapshot = WorkspaceStore {
+            schema_version: 2,
             profiles: persistent_profiles,
             active_profile_id: fallback_active,
         };
@@ -179,7 +214,11 @@ impl WorkspaceStore {
             .profiles
             .iter()
             .position(|p| p.id == self.active_profile_id)
-            .or(if self.profiles.is_empty() { None } else { Some(0) })?;
+            .or(if self.profiles.is_empty() {
+                None
+            } else {
+                Some(0)
+            })?;
         Some(&mut self.profiles[idx])
     }
 
@@ -249,7 +288,11 @@ impl WorkspaceStore {
 
     pub fn create_workspace(&mut self, name: &str) -> String {
         let clean = name.trim();
-        let ws_name = if clean.is_empty() { "Nuovo Spazio" } else { clean };
+        let ws_name = if clean.is_empty() {
+            "Nuovo Spazio"
+        } else {
+            clean
+        };
         let id = next_id("ws");
         let Some(prof) = self.active_profile_mut() else {
             return String::new();
@@ -433,11 +476,12 @@ impl WorkspaceStore {
         let Some(prof) = self.active_profile_mut() else {
             return;
         };
-        let next_count = if let Some(pos) = prof.visited_sites.iter().position(|s| s.origin == origin) {
-            prof.visited_sites.remove(pos).visit_count.saturating_add(1)
-        } else {
-            1
-        };
+        let next_count =
+            if let Some(pos) = prof.visited_sites.iter().position(|s| s.origin == origin) {
+                prof.visited_sites.remove(pos).visit_count.saturating_add(1)
+            } else {
+                1
+            };
         prof.visited_sites.insert(
             0,
             VisitedSite {

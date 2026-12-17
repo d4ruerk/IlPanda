@@ -1,0 +1,16 @@
+{
+  "project": "d4ruerk/IlPanda",
+  "version": "1.1.0",
+  "date_utc": "2026-12-15T22:49:41Z",
+  "environment": {
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Arch Linux rust 1:1.100.1-1)",
+    "kernel": "Linux 7.3.8-1-cachyos-eac x86_64",
+    "cpu": "AMD Ryzen 9 9900X 12-Core Processor"
+  },
+  "suites_verified": [
+    "ilpanda-engine::hotpath_perf_tests",
+    "ilpanda-engine::psl_conformance_tests",
+    "ilpanda-engine::fingerprint_coherence_tests"
+  ],
+  "notes": "Local reproducible harness; raw comparative browser PSS/paint metrics remain null until run on dedicated host with pinned WebKitGTK/Firefox/Chromium."
+}

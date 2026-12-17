@@ -132,7 +132,11 @@ fn decode_base32_to_20(s: &str) -> Option<[u8; 20]> {
             }
         }
     }
-    if idx == 20 { Some(out) } else { None }
+    if idx == 20 {
+        Some(out)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -176,7 +180,9 @@ fn parse_bencode_at(data: &[u8], pos: usize) -> Result<(BVal<'_>, usize), String
             let len_str = std::str::from_utf8(&data[pos..colon]).map_err(|e| e.to_string())?;
             let len = len_str.parse::<usize>().map_err(|e| e.to_string())?;
             let start = colon + 1;
-            let end = start.checked_add(len).ok_or_else(|| "Bencode overflow".to_string())?;
+            let end = start
+                .checked_add(len)
+                .ok_or_else(|| "Bencode overflow".to_string())?;
             if end > data.len() {
                 return Err("Bencode byte string out of bounds".into());
             }
@@ -261,7 +267,8 @@ pub fn parse_torrent_bytes(data: &[u8]) -> Result<TorrentMeta, String> {
         }
     }
 
-    let (raw_info, info_val) = info_slice.ok_or_else(|| "Missing `info` dict in torrent".to_string())?;
+    let (raw_info, info_val) =
+        info_slice.ok_or_else(|| "Missing `info` dict in torrent".to_string())?;
     let info_hash_raw = sha1_digest(raw_info);
     let info_hash_hex = to_hex_lower(&info_hash_raw);
 
@@ -331,7 +338,8 @@ pub fn parse_magnet_uri(uri: &str) -> Result<TorrentMeta, String> {
         match k.as_ref() {
             "xt" => {
                 if let Some(hash_part) = v.strip_prefix("urn:btih:") {
-                    info_hash_raw = from_hex_20(hash_part).or_else(|| decode_base32_to_20(hash_part));
+                    info_hash_raw =
+                        from_hex_20(hash_part).or_else(|| decode_base32_to_20(hash_part));
                 }
             }
             "dn" => {
@@ -350,7 +358,8 @@ pub fn parse_magnet_uri(uri: &str) -> Result<TorrentMeta, String> {
         }
     }
 
-    let raw = info_hash_raw.ok_or_else(|| "Missing or invalid xt=urn:btih in magnet URI".to_string())?;
+    let raw =
+        info_hash_raw.ok_or_else(|| "Missing or invalid xt=urn:btih in magnet URI".to_string())?;
     let hex = to_hex_lower(&raw);
     Ok(TorrentMeta {
         name: name.unwrap_or_else(|| format!("magnet-{}", &hex[..10])),
@@ -387,7 +396,9 @@ pub fn plan_byte_ranges(total_bytes: u64, connections: u8) -> Vec<(u64, u64)> {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum DownloadKind {
-    HttpSegmented { connections: u8 },
+    HttpSegmented {
+        connections: u8,
+    },
     TorrentMagnet {
         info_hash: String,
         trackers: Vec<String>,
@@ -437,10 +448,12 @@ impl DownloadManager {
     }
 
     pub fn clear_completed(&self) {
-        self.items
-            .write()
-            .unwrap()
-            .retain(|d| matches!(d.status, DownloadStatus::Queued | DownloadStatus::Downloading));
+        self.items.write().unwrap().retain(|d| {
+            matches!(
+                d.status,
+                DownloadStatus::Queued | DownloadStatus::Downloading
+            )
+        });
     }
 
     fn update_item(&self, id: &str, f: impl FnOnce(&mut DownloadItem)) {
@@ -450,7 +463,12 @@ impl DownloadManager {
         }
     }
 
-    pub fn start_http_download(&self, raw_url: &str, download_dir: &Path, connections: u8) -> String {
+    pub fn start_http_download(
+        &self,
+        raw_url: &str,
+        download_dir: &Path,
+        connections: u8,
+    ) -> String {
         let conns = connections.clamp(2, 16);
         let id = next_dl_id();
         let filename = url::Url::parse(raw_url)
@@ -516,7 +534,16 @@ impl DownloadManager {
                         let range_arg = format!("{}-{}", start, end);
                         let p_str = part_path.to_string_lossy().to_string();
                         let st = Command::new("curl")
-                            .args(["-fsSL", "--max-time", "120", "-r", &range_arg, "-o", &p_str, &u_clone])
+                            .args([
+                                "-fsSL",
+                                "--max-time",
+                                "120",
+                                "-r",
+                                &range_arg,
+                                "-o",
+                                &p_str,
+                                &u_clone,
+                            ])
                             .status()
                             .map_err(|e| e.to_string())?;
                         if !st.success() {
@@ -612,13 +639,24 @@ impl DownloadManager {
         id
     }
 
-    pub fn start_magnet_or_torrent(&self, source: &str, download_dir: &Path) -> Result<String, String> {
+    pub fn start_magnet_or_torrent(
+        &self,
+        source: &str,
+        download_dir: &Path,
+    ) -> Result<String, String> {
         let meta = if source.trim().starts_with("magnet:") {
             parse_magnet_uri(source)?
         } else {
             let bytes = if source.starts_with("http://") || source.starts_with("https://") {
                 let out = Command::new("curl")
-                    .args(["-fsSL", "--max-time", "25", "--max-filesize", "10485760", source])
+                    .args([
+                        "-fsSL",
+                        "--max-time",
+                        "25",
+                        "--max-filesize",
+                        "10485760",
+                        source,
+                    ])
                     .output()
                     .map_err(|e| e.to_string())?;
                 if !out.status.success() {
@@ -730,7 +768,9 @@ impl DownloadManager {
                         it.status = if !peers.is_empty() || !meta.trackers.is_empty() {
                             DownloadStatus::Completed
                         } else {
-                            DownloadStatus::Failed("Nessun tracker HTTP raggiungibile o aria2c assente".into())
+                            DownloadStatus::Failed(
+                                "Nessun tracker HTTP raggiungibile o aria2c assente".into(),
+                            )
                         };
                         it.detail_note = format!(
                             "Metadata BT pronto • {} peer ({} handshake v1.0)",
@@ -817,7 +857,10 @@ fn pct_encode_bytes(bytes: &[u8]) -> String {
     s
 }
 
-fn announce_http_tracker(tracker_url: &str, info_hash: &[u8; 20]) -> Result<Vec<SocketAddr>, String> {
+fn announce_http_tracker(
+    tracker_url: &str,
+    info_hash: &[u8; 20],
+) -> Result<Vec<SocketAddr>, String> {
     let sep = if tracker_url.contains('?') { '&' } else { '?' };
     let full = format!(
         "{}{}info_hash={}&peer_id=-MP0100-ILPANDA00001&port=6881&uploaded=0&downloaded=0&left=1000&compact=1&event=started",
@@ -826,7 +869,14 @@ fn announce_http_tracker(tracker_url: &str, info_hash: &[u8; 20]) -> Result<Vec<
         pct_encode_bytes(info_hash)
     );
     let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "8", "--max-filesize", "524288", &full])
+        .args([
+            "-fsSL",
+            "--max-time",
+            "8",
+            "--max-filesize",
+            "524288",
+            &full,
+        ])
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {

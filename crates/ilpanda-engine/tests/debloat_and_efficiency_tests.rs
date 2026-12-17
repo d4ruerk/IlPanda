@@ -18,10 +18,22 @@ fn test_must_architecture_routing_and_isolation() {
     assert!(engine.is_policy_active(&MustPolicy::BlockThirdPartyTrackers));
 
     // Internal scheme routing
-    assert_eq!(MustEngine::normalize_and_route_url("chrome://settings"), "panda://settings");
-    assert_eq!(MustEngine::normalize_and_route_url("brave://wallet"), "panda://wallet");
-    assert_eq!(MustEngine::normalize_and_route_url("must://extensions"), "panda://extensions");
-    assert_eq!(MustEngine::normalize_and_route_url("about:blank"), "panda://newtab");
+    assert_eq!(
+        MustEngine::normalize_and_route_url("chrome://settings"),
+        "panda://settings"
+    );
+    assert_eq!(
+        MustEngine::normalize_and_route_url("brave://wallet"),
+        "panda://wallet"
+    );
+    assert_eq!(
+        MustEngine::normalize_and_route_url("must://extensions"),
+        "panda://extensions"
+    );
+    assert_eq!(
+        MustEngine::normalize_and_route_url("about:blank"),
+        "panda://newtab"
+    );
 
     // HTTPS-Only upgrade
     assert_eq!(
@@ -51,7 +63,10 @@ fn test_must_architecture_routing_and_isolation() {
     let c1 = engine.register_tab_origin("Personal", "https://github.com/d4ruerk");
     let c2 = engine.register_tab_origin("Work", "https://github.com/d4ruerk");
     let c3 = OriginSiteIsolator::container_id_for("Personal", "https://youtube.com");
-    assert_ne!(c1, c2, "Same origin in different spaces must have isolated containers");
+    assert_ne!(
+        c1, c2,
+        "Same origin in different spaces must have isolated containers"
+    );
     assert_ne!(c1, c3, "Different origins must have isolated containers");
 
     // First-party Must Shield blocker
@@ -89,6 +104,50 @@ fn test_must_memory_manager_and_suspension() {
 
     MustMemoryManager::unsuspend_tab(&mut tabs[1]);
     assert!(matches!(tabs[1].state, TabState::Active));
+}
+
+#[test]
+fn test_max_15_active_tabs_lru_suspension() {
+    let mgr = MustMemoryManager::with_limits(Duration::from_secs(3600), 4096, 15);
+    let now = Instant::now();
+    let mut tabs: Vec<MustTab> = (0..20)
+        .map(|i| MustTab {
+            id: format!("tab-{}", i),
+            title: format!("Tab {}", i),
+            current_url: format!("https://example{}.org", i),
+            favicon_url: None,
+            space_id: "Personal".to_string(),
+            is_pinned: false,
+            container_id: format!("c-{}", i),
+            tab_group: None,
+            state: if i == 19 {
+                TabState::Active
+            } else {
+                TabState::Inactive {
+                    last_interaction: now - Duration::from_secs((20 - i) as u64),
+                }
+            },
+            estimated_memory_kb: 24 * 1024,
+        })
+        .collect();
+
+    let suspended = mgr.process_tab_suspensions(&mut tabs);
+    assert_eq!(suspended, 5);
+    for (i, t) in tabs.iter().enumerate() {
+        if i < 5 {
+            assert!(
+                matches!(t.state, TabState::Suspended { .. }),
+                "oldest tab {} should be suspended",
+                i
+            );
+        } else {
+            assert!(
+                !matches!(t.state, TabState::Suspended { .. }),
+                "recent tab {} should stay live",
+                i
+            );
+        }
+    }
 }
 
 #[test]
@@ -141,9 +200,10 @@ fn test_must_scheduler_pipeline_and_speculative_preloader() {
     assert_ne!(c_yt.priority, ContainerPriority::Discarded);
 
     // 2. Network pipeline: blocks javascript:, tracker domains, and extension DNR; upgrades & strips
-    let block_js = engine
-        .pipeline
-        .evaluate_navigation("javascript:alert(1)", true, true, true, |_| false);
+    let block_js =
+        engine
+            .pipeline
+            .evaluate_navigation("javascript:alert(1)", true, true, true, |_| false);
     assert!(matches!(block_js, NetworkDecision::Block { .. }));
 
     let block_shield = engine.pipeline.evaluate_navigation(
@@ -185,8 +245,12 @@ fn test_must_scheduler_pipeline_and_speculative_preloader() {
     assert_eq!(engine.pipeline.stats().https_upgrades, 1);
 
     // 3. Zero-disk speculative preloader
-    engine.preloader.record_transition("duckduckgo.com", "github.com");
-    engine.preloader.record_transition("duckduckgo.com", "crates.io");
+    engine
+        .preloader
+        .record_transition("duckduckgo.com", "github.com");
+    engine
+        .preloader
+        .record_transition("duckduckgo.com", "crates.io");
     let preds = engine.preloader.predict_next_hosts("duckduckgo.com");
     assert_eq!(preds[0], "crates.io");
     assert_eq!(preds[1], "github.com");

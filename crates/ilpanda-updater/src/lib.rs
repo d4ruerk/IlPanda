@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -35,7 +37,11 @@ impl SemVer {
         let major = parts[0].parse().ok()?;
         let minor = parts[1].parse().ok()?;
         let patch = parts[2].split('-').next()?.parse().ok()?;
-        Some(Self { major, minor, patch })
+        Some(Self {
+            major,
+            minor,
+            patch,
+        })
     }
 }
 
@@ -77,7 +83,9 @@ impl PandaUpdater {
 
         let latest_semver = match SemVer::parse(&release.tag_name) {
             Some(v) => v,
-            None => return UpdateStatus::CheckFailed("Invalid release tag from GitHub".to_string()),
+            None => {
+                return UpdateStatus::CheckFailed("Invalid release tag from GitHub".to_string())
+            }
         };
 
         if latest_semver > current_semver {

@@ -6,9 +6,9 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+must-sys.workspace = true
 serde.workspace = true
 tokio.workspace = true
-libc.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies]

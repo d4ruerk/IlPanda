@@ -1,6 +1,6 @@
 ; Inno Setup Script for IlPanda Browser (Windows 11 / 10)
 #define MyAppName "IlPanda"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "d4ruerk"
 #define MyAppURL "https://github.com/d4ruerk/IlPanda"
 #define MyAppExeName "ilpanda.exe"

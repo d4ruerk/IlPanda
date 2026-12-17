@@ -20,7 +20,7 @@ pub enum ThemeMode {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub enum TabLayout {
     #[default]
-    Vertical,   // Default: Must vertical tab sidebar
+    Vertical, // Default: Must vertical tab sidebar
     Horizontal, // Classic horizontal top tab bar
 }
 
@@ -80,7 +80,8 @@ impl SearchEngine {
     }
 
     pub fn search_url(&self, query: &str) -> String {
-        let encoded = url::form_urlencoded::byte_serialize(query.trim().as_bytes()).collect::<String>();
+        let encoded =
+            url::form_urlencoded::byte_serialize(query.trim().as_bytes()).collect::<String>();
         match self {
             Self::DuckDuckGo => format!("https://duckduckgo.com/?q={}", encoded),
             Self::Startpage => format!("https://www.startpage.com/do/search?q={}", encoded),
@@ -118,13 +119,18 @@ pub struct GeneralConfig {
     pub bookmarks_bar_visible: bool,
     pub open_links_in_new_tab: bool,
     pub show_profile_picker_on_startup: bool,
+    pub news_enabled: bool,
+    pub news_category: String,
+    pub translation_auto_detect: bool,
+    pub translation_target_lang: String,
 }
 
 impl Default for GeneralConfig {
     fn default() -> Self {
         #[cfg(target_os = "windows")]
         let dl = {
-            let profile = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Default".to_string());
+            let profile =
+                std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users\\Default".to_string());
             format!("{}\\Downloads", profile)
         };
         #[cfg(target_os = "macos")]
@@ -152,6 +158,10 @@ impl Default for GeneralConfig {
             bookmarks_bar_visible: false,
             open_links_in_new_tab: true,
             show_profile_picker_on_startup: true,
+            news_enabled: false,
+            news_category: "tecnologia".to_string(),
+            translation_auto_detect: true,
+            translation_target_lang: "it".to_string(),
         }
     }
 }
@@ -171,6 +181,10 @@ pub struct AppearanceConfig {
     pub page_zoom_percent: u16,
     pub show_kofi_badge_in_newtab: bool,
     pub force_smart_dark_mode: bool,
+    pub compact_mode: bool,
+    pub ambient_gradient: bool,
+    pub remote_newtab_wallpaper: bool,
+    pub reduced_motion: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -183,11 +197,15 @@ impl Default for AppearanceConfig {
             sidebar_auto_hide: false,
             high_contrast: true,
             smooth_transitions: true,
-            viewport_border_radius_px: 10,
+            viewport_border_radius_px: 12,
             font_size_px: 15,
             page_zoom_percent: 100,
             show_kofi_badge_in_newtab: true,
             force_smart_dark_mode: false,
+            compact_mode: false,
+            ambient_gradient: true,
+            remote_newtab_wallpaper: false,
+            reduced_motion: false,
         }
     }
 }
@@ -241,7 +259,7 @@ impl Default for PrivacyConfig {
             adblock_enabled: true,
             must_shield_enabled: true,
             must_shield_auto_update: true,
-            must_shield_version: "1.0.0".to_string(),
+            must_shield_version: "1.1.0".to_string(),
             tab_suspension_enabled: true,
             tab_suspension_timeout_minutes: 15,
             https_only_mode: true,
@@ -262,6 +280,7 @@ pub struct PerformanceConfig {
     pub memory_saver_enabled: bool,
     pub tab_suspension_timeout_minutes: u32,
     pub max_ram_mb_per_tab: u32,
+    pub max_active_tabs: u32,
     pub hardware_acceleration: bool,
     pub disable_page_cache: bool,
     pub auto_heap_compaction: bool,
@@ -272,7 +291,8 @@ impl Default for PerformanceConfig {
         Self {
             memory_saver_enabled: true,
             tab_suspension_timeout_minutes: 15,
-            max_ram_mb_per_tab: 256,
+            max_ram_mb_per_tab: 128,
+            max_active_tabs: 15,
             hardware_acceleration: true,
             disable_page_cache: true,
             auto_heap_compaction: true,
@@ -379,7 +399,12 @@ impl MasterConfig {
 
     /// Apply a key/value setting update from the Settings UI (`panda://action/set`).
     pub fn apply_setting(&mut self, key: &str, val: &str) -> bool {
-        let parse_bool = |v: &str| matches!(v.trim().to_lowercase().as_str(), "true" | "1" | "on" | "yes");
+        let parse_bool = |v: &str| {
+            matches!(
+                v.trim().to_lowercase().as_str(),
+                "true" | "1" | "on" | "yes"
+            )
+        };
         match key {
             "general.startup" => {
                 self.general.startup_behavior = match val {
@@ -415,6 +440,35 @@ impl MasterConfig {
             "general.show_profile_picker" => {
                 self.general.show_profile_picker_on_startup = parse_bool(val);
                 true
+            }
+            "general.news_enabled" => {
+                self.general.news_enabled = parse_bool(val);
+                true
+            }
+            "general.news_category" => {
+                let clean = val.trim().to_lowercase();
+                if matches!(
+                    clean.as_str(),
+                    "tecnologia" | "italia" | "mondo" | "scienza" | "linux"
+                ) {
+                    self.general.news_category = clean;
+                    true
+                } else {
+                    false
+                }
+            }
+            "general.translation_auto_detect" => {
+                self.general.translation_auto_detect = parse_bool(val);
+                true
+            }
+            "general.translation_target_lang" => {
+                let clean = val.trim().to_lowercase();
+                if matches!(clean.as_str(), "it" | "en" | "es" | "fr" | "de" | "pt") {
+                    self.general.translation_target_lang = clean;
+                    true
+                } else {
+                    false
+                }
             }
             "appearance.theme" => {
                 self.appearance.theme_mode = match val {
@@ -459,6 +513,25 @@ impl MasterConfig {
             }
             "appearance.smart_dark_mode" => {
                 self.appearance.force_smart_dark_mode = parse_bool(val);
+                true
+            }
+            "appearance.compact_mode" => {
+                let on = parse_bool(val);
+                self.appearance.compact_mode = on;
+                self.appearance.sidebar_auto_hide = on;
+                true
+            }
+            "appearance.ambient_gradient" => {
+                self.appearance.ambient_gradient = parse_bool(val);
+                true
+            }
+            "appearance.remote_newtab_wallpaper" => {
+                self.appearance.remote_newtab_wallpaper = parse_bool(val);
+                true
+            }
+            "appearance.reduced_motion" => {
+                self.appearance.reduced_motion = parse_bool(val);
+                self.appearance.smooth_transitions = !self.appearance.reduced_motion;
                 true
             }
             "appearance.border_radius" => {
@@ -574,6 +647,14 @@ impl MasterConfig {
             "performance.max_ram_mb" => {
                 if let Ok(mb) = val.parse::<u32>() {
                     self.performance.max_ram_mb_per_tab = mb.clamp(64, 2048);
+                    true
+                } else {
+                    false
+                }
+            }
+            "performance.max_active_tabs" => {
+                if let Ok(n) = val.parse::<u32>() {
+                    self.performance.max_active_tabs = n.clamp(1, 100);
                     true
                 } else {
                     false

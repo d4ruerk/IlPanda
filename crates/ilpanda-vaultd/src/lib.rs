@@ -1,8 +1,13 @@
+#![forbid(unsafe_code)]
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(not(unix))]
+use tokio::net::{TcpListener, TcpStream};
+#[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::RwLock;
 
@@ -74,47 +79,18 @@ impl VaultServer {
 
     /// Hardens the daemon memory against ptrace, memory dumping and disk swap
     pub fn apply_process_hardening() {
-        #[cfg(target_os = "linux")]
-        unsafe {
-            // Block memory dumping and unauthorized ptrace inspection
-            libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
-        }
-        #[cfg(target_os = "macos")]
-        unsafe {
-            // Block debugger attach on macOS
-            const PT_DENY_ATTACH: libc::c_int = 31;
-            extern "C" {
-                fn ptrace(req: libc::c_int, pid: libc::pid_t, addr: *mut libc::c_void, data: libc::c_int) -> libc::c_int;
-            }
-            ptrace(PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0);
-        }
-        #[cfg(target_os = "windows")]
-        {
-            // Windows memory and process isolation active
-        }
+        must_sys::vault::apply_process_hardening();
     }
 
     /// Lock memory buffer in RAM to prevent paging to swap space
     pub fn lock_memory_buffer(buffer: &[u8]) {
-        #[cfg(unix)]
-        unsafe {
-            let addr = buffer.as_ptr() as *const libc::c_void;
-            let len = buffer.len();
-            libc::mlock(addr, len);
-        }
-        #[cfg(windows)]
-        unsafe {
-            extern "system" {
-                fn VirtualLock(lpAddress: *const std::ffi::c_void, dwSize: usize) -> i32;
-            }
-            VirtualLock(buffer.as_ptr() as *const _, buffer.len());
-        }
+        must_sys::vault::lock_memory_buffer(buffer);
     }
 
     pub fn default_socket_path() -> PathBuf {
         #[cfg(unix)]
         {
-            let uid = unsafe { libc::getuid() };
+            let uid = must_sys::vault::current_uid();
             PathBuf::from(format!("/tmp/ilpanda-vault-{}.sock", uid))
         }
         #[cfg(windows)]
@@ -159,79 +135,98 @@ impl VaultServer {
             let _ = std::fs::create_dir_all(parent);
         }
 
-        let listener = UnixListener::bind(&self.socket_path)?;
-        println!("🔒 ilpanda-vaultd listening securely on {:?}", self.socket_path);
+        #[cfg(unix)]
+        {
+            let listener = UnixListener::bind(&self.socket_path)?;
+            println!(
+                "🔒 ilpanda-vaultd listening securely on {:?}",
+                self.socket_path
+            );
 
-        loop {
-            match listener.accept().await {
-                Ok((mut stream, _addr)) => {
-                    // Security Check: Verify Peer Credentials across platforms
-                    #[cfg(target_os = "linux")]
-                    {
+            loop {
+                match listener.accept().await {
+                    Ok((mut stream, _addr)) => {
                         use std::os::unix::io::AsRawFd;
                         let fd = stream.as_raw_fd();
-                        let mut ucred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-                        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-                        let res = unsafe {
-                            libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, &mut ucred as *mut _ as *mut _, &mut len)
-                        };
-                        let current_uid = unsafe { libc::getuid() };
-                        if res != 0 || ucred.uid != current_uid {
-                            eprintln!("Vault Security Block: Rejected unauthorized socket peer (UID mismatch on Linux)");
+                        if !must_sys::vault::verify_unix_peer_uid(fd) {
+                            eprintln!("Vault Security Block: Rejected unauthorized socket peer (UID mismatch)");
                             continue;
                         }
-                    }
 
-                    #[cfg(target_os = "macos")]
-                    {
-                        use std::os::unix::io::AsRawFd;
-                        let fd = stream.as_raw_fd();
-                        extern "C" {
-                            fn getpeereid(s: libc::c_int, euid: *mut libc::uid_t, egid: *mut libc::gid_t) -> libc::c_int;
-                        }
-                        let mut euid: libc::uid_t = 0;
-                        let mut egid: libc::gid_t = 0;
-                        let res = unsafe { getpeereid(fd, &mut euid, &mut egid) };
-                        let current_uid = unsafe { libc::getuid() };
-                        if res != 0 || euid != current_uid {
-                            eprintln!("Vault Security Block: Rejected unauthorized socket peer (UID mismatch on macOS)");
-                            continue;
-                        }
-                    }
+                        let creds = self.credentials.clone();
+                        let tokens = self.valid_tokens.clone();
+                        let storage = self.storage_path.clone();
+                        let failed = self.failed_attempts.clone();
+                        let last_fail = self.last_failure_time.clone();
 
-                    #[cfg(target_os = "windows")]
-                    {
-                        // On Windows 11, socket permissions are isolated to current user temp folder
-                    }
-
-                    let creds = self.credentials.clone();
-                    let tokens = self.valid_tokens.clone();
-                    let storage = self.storage_path.clone();
-                    let failed = self.failed_attempts.clone();
-                    let last_fail = self.last_failure_time.clone();
-
-                    tokio::spawn(async move {
-                        let mut buf = vec![0u8; 16384];
-                        if let Ok(n) = stream.read(&mut buf).await {
-                            if n > 0 {
-                                let resp = Self::handle_client_request(
-                                    &buf[..n],
-                                    creds,
-                                    tokens,
-                                    &storage,
-                                    failed,
-                                    last_fail,
-                                ).await;
-                                if let Ok(resp_bytes) = serde_json::to_vec(&resp) {
-                                    let _ = stream.write_all(&resp_bytes).await;
+                        tokio::spawn(async move {
+                            let mut buf = vec![0u8; 16384];
+                            if let Ok(n) = stream.read(&mut buf).await {
+                                if n > 0 {
+                                    let resp = Self::handle_client_request(
+                                        &buf[..n],
+                                        creds,
+                                        tokens,
+                                        &storage,
+                                        failed,
+                                        last_fail,
+                                    )
+                                    .await;
+                                    if let Ok(resp_bytes) = serde_json::to_vec(&resp) {
+                                        let _ = stream.write_all(&resp_bytes).await;
+                                    }
                                 }
                             }
-                        }
-                    });
+                        });
+                    }
+                    Err(e) => {
+                        eprintln!("Vault accept error: {}", e);
+                        break;
+                    }
                 }
-                Err(e) => {
-                    eprintln!("Vault accept error: {}", e);
-                    break;
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let addr = listener.local_addr()?;
+            std::fs::write(&self.socket_path, addr.to_string())?;
+            println!("🔒 ilpanda-vaultd listening locally on {}", addr);
+
+            loop {
+                match listener.accept().await {
+                    Ok((mut stream, _addr)) => {
+                        let creds = self.credentials.clone();
+                        let tokens = self.valid_tokens.clone();
+                        let storage = self.storage_path.clone();
+                        let failed = self.failed_attempts.clone();
+                        let last_fail = self.last_failure_time.clone();
+
+                        tokio::spawn(async move {
+                            let mut buf = vec![0u8; 16384];
+                            if let Ok(n) = stream.read(&mut buf).await {
+                                if n > 0 {
+                                    let resp = Self::handle_client_request(
+                                        &buf[..n],
+                                        creds,
+                                        tokens,
+                                        &storage,
+                                        failed,
+                                        last_fail,
+                                    )
+                                    .await;
+                                    if let Ok(resp_bytes) = serde_json::to_vec(&resp) {
+                                        let _ = stream.write_all(&resp_bytes).await;
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        eprintln!("Vault accept error: {}", e);
+                        break;
+                    }
                 }
             }
         }
@@ -268,7 +263,13 @@ impl VaultServer {
             VaultRequest::GenerateUserActionToken => {
                 use sha2::{Digest, Sha256};
                 let mut hasher = Sha256::new();
-                hasher.update(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos().to_le_bytes());
+                hasher.update(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                        .to_le_bytes(),
+                );
                 hasher.update(b"HARDENED_PHYSICAL_CLICK_TOKEN_SALT_V2");
                 let token = format!("{:x}", hasher.finalize());
 
@@ -276,7 +277,10 @@ impl VaultServer {
                 tokens_lock.insert(token.clone(), std::time::Instant::now());
                 VaultResponse::TokenGenerated(token)
             }
-            VaultRequest::StoreCredential { user_action_token, credential } => {
+            VaultRequest::StoreCredential {
+                user_action_token,
+                credential,
+            } => {
                 if !Self::verify_and_consume_token(&valid_tokens, &user_action_token).await {
                     Self::register_failure(&failed_attempts, &last_failure_time).await;
                     return VaultResponse::AccessDenied(
@@ -293,7 +297,10 @@ impl VaultServer {
                 }
                 VaultResponse::Success
             }
-            VaultRequest::GetCredential { user_action_token, domain } => {
+            VaultRequest::GetCredential {
+                user_action_token,
+                domain,
+            } => {
                 if !Self::verify_and_consume_token(&valid_tokens, &user_action_token).await {
                     Self::register_failure(&failed_attempts, &last_failure_time).await;
                     return VaultResponse::AccessDenied(
@@ -317,7 +324,10 @@ impl VaultServer {
                 let domains: Vec<String> = lock.keys().cloned().collect();
                 VaultResponse::DomainList(domains)
             }
-            VaultRequest::DeleteCredential { user_action_token, domain } => {
+            VaultRequest::DeleteCredential {
+                user_action_token,
+                domain,
+            } => {
                 if !Self::verify_and_consume_token(&valid_tokens, &user_action_token).await {
                     Self::register_failure(&failed_attempts, &last_failure_time).await;
                     return VaultResponse::AccessDenied(
@@ -335,7 +345,10 @@ impl VaultServer {
         }
     }
 
-    async fn register_failure(failed: &Arc<RwLock<u32>>, last_fail: &Arc<RwLock<std::time::Instant>>) {
+    async fn register_failure(
+        failed: &Arc<RwLock<u32>>,
+        last_fail: &Arc<RwLock<std::time::Instant>>,
+    ) {
         let mut count = failed.write().await;
         *count += 1;
         let mut time = last_fail.write().await;
@@ -390,8 +403,14 @@ impl VaultClient {
     }
 
     pub async fn send_request(&self, request: &VaultRequest) -> anyhow::Result<VaultResponse> {
-        let mut stream = UnixStream::connect(&self.socket_path).await?;
         let bytes = serde_json::to_vec(request)?;
+        #[cfg(unix)]
+        let mut stream = UnixStream::connect(&self.socket_path).await?;
+        #[cfg(not(unix))]
+        let mut stream = {
+            let addr_str = std::fs::read_to_string(&self.socket_path)?;
+            TcpStream::connect(addr_str.trim()).await?
+        };
         stream.write_all(&bytes).await?;
         stream.shutdown().await?;
 
@@ -402,32 +421,48 @@ impl VaultClient {
     }
 
     pub async fn ping(&self) -> bool {
-        matches!(self.send_request(&VaultRequest::Ping).await, Ok(VaultResponse::Pong))
+        matches!(
+            self.send_request(&VaultRequest::Ping).await,
+            Ok(VaultResponse::Pong)
+        )
     }
 
     pub async fn generate_action_token(&self) -> anyhow::Result<String> {
-        match self.send_request(&VaultRequest::GenerateUserActionToken).await? {
+        match self
+            .send_request(&VaultRequest::GenerateUserActionToken)
+            .await?
+        {
             VaultResponse::TokenGenerated(token) => Ok(token),
             other => anyhow::bail!("Unexpected response: {:?}", other),
         }
     }
 
     pub async fn store_credential(&self, token: &str, cred: VaultCredential) -> anyhow::Result<()> {
-        match self.send_request(&VaultRequest::StoreCredential {
-            user_action_token: token.to_string(),
-            credential: cred,
-        }).await? {
+        match self
+            .send_request(&VaultRequest::StoreCredential {
+                user_action_token: token.to_string(),
+                credential: cred,
+            })
+            .await?
+        {
             VaultResponse::Success => Ok(()),
             VaultResponse::AccessDenied(msg) => anyhow::bail!("Access Denied: {}", msg),
             other => anyhow::bail!("Unexpected response: {:?}", other),
         }
     }
 
-    pub async fn get_credential(&self, token: &str, domain: &str) -> anyhow::Result<Option<VaultCredential>> {
-        match self.send_request(&VaultRequest::GetCredential {
-            user_action_token: token.to_string(),
-            domain: domain.to_string(),
-        }).await? {
+    pub async fn get_credential(
+        &self,
+        token: &str,
+        domain: &str,
+    ) -> anyhow::Result<Option<VaultCredential>> {
+        match self
+            .send_request(&VaultRequest::GetCredential {
+                user_action_token: token.to_string(),
+                domain: domain.to_string(),
+            })
+            .await?
+        {
             VaultResponse::CredentialFound(c) => Ok(c),
             VaultResponse::AccessDenied(msg) => anyhow::bail!("Access Denied: {}", msg),
             other => anyhow::bail!("Unexpected response: {:?}", other),

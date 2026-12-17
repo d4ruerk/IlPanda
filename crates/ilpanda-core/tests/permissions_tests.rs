@@ -33,12 +33,20 @@ async fn test_temporal_permissions_and_mock_response() {
         .await;
     assert!(
         interceptor
-            .check_permission("ext_recorder", PermissionType::CameraMicrophone, Some("tab_video_1"))
+            .check_permission(
+                "ext_recorder",
+                PermissionType::CameraMicrophone,
+                Some("tab_video_1")
+            )
             .await
     );
     assert!(
         !interceptor
-            .check_permission("ext_recorder", PermissionType::CameraMicrophone, Some("tab_other"))
+            .check_permission(
+                "ext_recorder",
+                PermissionType::CameraMicrophone,
+                Some("tab_other")
+            )
             .await
     );
 
@@ -46,7 +54,11 @@ async fn test_temporal_permissions_and_mock_response() {
     interceptor.on_tab_closed("tab_video_1").await;
     assert!(
         !interceptor
-            .check_permission("ext_recorder", PermissionType::CameraMicrophone, Some("tab_video_1"))
+            .check_permission(
+                "ext_recorder",
+                PermissionType::CameraMicrophone,
+                Some("tab_video_1")
+            )
             .await
     );
 
@@ -66,7 +78,12 @@ async fn test_android_four_state_permissions_and_fake_simulation() {
 
     // 1. AlwaysAllow
     interceptor
-        .set_permission("https://meet.example.com", PermissionType::Camera, PermissionState::AlwaysAllow, None)
+        .set_permission(
+            "https://meet.example.com",
+            PermissionType::Camera,
+            PermissionState::AlwaysAllow,
+            None,
+        )
         .await;
     assert_eq!(
         interceptor
@@ -77,24 +94,42 @@ async fn test_android_four_state_permissions_and_fake_simulation() {
 
     // 2. AllowOnce -> first call Allow, second call falls back to SimulateFake
     interceptor
-        .set_permission("https://maps.example.com", PermissionType::Geolocation, PermissionState::AllowOnce, None)
+        .set_permission(
+            "https://maps.example.com",
+            PermissionType::Geolocation,
+            PermissionState::AllowOnce,
+            None,
+        )
         .await;
     assert_eq!(
         interceptor
-            .evaluate_permission("https://maps.example.com", PermissionType::Geolocation, None)
+            .evaluate_permission(
+                "https://maps.example.com",
+                PermissionType::Geolocation,
+                None
+            )
             .await,
         PermissionDecision::Allow
     );
     assert!(matches!(
         interceptor
-            .evaluate_permission("https://maps.example.com", PermissionType::Geolocation, None)
+            .evaluate_permission(
+                "https://maps.example.com",
+                PermissionType::Geolocation,
+                None
+            )
             .await,
         PermissionDecision::SimulateFake(_)
     ));
 
     // 3. AlwaysDeny
     interceptor
-        .set_permission("ext:tracker@bad", PermissionType::Clipboard, PermissionState::AlwaysDeny, None)
+        .set_permission(
+            "ext:tracker@bad",
+            PermissionType::Clipboard,
+            PermissionState::AlwaysDeny,
+            None,
+        )
         .await;
     assert_eq!(
         interceptor
@@ -105,10 +140,19 @@ async fn test_android_four_state_permissions_and_fake_simulation() {
 
     // 4. SimulatedFake returns coherent pseudo-real data & JS enforcement shim
     interceptor
-        .set_permission("https://shop.example.com", PermissionType::Geolocation, PermissionState::SimulatedFake, None)
+        .set_permission(
+            "https://shop.example.com",
+            PermissionType::Geolocation,
+            PermissionState::SimulatedFake,
+            None,
+        )
         .await;
     match interceptor
-        .evaluate_permission("https://shop.example.com", PermissionType::Geolocation, None)
+        .evaluate_permission(
+            "https://shop.example.com",
+            PermissionType::Geolocation,
+            None,
+        )
         .await
     {
         PermissionDecision::SimulateFake(resp) => {

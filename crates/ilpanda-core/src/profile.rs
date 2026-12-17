@@ -61,13 +61,13 @@ impl ProfileManager {
         fs::create_dir_all(base_dir.join("profiles")).unwrap_or_default();
 
         let mut initial_extensions = HashMap::new();
-        // Register first-party immutable Must Shield circuit (GNU GPL v3.0, authored by d4ruerk)
+        // Register first-party immutable AdBlock circuit (GNU GPL v3.0, authored by d4ruerk)
         initial_extensions.insert(
             MUST_SHIELD_ID.to_string(),
             ExtensionMetadata {
                 id: MUST_SHIELD_ID.to_string(),
-                name: "Must Shield (Native)".to_string(),
-                version: "1.0.0".to_string(),
+                name: "AdBlock (Nativo)".to_string(),
+                version: "1.1.0".to_string(),
                 permissions: vec![
                     "webRequest".to_string(),
                     "webRequestBlocking".to_string(),
@@ -94,7 +94,9 @@ impl ProfileManager {
 
     pub fn profile_dir(&self, profile_id: &str) -> PathBuf {
         let safe = sanitize_identifier(profile_id).unwrap_or("invalid");
-        self.base_dir.join("profiles").join(format!("profile_{}", safe))
+        self.base_dir
+            .join("profiles")
+            .join(format!("profile_{}", safe))
     }
 
     pub fn profile_storage_dir(&self, profile_id: &str) -> PathBuf {
@@ -116,7 +118,7 @@ impl ProfileManager {
         if let Some(ext) = exts.get(extension_id) {
             if ext.is_system_immutable {
                 anyhow::bail!(
-                    "Security Constraint: Cannot remove native system component '{}' ({}). Must Shield is an immutable core circuit of IlPanda.",
+                    "Security Constraint: Cannot remove native system component '{}' ({}). AdBlock is an immutable core circuit of IlPanda.",
                     ext.name, ext.id
                 );
             }
@@ -203,7 +205,9 @@ impl ProfileManager {
         let safe_file = sanitize_identifier(filename)?;
 
         let key_lock = self.active_key.read().await;
-        let key = key_lock.as_ref().ok_or_else(|| anyhow::anyhow!("Profile is locked"))?;
+        let key = key_lock
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Profile is locked"))?;
 
         let active_id = self.active_profile_id.read().await;
         if *active_id != safe_id {
@@ -233,12 +237,18 @@ impl ProfileManager {
     }
 
     /// Read and decrypt profile file (`nonce || ciphertext || tag`)
-    pub async fn read_decrypted_file(&self, profile_id: &str, filename: &str) -> anyhow::Result<Vec<u8>> {
+    pub async fn read_decrypted_file(
+        &self,
+        profile_id: &str,
+        filename: &str,
+    ) -> anyhow::Result<Vec<u8>> {
         let safe_id = sanitize_identifier(profile_id)?;
         let safe_file = sanitize_identifier(filename)?;
 
         let key_lock = self.active_key.read().await;
-        let key = key_lock.as_ref().ok_or_else(|| anyhow::anyhow!("Profile is locked"))?;
+        let key = key_lock
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Profile is locked"))?;
 
         let active_id = self.active_profile_id.read().await;
         if *active_id != safe_id {

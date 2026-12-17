@@ -7,14 +7,16 @@
   <summary>Privacy-focused Rust web browser powered by the Must architecture</summary>
   <description>
     <p>
-      IlPanda is a next-generation web browser engineered in Rust on the original Must architecture, combining the strongest isolation, speed, and low-RAM principles with an adaptive auto-hiding sidebar workspace interface.
+      IlPanda is an original web browser engineered in Rust on the Must architecture by d4ruerk, featuring per-site schemeful container isolation (Public Suffix List), adaptive workspace UI, and local zero-telemetry privacy protections.
+    </p>
+    <p>
+      Rendering status: IlPanda v1.1.0 uses WebKit2GTK as a transitory rendering backend on Linux (and a local TCP bridge on Windows/macOS) while native Must rendering components are phased in via must-render-api and must-compat.
     </p>
     <ul>
-      <li>Must Architecture in Rust: Container-like per-tab sandboxing, zero-copy filtering, and minimal RAM footprint</li>
-      <li>Must Adaptive UI: Auto-hiding animated sidebar, quick tiles, Spaces, and rounded floating viewport</li>
+      <li>Must Architecture in Rust: Schemeful eTLD+1 site isolation (PSL ICANN + PRIVATE) and background tab suspension</li>
+      <li>Must Adaptive UI: Auto-hiding animated sidebar, compact mode, quick tiles, Spaces, and rounded floating viewport</li>
       <li>Native Chrome (.crx) &amp; Firefox (.xpi) WebExtension support with unified chrome.*/browser.* compatibility</li>
-      <li>Must Shield: First-party Rust ad/tracker blocker with cosmetic CSS filtering and anti-tracking protection</li>
-      <li>Memory Saver engine: zero page cache in RAM, tab suspension, and one-click heap compaction</li>
+      <li>Must Shield: First-party Rust ad/tracker blocker with cosmetic CSS filtering and anti-fingerprinting protection</li>
       <li>Out-of-Process Vault daemon with protected memory isolation and Canary honeypot traps</li>
     </ul>
   </description>
@@ -31,9 +33,14 @@
     <binary>ilpanda-mcp</binary>
   </provides>
   <releases>
+    <release version="1.1.0" date="2026-12-15">
+      <description>
+        <p>IlPanda v1.1.0: Canonical PSL schemeful site isolation (PSL-1..4), confined OS/WebKit FFI in must-sys, must-render-api + must-backend-webkit Strangler routing, OS CSPRNG hardening (CRY-1..6), zero-egress default New Tab (GDPR), and serene workspace UI refresh.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-12">
       <description>
-        <p>IlPanda Browser powered by the Must Rust architecture, adaptive auto-hiding sidebar UI, and native Chrome &amp; Firefox extensions.</p>
+        <p>Initial IlPanda Browser release powered by the Must Rust architecture.</p>
       </description>
     </release>
   </releases>

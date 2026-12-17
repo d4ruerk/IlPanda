@@ -1,0 +1,166 @@
+name: IlPanda Multiplatform Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Quality & Confinement Gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo run --locked --bin ilpanda -- --test-suite
+
+  build-windows:
+    name: Windows 11 (x86_64 Portable)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build Windows release binaries
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc --workspace
+
+      - name: Package Windows 11 Portable ZIP
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag -or $tag -eq "main") { $tag = "v1.1.0" }
+          $ver = $tag.TrimStart('v')
+          $stage = "IlPanda-$ver-windows-x86_64-portable"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/ilpanda.exe" "$stage/"
+          Copy-Item "target/x86_64-pc-windows-msvc/release/ilpanda-vaultd.exe" "$stage/"
+          Copy-Item "target/x86_64-pc-windows-msvc/release/ilpanda-mcp.exe" "$stage/"
+          Copy-Item "LICENSE","NOTICE","README.md","PRIVACY_POLICY.md" "$stage/"
+          Compress-Archive -Path "$stage/*" -DestinationPath "$stage.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ilpanda-windows-portable
+          path: IlPanda-*-windows-x86_64-portable.zip
+
+  build-macos:
+    name: macOS (${{ matrix.label }})
+    needs: verify
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            label: AppleSilicon-arm64
+          - target: x86_64-apple-darwin
+            label: Intel-x86_64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build macOS release binaries
+        run: cargo build --release --locked --target ${{ matrix.target }} --workspace
+
+      - name: Package macOS app bundle archive
+        run: |
+          TAG="${GITHUB_REF_NAME:-v1.1.0}"
+          VER="${TAG#v}"
+          APP_DIR="IlPanda.app/Contents/MacOS"
+          mkdir -p "${APP_DIR}" "IlPanda.app/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/ilpanda" "${APP_DIR}/ilpanda"
+          cp "target/${{ matrix.target }}/release/ilpanda-vaultd" "${APP_DIR}/ilpanda-vaultd"
+          cp "target/${{ matrix.target }}/release/ilpanda-mcp" "${APP_DIR}/ilpanda-mcp"
+          cat > IlPanda.app/Contents/Info.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>IlPanda</string>
+            <key>CFBundleIdentifier</key><string>io.github.d4ruerk.IlPanda</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleExecutable</key><string>ilpanda</string>
+            <key>LSMinimumSystemVersion</key><string>13.0</string>
+          </dict></plist>
+          EOF
+          cp LICENSE NOTICE README.md PRIVACY_POLICY.md IlPanda.app/Contents/Resources/
+          tar -czf "IlPanda-${VER}-macos-${{ matrix.label }}.tar.gz" IlPanda.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ilpanda-macos-${{ matrix.label }}
+          path: IlPanda-*-macos-*.tar.gz
+
+  build-linux-flatpak:
+    name: Linux Flatpak (x86_64 — CachyOS / Generic)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Flatpak & OSTree tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak ostree flatpak-builder
+          flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install -y flathub org.gnome.Platform//50 org.gnome.Sdk//50
+
+      - name: Build Flatpak bundle
+        run: |
+          chmod +x scripts/build_flatpak.sh scripts/generate_icons.sh
+          ./scripts/build_flatpak.sh
+          TAG="${GITHUB_REF_NAME:-v1.1.0}"
+          VER="${TAG#v}"
+          mv ../IlPanda-*.flatpak "IlPanda-${VER}-linux-x86_64.flatpak"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ilpanda-linux-flatpak
+          path: IlPanda-*-linux-x86_64.flatpak
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos, build-linux-flatpak]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Upload assets to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          body: |
+            ## IlPanda ${{ github.ref_name }} (100% Rust — Clean-Room)
+
+            Pacchetti multipiattaforma generati automaticamente:
+            - **Linux / CachyOS (Flatpak):** `IlPanda-*-linux-x86_64.flatpak`
+            - **Windows 11 (Portatile):** `IlPanda-*-windows-x86_64-portable.zip`
+            - **macOS (Apple Silicon & Intel):** `IlPanda-*-macos-*.tar.gz` *(non firmato Apple Developer ID; su macOS eseguire `xattr -dr com.apple.quarantine IlPanda.app` al primo avvio se necessario)*

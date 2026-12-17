@@ -82,10 +82,21 @@ pub fn export_profile_gdpr(data: &ExportableUserData, export_dir: &Path) -> anyh
     // 3. Export CSV (Tabular data portability)
     let mut csv_str = String::from("Type,Title,URL,Date,VisitCount\n");
     for bm in &data.bookmarks {
-        csv_str.push_str(&format!("Bookmark,\"{}\",\"{}\",\"{}\",0\n", bm.title.replace('"', "\"\""), bm.url, bm.date_added));
+        csv_str.push_str(&format!(
+            "Bookmark,\"{}\",\"{}\",\"{}\",0\n",
+            bm.title.replace('"', "\"\""),
+            bm.url,
+            bm.date_added
+        ));
     }
     for h in &data.history {
-        csv_str.push_str(&format!("History,\"{}\",\"{}\",\"{}\",{}\n", h.title.replace('"', "\"\""), h.url, h.last_visit, h.visit_count));
+        csv_str.push_str(&format!(
+            "History,\"{}\",\"{}\",\"{}\",{}\n",
+            h.title.replace('"', "\"\""),
+            h.url,
+            h.last_visit,
+            h.visit_count
+        ));
     }
     fs::write(export_dir.join("history_and_bookmarks.csv"), csv_str)?;
 

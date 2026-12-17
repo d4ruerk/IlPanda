@@ -1,5 +1,7 @@
 use ilpanda_core::config::MasterConfig;
-use ilpanda_core::crypto::{decrypt_profile_data, encrypt_profile_data, generate_random_bytes, SecureKey, NONCE_LEN};
+use ilpanda_core::crypto::{
+    decrypt_profile_data, encrypt_profile_data, generate_random_bytes, SecureKey, NONCE_LEN,
+};
 use ilpanda_core::profile::ProfileManager;
 use ilpanda_engine::MustShieldEngine;
 use ilpanda_sandbox::SandboxSupervisor;
@@ -80,22 +82,34 @@ fn build_zip_with_raw_entry(name: &str, data: &[u8], declared_uncomp_size: u32) 
 async fn redteam_1_nonce_uniqueness_and_tamper_detection() {
     let tmp = tempfile::tempdir().unwrap();
     let mgr = ProfileManager::new(tmp.path().to_path_buf());
-    mgr.unlock_profile("sec_user", "UltraStrongPass!2026").await.unwrap();
+    mgr.unlock_profile("sec_user", "UltraStrongPass!2026")
+        .await
+        .unwrap();
 
     // Two saves of identical plaintext MUST produce distinct ciphertexts (fresh random nonces)
-    mgr.save_encrypted_file("sec_user", "secret.bin", b"TOP_SECRET_KEY_MATERIAL").await.unwrap();
+    mgr.save_encrypted_file("sec_user", "secret.bin", b"TOP_SECRET_KEY_MATERIAL")
+        .await
+        .unwrap();
     let blob1 = std::fs::read(mgr.profile_dir("sec_user").join("secret.bin")).unwrap();
 
-    mgr.save_encrypted_file("sec_user", "secret.bin", b"TOP_SECRET_KEY_MATERIAL").await.unwrap();
+    mgr.save_encrypted_file("sec_user", "secret.bin", b"TOP_SECRET_KEY_MATERIAL")
+        .await
+        .unwrap();
     let blob2 = std::fs::read(mgr.profile_dir("sec_user").join("secret.bin")).unwrap();
 
-    assert_ne!(blob1, blob2, "Fresh CSPRNG nonces must prevent identical ciphertexts");
+    assert_ne!(
+        blob1, blob2,
+        "Fresh CSPRNG nonces must prevent identical ciphertexts"
+    );
 
     // Bit-flip tampering attack MUST fail Poly1305 AEAD tag verification
     let mut tampered = blob2.clone();
     tampered[NONCE_LEN + 3] ^= 0x01;
     std::fs::write(mgr.profile_dir("sec_user").join("secret.bin"), tampered).unwrap();
-    assert!(mgr.read_decrypted_file("sec_user", "secret.bin").await.is_err());
+    assert!(mgr
+        .read_decrypted_file("sec_user", "secret.bin")
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -107,7 +121,10 @@ async fn redteam_2_profile_path_traversal_rejected() {
     assert!(mgr.unlock_profile("a/b", "pass").await.is_err());
 
     mgr.unlock_profile("legit", "pass").await.unwrap();
-    assert!(mgr.save_encrypted_file("legit", "../../escaped.txt", b"x").await.is_err());
+    assert!(mgr
+        .save_encrypted_file("legit", "../../escaped.txt", b"x")
+        .await
+        .is_err());
     assert!(mgr.read_decrypted_file("legit", "../.salt").await.is_err());
 }
 
@@ -116,9 +133,18 @@ async fn redteam_3_sandbox_tab_id_traversal_rejected() {
     let tmp = tempfile::tempdir().unwrap();
     let sup = SandboxSupervisor::new(tmp.path().to_path_buf());
 
-    assert!(sup.create_tab_sandbox("../../home/victim", "evil.com", Some(1234)).await.is_err());
-    assert!(sup.create_tab_sandbox("tab/with/slash", "evil.com", Some(1234)).await.is_err());
-    assert!(sup.create_tab_sandbox("", "evil.com", Some(1234)).await.is_err());
+    assert!(sup
+        .create_tab_sandbox("../../home/victim", "evil.com", Some(1234))
+        .await
+        .is_err());
+    assert!(sup
+        .create_tab_sandbox("tab/with/slash", "evil.com", Some(1234))
+        .await
+        .is_err());
+    assert!(sup
+        .create_tab_sandbox("", "evil.com", Some(1234))
+        .await
+        .is_err());
 }
 
 #[test]
@@ -218,12 +244,21 @@ fn redteam_8_wrong_vault_master_password_rejected() {
 async fn redteam_9_canary_honeypot_subms_kill_and_blacklist() {
     let tmp = tempfile::tempdir().unwrap();
     let sup = SandboxSupervisor::new(tmp.path().to_path_buf());
-    let vfs = sup.create_tab_sandbox("rt-tab-1", "exploit.invalid", Some(99998)).await.unwrap();
+    let vfs = sup
+        .create_tab_sandbox("rt-tab-1", "exploit.invalid", Some(99998))
+        .await
+        .unwrap();
 
-    let incident = sup.trigger_canary_tripwire("rt-tab-1", &vfs.join("cookies.sqlite")).await.unwrap();
+    let incident = sup
+        .trigger_canary_tripwire("rt-tab-1", &vfs.join("cookies.sqlite"))
+        .await
+        .unwrap();
     assert!(incident.response_time_micros < 1000);
     assert!(sup.is_domain_blacklisted("exploit.invalid").await);
-    assert!(sup.create_tab_sandbox("rt-tab-2", "exploit.invalid", Some(99997)).await.is_err());
+    assert!(sup
+        .create_tab_sandbox("rt-tab-2", "exploit.invalid", Some(99997))
+        .await
+        .is_err());
 }
 
 #[test]

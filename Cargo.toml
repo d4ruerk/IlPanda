@@ -1,5 +1,9 @@
 [workspace]
 members = [
+    "crates/must-sys",
+    "crates/must-render-api",
+    "crates/must-ipc",
+    "crates/must-backend-webkit",
     "crates/ilpanda-core",
     "crates/ilpanda-vaultd",
     "crates/ilpanda-sandbox",
@@ -14,22 +18,26 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 authors = ["d4ruerk <https://github.com/d4ruerk>"]
 license = "GPL-3.0-or-later"
 
 [profile.release]
-opt-level = 3
-lto = "thin"
+opt-level = "s"
+lto = true
 codegen-units = 1
 strip = true
+panic = "abort"
 
 [workspace.dependencies]
+must-sys = { path = "crates/must-sys" }
+must-render-api = { path = "crates/must-render-api" }
+must-backend-webkit = { path = "crates/must-backend-webkit" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "0.8"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "io-std", "signal"] }
 sha2 = "0.10"
 libc = "0.2"
 tempfile = "3"

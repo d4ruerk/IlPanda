@@ -9,8 +9,11 @@ fn test_synthetic_manifest_and_desktop_entry() {
         "https://github.com",
         Some("GitHub Desktop Web"),
         Some("https://github.githubassets.com/favicons/favicon.png"),
-        WebAppIsolationMode::IsolatedMicroContainer { container_id: "github_isolated".to_string() },
-    ).unwrap();
+        WebAppIsolationMode::IsolatedMicroContainer {
+            container_id: "github_isolated".to_string(),
+        },
+    )
+    .unwrap();
 
     assert_eq!(manifest.name, "GitHub Desktop Web");
     assert!(manifest.id.contains("github_com"));

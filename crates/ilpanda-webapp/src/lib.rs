@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -57,7 +59,10 @@ impl WebAppManager {
             .map(|i| i.to_string())
             .unwrap_or_else(|| format!("{}://{}/favicon.ico", parsed_url.scheme(), host));
 
-        let app_id = format!("io.github.d4ruerk.IlPanda.webapp.{}", host.replace('.', "_"));
+        let app_id = format!(
+            "io.github.d4ruerk.IlPanda.webapp.{}",
+            host.replace('.', "_")
+        );
 
         Ok(WebAppManifest {
             id: app_id,
@@ -76,7 +81,30 @@ impl WebAppManager {
         })
     }
 
-    /// Installs WebApp and registers it locally
+    fn xdg_desktop_file(app_id: &str) -> Option<PathBuf> {
+        let base = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|h| PathBuf::from(h).join(".local/share"))
+            })?;
+        Some(
+            base.join("applications")
+                .join(format!("{}.desktop", app_id)),
+        )
+    }
+
+    fn escape_desktop_arg(val: &str) -> String {
+        val.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace(['\n', '\r'], " ")
+    }
+
+    /// Installs WebApp and registers it locally (including user XDG .desktop launcher when writable)
     pub fn install_webapp(&self, manifest: &WebAppManifest) -> anyhow::Result<PathBuf> {
         let app_dir = self.webapps_dir.join(&manifest.id);
         fs::create_dir_all(&app_dir)?;
@@ -88,7 +116,14 @@ impl WebAppManager {
         // Generate Desktop entry (DynamicLauncher compatible)
         let desktop_entry = self.generate_desktop_entry(manifest);
         let desktop_file = app_dir.join(format!("{}.desktop", manifest.id));
-        fs::write(desktop_file, desktop_entry)?;
+        fs::write(desktop_file, &desktop_entry)?;
+
+        if let Some(xdg_desktop) = Self::xdg_desktop_file(&manifest.id) {
+            if let Some(parent) = xdg_desktop.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(xdg_desktop, &desktop_entry);
+        }
 
         Ok(app_dir)
     }
@@ -101,6 +136,8 @@ impl WebAppManager {
                 format!(" --container={}", container_id)
             }
         };
+        let escaped_url = Self::escape_desktop_arg(&manifest.start_url);
+        let escaped_name = Self::escape_desktop_arg(&manifest.name);
 
         format!(
             "[Desktop Entry]\n\
@@ -108,12 +145,16 @@ impl WebAppManager {
             Type=Application\n\
             Name={}\n\
             Comment=IlPanda WebApp\n\
-            Exec=ilpanda --app=\"{}\"{}\n\
+            Exec=ilpanda --app=\"{}\" --app-name=\"{}\"{}\n\
             Icon=io.github.d4ruerk.IlPanda\n\
             Terminal=false\n\
             StartupWMClass={}\n\
             Categories=Network;WebBrowser;\n",
-            manifest.name, manifest.start_url, container_flag, manifest.id
+            manifest.name.replace(['\n', '\r'], " "),
+            escaped_url,
+            escaped_name,
+            container_flag,
+            manifest.id
         )
     }
 
@@ -138,6 +179,11 @@ impl WebAppManager {
         let app_dir = self.webapps_dir.join(app_id);
         if app_dir.exists() {
             fs::remove_dir_all(app_dir)?;
+        }
+        if let Some(xdg_desktop) = Self::xdg_desktop_file(app_id) {
+            if xdg_desktop.exists() {
+                let _ = fs::remove_file(xdg_desktop);
+            }
         }
         Ok(())
     }

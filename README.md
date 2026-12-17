@@ -1,13 +1,13 @@
 <div align="center">
   <img src="assets/icons/ilpanda-128x128.png" alt="IlPanda Logo" width="128" height="128" />
-  <h1>🐼 IlPanda Browser (v1.0.0)</h1>
-  <p><strong>Browser web originale in Rust basato sull'architettura <em>Must</em>, barra laterale a scomparsa animata, supporto estensioni Chrome &amp; Firefox e sicurezza Zero-Trust.</strong></p>
+  <h1>🐼 IlPanda Browser (v1.1.0)</h1>
+  <p><strong>Browser web originale in Rust sviluppato da <code>d4ruerk</code> sull'architettura <em>Must</em>, barra laterale adattiva, isolamento per sito schemeful (PSL), supporto estensioni Chrome &amp; Firefox e sicurezza Zero-Trust.</strong></p>
 
   <p>
-    <a href="https://github.com/d4ruerk/IlPanda/releases"><img src="https://img.shields.io/badge/version-1.0.0-2ecc71?style=flat-square" alt="Version 1.0.0" /></a>
+    <a href="https://github.com/d4ruerk/IlPanda/releases"><img src="https://img.shields.io/badge/version-1.1.0-2ecc71?style=flat-square" alt="Version 1.1.0" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL_3.0-blue.svg?style=flat-square" alt="License: GNU GPL-3.0" /></a>
     <a href="https://ko-fi.com/d4ruerk"><img src="https://img.shields.io/badge/Donate-Ko--fi-ff5e5b.svg?style=flat-square&logo=kofi&logoColor=white" alt="Support on Ko-fi" /></a>
-    <a href="#flatpak"><img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20macOS-4a90e2?style=flat-square" alt="Cross Platform" /></a>
+    <a href="#compilazione-e-test"><img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20macOS-4a90e2?style=flat-square" alt="Cross Platform" /></a>
   </p>
 </div>
 
@@ -20,53 +20,47 @@
 
 ---
 
-## 🗂️ Struttura del Progetto
-* **`IlPanda 1.0.0.flatpak`:** Bundle standalone Flatpak (v1.0.0) rigenerato automaticamente ad ogni aggiornamento tramite `./scripts/update_and_build.sh`.
-* **`source/`:** Codice sorgente originale 100% Rust:
-  * `crates/ilpanda-core`: Configurazione, crittografia RFC 8439 ChaCha20-Poly1305 + PBKDF2-HMAC-SHA256, isolamento profili, gestore permessi stile Android a 4 stati, export/shredding GDPR.
-  * `crates/ilpanda-engine`: Architettura originale **Must** (`MustEngine`, `OriginSiteIsolator`, `MustAntiFingerprintEngine`, `MustMemoryManager`) e circuito first-party **Must Shield**.
-  * `crates/ilpanda-sandbox`: Container sandbox per scheda con Landlock LSM, `PR_SET_NO_NEW_PRIVS`, `rlimit`, Linux namespaces e canary honeypot `inotify`.
-  * `crates/must-extensions`: Runtime puro Rust per estensioni **Chrome (`.crx` MV2/MV3)** e **Firefox (`.xpi` WebExtensions)** con shim unificato `chrome.*` / `browser.*` e protezione anti ZIP-slip / ZIP-bomb.
-  * `crates/ilpanda-vaultd`: Demone cassaforte out-of-process con `mlock` e `PR_SET_DUMPABLE=0`.
-  * `crates/ilpanda-ui`: Tema adattivo dinamico WCAG AA + temi statici e pagine interne `panda://newtab`, `panda://settings`, `panda://extensions`, `panda://permissions`, `panda://vault`, `panda://shield`, `panda://about`.
-  * `crates/ilpanda-app`: Interfaccia desktop Must (GTK3 + WebKit2GTK 4.1 su Linux/CachyOS, ponte app su Windows 10/11 e macOS).
-  * `crates/ilpanda-mcp` & `crates/ilpanda-updater` & `crates/ilpanda-webapp`: Server MCP, updater con verifica SHA-256 e gestore WebApp.
-* **Documentazione Legale & Community (GitHub / UE / Italia):** `LICENSE` (GNU GPL v3.0), `PRIVACY_POLICY.md` (GDPR UE 2016/679 & Codice Privacy italiano D.Lgs. 196/2003), `SECURITY.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`.
+## ⚠️ Stato Attuale e Limiti Dichiarati (Trasparenza `R4`)
+* **Backend di rendering transitorio:** Su Linux, IlPanda v1.1.0 utilizza **WebKit2GTK** come backend di rendering transitorio tramite `crates/must-backend-webkit` e il router Strangler `must-render-api::compat` (LFR locale tracciato senza telemetria). Su Windows e macOS è presente un ponte applicativo TCP locale transitorio (`127.0.0.1:0`).
+* **Crittografia Vault (`CRY-6`):** La crittografia applicativa (`ChaCha20-Poly1305` + `PBKDF2-HMAC-SHA256`) utilizza il CSPRNG di sistema (`CRY-1`) e supera i vettori ufficiali RFC/NIST (`CRY-2`), ma è un'**implementazione propria non ancora sottoposta ad audit di sicurezza esterno**.
+* **Estensioni WebExtension:** Il runtime `must-extensions` supporta il caricamento `.crx`/`.xpi`, match URL e injection di content script / CSS con shim `chrome.*` / `browser.*` (supporto parziale rispetto alle API complete dei browser monolitici; vedere [docs/extensions-compat.md](docs/extensions-compat.md)).
+* **Confinamento `unsafe` (`R7`):** Tutte le syscall OS e gli accessi WebKit FFI sono confinati in `crates/must-sys`, mentre 12 crate applicativi/engine applicano `#![forbid(unsafe_code)]`; i residui binding widget GTK3 di `ilpanda-app/src/gui.rs` sono inventariati in [docs/UNSAFE_AUDIT.md](docs/UNSAFE_AUDIT.md).
 
 ---
 
-## 🚀 Caratteristiche Principali
-
-1. **Interfaccia Must Adattiva a Scomparsa:**
-   * Tema dinamico **Adattivo** predefinito (cambia colore in base al sito visitato) o personalizzabile in `panda://settings` con preset statici e selettore colore libero.
-   * Barra laterale con controlli di navigazione, URL pill, griglia Essentials, Spazi (`Personal` / `Work`), gestione multi-scheda reale e compattazione RAM.
-2. **Circuito First-Party Must Shield & Scudo Fortezza:**
-   * Blocco nativo di annunci, tracker e parametri URL di tracciamento senza dipendenze esterne.
-   * Difesa contro fingerprinting avanzato: normalizzazione User-Agent & Client Hints, scudo contro AudioContext silente (vettore AliExpress), Canvas 2D, WebGL, SpeechSynthesis, Battery API e WebRTC IP leak.
-3. **Permessi Stile Android a 4 Stati (`panda://permissions`):**
-   * *Consenti sempre*, *Consenti solo una volta*, *Non consentire*, *Simula (dati falsi coerenti per non rompere siti o estensioni)*.
-4. **Estensioni Chrome (`.crx`) & Firefox (`.xpi`):**
-   * Caricamento e unpacker nativo in Rust con controllo anti path-traversal e anti ZIP-bomb.
-5. **Cassaforte Password Cifrata (`panda://vault`):**
-   * Cifrata con **ChaCha20-Poly1305 (RFC 8439)** e **PBKDF2-HMAC-SHA256**, sbloccabile con Master Password o autorizzazione esplicita dell'utente.
+## 🗂️ Struttura del Repository
+* `crates/must-sys`: Unico crate per syscall OS (`getrandom`, Landlock, `mlock`, `malloc_trim`, `inotify`) e FFI WebKit2GTK transitorio.
+* `crates/must-render-api`: Contratti `Surface`, `ContentBackend`, `NullBackend`, router `compat` + LFR locale e nodi DOM arena (`<= 32B`).
+* `crates/must-backend-webkit`: Adattatore transitorio WebKit2GTK (`legacy-webkit`) con verifica sandbox `bwrap`/Flatpak.
+* `crates/must-ipc`: Framing binario versionato e limitato in lunghezza per comunicazione multi-processo.
+* `crates/ilpanda-core`: Configurazione, crittografia RFC 8439 + PBKDF2-HMAC-SHA256, gestione profili, permessi a 4 stati, export/shredding GDPR (`#![forbid(unsafe_code)]`).
+* `crates/ilpanda-engine`: Architettura originale **Must** (`psl.rs` con `public_suffix_list.dat` canonico, `OriginSiteIsolator` schemeful **PSL-1..4**, `MustShieldEngine` zero-alloc, `MustAntiFingerprintEngine`, `MustMemoryManager`) (`#![forbid(unsafe_code)]`).
+* `crates/ilpanda-sandbox`: Container sandbox per scheda con Landlock LSM, `PR_SET_NO_NEW_PRIVS`, `rlimit`, namespace e canary honeypot `inotify` (`#![forbid(unsafe_code)]`).
+* `crates/ilpanda-vaultd` & `crates/ilpanda-mcp`: Demoni out-of-process confinati con Landlock/`PR_SET_NO_NEW_PRIVS` (`#![forbid(unsafe_code)]`).
+* `crates/ilpanda-ui`: Tema adattivo/statico WCAG AA e pagine interne accessibili `panda://newtab` (Zero-Egress locale di default), `panda://settings`, `panda://adblock` (alias `panda://shield`), `panda://webapps`, `panda://about`, `panda://extensions`, `panda://permissions`, `panda://vault`, `panda://downloads` (`#![forbid(unsafe_code)]`).
+* `crates/ilpanda-app`: Shell desktop GTK3 coordinata con `must-backend-webkit`.
+* `crates/must-extensions`, `crates/ilpanda-updater`, `crates/ilpanda-webapp`: Runtime estensioni `.crx`/`.xpi`, updater SHA-256 e gestore WebApp (`#![forbid(unsafe_code)]`).
+* **Conformità UE / Italia / GitHub:** `LICENSE` (GNU GPL-3.0-or-later), `NOTICE`, `PRIVACY_POLICY.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, `Cargo.lock` (SBOM EU CRA).
 
 ---
 
-## 🛠️ Compilazione, Test e Aggiornamento Automatico Flatpak
+## 🛠️ Compilazione e Test
 
 ```bash
-cd source
+# Verifica completa del workspace e di tutti i target
+cargo check --workspace --all-targets
 
-# Esegui tutti i test, la suite master e rigenera automaticamente ../IlPanda 1.0.0.flatpak
+# Esegui tutte le suite di test (PSL, Crypto RFC/NIST, Sandbox, UI WCAG, Sicurezza Adversarial)
+cargo test --workspace
+
+# Benchmark locali riproducibili (zero telemetria, output in docs/benchmarks/)
+./scripts/bench.sh
+
+# Rigenera bundle Flatpak (richiede flatpak-builder)
 ./scripts/update_and_build.sh
 ```
 
 Altri target:
-* **Arch Linux / CachyOS nativo:** `cd source/scripts && makepkg -si` (usa `scripts/PKGBUILD`)
-* **Windows 10/11:** `source/scripts/build_windows.ps1` + `source/scripts/installer_windows.iss`
-* **macOS (13+ Apple Silicon & Intel):** `source/scripts/build_macos.sh`
-
----
-
-## 📄 Licenza
-Rilasciato sotto **[GNU General Public License v3.0 (GPL-3.0-or-later)](LICENSE)** &copy; 2026 **d4ruerk**.
+* **Arch Linux / CachyOS nativo:** `cd scripts && makepkg -si` (`scripts/PKGBUILD`)
+* **Windows 10/11:** `scripts/build_windows.ps1` + `scripts/installer_windows.iss`
+* **macOS:** `scripts/build_macos.sh`

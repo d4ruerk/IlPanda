@@ -59,52 +59,33 @@ impl Drop for SecureKey {
     }
 }
 
-/// Fills `buf` with cryptographically strong random bytes from the OS CSPRNG
+/// Fills `buf` with cryptographically strong random bytes from the OS CSPRNG (**CRY-1**).
+/// Returns an explicit error if the OS entropy source is unavailable.
+pub fn try_generate_random_bytes(buf: &mut [u8]) -> Result<(), String> {
+    must_sys::random::fill_os_random(buf).map_err(|e| e.to_string())
+}
+
+/// Fills `buf` with cryptographically strong random bytes from the OS CSPRNG (**CRY-1**).
+/// Panics explicitly rather than falling back to weak non-CSPRNG entropy.
 pub fn generate_random_bytes(buf: &mut [u8]) {
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            if f.read_exact(buf).is_ok() {
-                return;
-            }
-        }
-    }
-    // Fallback mixing high-resolution time + stack address + SHA-256
-    let mut seed = [0u8; 32];
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let ptr_addr = buf.as_ptr() as usize;
-    let mut h = Sha256::new();
-    h.update(now.to_le_bytes());
-    h.update(ptr_addr.to_le_bytes());
-    seed.copy_from_slice(&h.finalize());
-    let mut ctr = 0u32;
-    for chunk in buf.chunks_mut(32) {
-        let mut bh = Sha256::new();
-        bh.update(seed);
-        bh.update(ctr.to_le_bytes());
-        let out = bh.finalize();
-        chunk.copy_from_slice(&out[..chunk.len()]);
-        ctr = ctr.wrapping_add(1);
+    if let Err(err) = try_generate_random_bytes(buf) {
+        panic!("OS CSPRNG failure (CRY-1 abort): {}", err);
     }
 }
 
-/// Constant-time slice comparison
+/// Constant-time slice comparison (**CRY-4**) hardened with `black_box` to resist branch optimization.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
     let mut diff = 0u8;
     for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+        diff |= std::hint::black_box(*x ^ *y);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut key_block = [0u8; 64];
     if key.len() > 64 {
         let digest = Sha256::digest(key);
@@ -231,11 +212,16 @@ fn poly1305_mac(one_time_key: &[u8; 32], msg: &[u8]) -> [u8; POLY1305_TAG_LEN] {
     r_bytes[8] &= 252;
     r_bytes[12] &= 252;
 
-    let r0 = u32::from_le_bytes([r_bytes[0], r_bytes[1], r_bytes[2], r_bytes[3]]) as u64 & 0x3ff_ffff;
-    let r1 = (u32::from_le_bytes([r_bytes[3], r_bytes[4], r_bytes[5], r_bytes[6]]) >> 2) as u64 & 0x3ff_ff03;
-    let r2 = (u32::from_le_bytes([r_bytes[6], r_bytes[7], r_bytes[8], r_bytes[9]]) >> 4) as u64 & 0x3ff_c0ff;
-    let r3 = (u32::from_le_bytes([r_bytes[9], r_bytes[10], r_bytes[11], r_bytes[12]]) >> 6) as u64 & 0x3f0_3fff;
-    let r4 = (u32::from_le_bytes([r_bytes[12], r_bytes[13], r_bytes[14], r_bytes[15]]) >> 8) as u64 & 0x00f_ffff;
+    let r0 =
+        u32::from_le_bytes([r_bytes[0], r_bytes[1], r_bytes[2], r_bytes[3]]) as u64 & 0x3ff_ffff;
+    let r1 = (u32::from_le_bytes([r_bytes[3], r_bytes[4], r_bytes[5], r_bytes[6]]) >> 2) as u64
+        & 0x3ff_ff03;
+    let r2 = (u32::from_le_bytes([r_bytes[6], r_bytes[7], r_bytes[8], r_bytes[9]]) >> 4) as u64
+        & 0x3ff_c0ff;
+    let r3 = (u32::from_le_bytes([r_bytes[9], r_bytes[10], r_bytes[11], r_bytes[12]]) >> 6) as u64
+        & 0x3f0_3fff;
+    let r4 = (u32::from_le_bytes([r_bytes[12], r_bytes[13], r_bytes[14], r_bytes[15]]) >> 8) as u64
+        & 0x00f_ffff;
 
     let s1 = r1 * 5;
     let s2 = r2 * 5;
@@ -354,10 +340,30 @@ fn poly1305_mac(one_time_key: &[u8; 32], msg: &[u8]) -> [u8; POLY1305_TAG_LEN] {
     let f2 = ((h2 >> 12) | (h3 << 14)) as u32 as u64;
     let f3 = ((h3 >> 18) | (h4 << 8)) as u32 as u64;
 
-    let s0 = u32::from_le_bytes([one_time_key[16], one_time_key[17], one_time_key[18], one_time_key[19]]) as u64;
-    let s1_k = u32::from_le_bytes([one_time_key[20], one_time_key[21], one_time_key[22], one_time_key[23]]) as u64;
-    let s2_k = u32::from_le_bytes([one_time_key[24], one_time_key[25], one_time_key[26], one_time_key[27]]) as u64;
-    let s3_k = u32::from_le_bytes([one_time_key[28], one_time_key[29], one_time_key[30], one_time_key[31]]) as u64;
+    let s0 = u32::from_le_bytes([
+        one_time_key[16],
+        one_time_key[17],
+        one_time_key[18],
+        one_time_key[19],
+    ]) as u64;
+    let s1_k = u32::from_le_bytes([
+        one_time_key[20],
+        one_time_key[21],
+        one_time_key[22],
+        one_time_key[23],
+    ]) as u64;
+    let s2_k = u32::from_le_bytes([
+        one_time_key[24],
+        one_time_key[25],
+        one_time_key[26],
+        one_time_key[27],
+    ]) as u64;
+    let s3_k = u32::from_le_bytes([
+        one_time_key[28],
+        one_time_key[29],
+        one_time_key[30],
+        one_time_key[31],
+    ]) as u64;
 
     let a0 = f0 + s0;
     let a1 = f1 + s1_k + (a0 >> 32);
@@ -388,7 +394,12 @@ fn poly1305_aead_input(aad: &[u8], ciphertext: &[u8]) -> Vec<u8> {
 }
 
 /// RFC 8439 ChaCha20-Poly1305 AEAD Encryption (returns `ciphertext || 16-byte tag`)
-pub fn encrypt_aead(key: &SecureKey, plaintext: &[u8], nonce: &[u8; NONCE_LEN], aad: &[u8]) -> Vec<u8> {
+pub fn encrypt_aead(
+    key: &SecureKey,
+    plaintext: &[u8],
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+) -> Vec<u8> {
     let block0 = chacha20_block(key.as_bytes(), 0, nonce);
     let mut otk = [0u8; 32];
     otk.copy_from_slice(&block0[..32]);
@@ -453,28 +464,33 @@ mod tests {
     fn test_rfc8439_chacha20_poly1305_vector() {
         // RFC 8439 Section 2.8.2 Test Vector
         let key = SecureKey::new([
-            0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
-            0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
-            0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97,
-            0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f,
+            0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d,
+            0x8e, 0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b,
+            0x9c, 0x9d, 0x9e, 0x9f,
         ]);
-        let nonce = [0x07, 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47];
-        let aad = [0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7];
+        let nonce = [
+            0x07, 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+        ];
+        let aad = [
+            0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
+        ];
         let pt = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
 
         let out = encrypt_aead(&key, pt, &nonce, &aad);
         let expected_ct = [
-            0xd3, 0x1a, 0x8d, 0x34, 0x64, 0x8e, 0x60, 0xdb, 0x7b, 0x86, 0xaf, 0xbc, 0x53, 0xef, 0x7e, 0xc2,
-            0xa4, 0xad, 0xed, 0x51, 0x29, 0x6e, 0x08, 0xfe, 0xa9, 0xe2, 0xb5, 0xa7, 0x36, 0xee, 0x62, 0xd6,
-            0x3d, 0xbe, 0xa4, 0x5e, 0x8c, 0xa9, 0x67, 0x12, 0x82, 0xfa, 0xfb, 0x69, 0xda, 0x92, 0x72, 0x8b,
-            0x1a, 0x71, 0xde, 0x0a, 0x9e, 0x06, 0x0b, 0x29, 0x05, 0xd6, 0xa5, 0xb6, 0x7e, 0xcd, 0x3b, 0x36,
-            0x92, 0xdd, 0xbd, 0x7f, 0x2d, 0x77, 0x8b, 0x8c, 0x98, 0x03, 0xae, 0xe3, 0x28, 0x09, 0x1b, 0x58,
-            0xfa, 0xb3, 0x24, 0xe4, 0xfa, 0xd6, 0x75, 0x94, 0x55, 0x85, 0x80, 0x8b, 0x48, 0x31, 0xd7, 0xbc,
-            0x3f, 0xf4, 0xde, 0xf0, 0x8e, 0x4b, 0x7a, 0x9d, 0xe5, 0x76, 0xd2, 0x65, 0x86, 0xce, 0xc6, 0x4b,
+            0xd3, 0x1a, 0x8d, 0x34, 0x64, 0x8e, 0x60, 0xdb, 0x7b, 0x86, 0xaf, 0xbc, 0x53, 0xef,
+            0x7e, 0xc2, 0xa4, 0xad, 0xed, 0x51, 0x29, 0x6e, 0x08, 0xfe, 0xa9, 0xe2, 0xb5, 0xa7,
+            0x36, 0xee, 0x62, 0xd6, 0x3d, 0xbe, 0xa4, 0x5e, 0x8c, 0xa9, 0x67, 0x12, 0x82, 0xfa,
+            0xfb, 0x69, 0xda, 0x92, 0x72, 0x8b, 0x1a, 0x71, 0xde, 0x0a, 0x9e, 0x06, 0x0b, 0x29,
+            0x05, 0xd6, 0xa5, 0xb6, 0x7e, 0xcd, 0x3b, 0x36, 0x92, 0xdd, 0xbd, 0x7f, 0x2d, 0x77,
+            0x8b, 0x8c, 0x98, 0x03, 0xae, 0xe3, 0x28, 0x09, 0x1b, 0x58, 0xfa, 0xb3, 0x24, 0xe4,
+            0xfa, 0xd6, 0x75, 0x94, 0x55, 0x85, 0x80, 0x8b, 0x48, 0x31, 0xd7, 0xbc, 0x3f, 0xf4,
+            0xde, 0xf0, 0x8e, 0x4b, 0x7a, 0x9d, 0xe5, 0x76, 0xd2, 0x65, 0x86, 0xce, 0xc6, 0x4b,
             0x61, 0x16,
         ];
         let expected_tag = [
-            0x1a, 0xe1, 0x0b, 0x59, 0x4f, 0x09, 0xe2, 0x6a, 0x7e, 0x90, 0x2e, 0xcb, 0xd0, 0x60, 0x06, 0x91,
+            0x1a, 0xe1, 0x0b, 0x59, 0x4f, 0x09, 0xe2, 0x6a, 0x7e, 0x90, 0x2e, 0xcb, 0xd0, 0x60,
+            0x06, 0x91,
         ];
         assert_eq!(&out[..pt.len()], &expected_ct);
         assert_eq!(&out[pt.len()..], &expected_tag);

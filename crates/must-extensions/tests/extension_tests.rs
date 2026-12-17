@@ -152,15 +152,27 @@ fn test_install_chrome_crx_and_firefox_xpi() {
     let bundle = mgr.get_injections_for_url("https://docs.example.com/page");
     assert_eq!(bundle.css.len(), 1);
     assert!(bundle.css[0].contains("#111"));
-    assert!(bundle.js_document_start.iter().any(|s| s.contains("window.chrome") && s.contains("window.browser")));
-    assert!(bundle.js_document_start.iter().any(|s| s.contains("firefox-ext-ok")));
-    assert!(bundle.js_document_end.iter().any(|s| s.contains("chrome-ext-ok")));
+    assert!(bundle
+        .js_document_start
+        .iter()
+        .any(|s| s.contains("window.chrome") && s.contains("window.browser")));
+    assert!(bundle
+        .js_document_start
+        .iter()
+        .any(|s| s.contains("firefox-ext-ok")));
+    assert!(bundle
+        .js_document_end
+        .iter()
+        .any(|s| s.contains("chrome-ext-ok")));
 
     // 4. Disable Chrome extension -> only Firefox injects
     mgr.set_enabled(&chrome_ext.id, false).unwrap();
     let bundle2 = mgr.get_injections_for_url("https://docs.example.com/page");
     assert!(bundle2.css.is_empty());
-    assert!(bundle2.js_document_start.iter().any(|s| s.contains("firefox-ext-ok")));
+    assert!(bundle2
+        .js_document_start
+        .iter()
+        .any(|s| s.contains("firefox-ext-ok")));
 
     // 5. Native Must Shield cannot be uninstalled
     assert!(mgr.uninstall("must-shield-native@ilpanda").is_err());
@@ -208,7 +220,10 @@ fn test_locales_globs_and_dnr_blocking() {
             ("manifest.json", manifest),
             ("_locales/it/messages.json", it_msgs),
             ("rules.json", rules),
-            ("reader.js", b"console.log(chrome.i18n.getMessage('extName'));"),
+            (
+                "reader.js",
+                b"console.log(chrome.i18n.getMessage('extName'));",
+            ),
         ])),
     )
     .unwrap();
@@ -230,9 +245,21 @@ fn test_locales_globs_and_dnr_blocking() {
 
 #[test]
 fn test_url_match_patterns() {
-    assert!(matches_url_pattern("<all_urls>", "https://github.com/d4ruerk"));
+    assert!(matches_url_pattern(
+        "<all_urls>",
+        "https://github.com/d4ruerk"
+    ));
     assert!(!matches_url_pattern("<all_urls>", "panda://settings"));
-    assert!(matches_url_pattern("*://*.google.com/*", "https://mail.google.com/mail/u/0/"));
-    assert!(matches_url_pattern("*://*.google.com/*", "http://google.com/"));
-    assert!(!matches_url_pattern("https://github.com/*", "http://github.com/d4ruerk"));
+    assert!(matches_url_pattern(
+        "*://*.google.com/*",
+        "https://mail.google.com/mail/u/0/"
+    ));
+    assert!(matches_url_pattern(
+        "*://*.google.com/*",
+        "http://google.com/"
+    ));
+    assert!(!matches_url_pattern(
+        "https://github.com/*",
+        "http://github.com/d4ruerk"
+    ));
 }
