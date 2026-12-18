@@ -20,27 +20,50 @@ pub struct GitHubRelease {
     pub assets: Vec<GitHubReleaseAsset>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemVer {
     pub major: u64,
     pub minor: u64,
     pub patch: u64,
+    pub is_prerelease: bool,
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch, !self.is_prerelease).cmp(&(
+            other.major,
+            other.minor,
+            other.patch,
+            !other.is_prerelease,
+        ))
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl SemVer {
     pub fn parse(s: &str) -> Option<Self> {
         let cleaned = s.trim().trim_start_matches('v');
-        let parts: Vec<&str> = cleaned.split('.').collect();
-        if parts.len() < 3 {
+        let (core, has_pre) = match cleaned.split_once('-') {
+            Some((c, pre)) => (c, !pre.trim().is_empty()),
+            None => (cleaned, false),
+        };
+        let parts: Vec<&str> = core.split('.').collect();
+        if parts.len() != 3 {
             return None;
         }
         let major = parts[0].parse().ok()?;
         let minor = parts[1].parse().ok()?;
-        let patch = parts[2].split('-').next()?.parse().ok()?;
+        let patch = parts[2].parse().ok()?;
         Some(Self {
             major,
             minor,
             patch,
+            is_prerelease: has_pre,
         })
     }
 }
@@ -114,11 +137,17 @@ impl PandaUpdater {
         }
     }
 
-    /// Verify SHA-256 hash of downloaded asset against expected checksum
+    /// Verify SHA-256 checksum of downloaded asset against expected digest.
+    /// Note: authenticity/origin trust depends on TLS verification against github.com and
+    /// matching signed checksums; standalone cryptographic signature verification is not yet bundled.
     pub fn verify_asset_sha256(data: &[u8], expected_sha256_hex: &str) -> bool {
+        let clean = expected_sha256_hex.trim();
+        if clean.len() != 64 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
         let mut hasher = Sha256::new();
         hasher.update(data);
         let digest = format!("{:x}", hasher.finalize());
-        digest.eq_ignore_ascii_case(expected_sha256_hex.trim())
+        digest.eq_ignore_ascii_case(clean)
     }
 }

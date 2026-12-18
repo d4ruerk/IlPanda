@@ -2,6 +2,14 @@
 
 All notable changes to **IlPanda** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/lang/en/).
 
+## [1.1.2] - 2026-12-18
+
+### New Features & Improvements
+- **Zero-Trust Action Token, Origin Isolation & PoC Security Fixes:** Enforced per-session CSPRNG `_tok` verification and internal-origin validation on `panda://action/*`, replaced internal `http://localhost/` base URI with `panda://internal/`, eliminated address-bar localhost spoofing (`is_exact_localhost_url`), removed `org.freedesktop.Flatpak` escape permission, wired WebKit `permission-request` and `RESPONSE` Anti-Drive-By checks, and resolved every DoS/traversal PoC (`from_hex_20` UTF-8 panic, bencode recursion depth cap, `RgbColor::from_hex` ASCII check, `uninstall_webapp`/`derive_extension_id` canonical containment, `must-shield-native@ilpanda` immutability, tracker SSRF validation, atomic config/profile writes without `/tmp`) (`crates/ilpanda-core/`, `crates/ilpanda-engine/`, `crates/ilpanda-app/`, `crates/ilpanda-webapp/`, `crates/must-extensions/`, `crates/ilpanda-mcp/`, `crates/ilpanda-vaultd/`, `io.github.d4ruerk.IlPanda.yml`).
+- **Vault v2 (600k OWASP PBKDF2), Auto-Lock & Real Clear-on-Exit:** Upgraded Vault format to versioned `MVLT2` with profile-bound AAD and 600,000 release PBKDF2 iterations, raised minimum Master Password to 10 chars, removed static `"ilpanda-user-approved"`/`"master_password_demo"` keys, wired `vault.auto_lock_minutes` timer, encrypted `ilpanda-vaultd` storage at rest on `$XDG_RUNTIME_DIR` sockets, wired `clear_on_exit` via `webkit_website_data_manager_clear`, and added true `--private` ephemeral RAM sessions (`crates/ilpanda-core/src/crypto.rs`, `crates/ilpanda-vaultd/`, `crates/must-sys/src/webkit.rs`, `crates/ilpanda-app/src/`).
+- **HTTP/3 QUIC, Dual-Stack IPv4/IPv6 & Full Web Media Support:** Enabled HTTP/3 (`WEBKIT_ENABLE_HTTP3=1`), dual-stack IPv4/IPv6, WebKit MSE/MediaCapabilities/EME/WebGL/WebAudio playback (WebM/VP9/AV1, MP4/H.264, OGG/Opus, MP3, FLAC, WebP, AVIF, SVG, PDF), `block_third_party_cookies`, `startup_behavior`, `ask_before_download`, and 1-click GDPR Art. 20 export (`crates/must-sys/src/webkit.rs`, `crates/must-backend-webkit/`, `crates/ilpanda-app/src/gui.rs`).
+- **Cohesive Visual Redesign Across All Screens:** Unified spacing, surfaces, typography, and interactive controls across all 14 `panda://*` internal screens including newly styled `panda://history` and `panda://bookmarks` with live search filtering, GDPR Export controls, and network/media capability panels (`crates/ilpanda-ui/src/lib.rs`).
+
 ## [1.1.1] - 2026-12-17
 
 ### New Features & Improvements

@@ -1,6 +1,7 @@
 use crate::config::{MasterConfig, ProfileSharingMode};
 use crate::crypto::{
-    decrypt_profile_data, encrypt_profile_data, generate_random_bytes, SecureKey, NONCE_LEN,
+    decrypt_aead, encrypt_aead, sha256_digest, try_generate_random_bytes, SecureKey, NONCE_LEN,
+    PBKDF2_DEFAULT_ITERATIONS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -67,7 +68,7 @@ impl ProfileManager {
             ExtensionMetadata {
                 id: MUST_SHIELD_ID.to_string(),
                 name: "AdBlock (Nativo)".to_string(),
-                version: "1.1.0".to_string(),
+                version: "1.1.2".to_string(),
                 permissions: vec![
                     "webRequest".to_string(),
                     "webRequestBlocking".to_string(),
@@ -92,11 +93,28 @@ impl ProfileManager {
         self.base_dir.join("Shared_Extensions")
     }
 
-    pub fn profile_dir(&self, profile_id: &str) -> PathBuf {
-        let safe = sanitize_identifier(profile_id).unwrap_or("invalid");
-        self.base_dir
+    pub fn try_profile_dir(&self, profile_id: &str) -> anyhow::Result<PathBuf> {
+        let safe = sanitize_identifier(profile_id)?;
+        Ok(self
+            .base_dir
             .join("profiles")
-            .join(format!("profile_{}", safe))
+            .join(format!("profile_{}", safe)))
+    }
+
+    pub fn profile_dir(&self, profile_id: &str) -> PathBuf {
+        match self.try_profile_dir(profile_id) {
+            Ok(dir) => dir,
+            Err(_) => {
+                let digest = sha256_digest(profile_id.as_bytes());
+                let mut hex = String::with_capacity(16);
+                for b in &digest[..8] {
+                    hex.push_str(&format!("{:02x}", b));
+                }
+                self.base_dir
+                    .join("profiles")
+                    .join(format!("rejected_{}", hex))
+            }
+        }
     }
 
     pub fn profile_storage_dir(&self, profile_id: &str) -> PathBuf {
@@ -134,34 +152,85 @@ impl ProfileManager {
         exts.values().cloned().collect()
     }
 
-    /// Unlock profile using CSPRNG-salted PBKDF2-HMAC-SHA256; old key is zeroized on drop.
+    /// Unlock profile using CSPRNG-salted PBKDF2-HMAC-SHA256 + passphrase verifier; old key is zeroized on drop.
     pub async fn unlock_profile(&self, profile_id: &str, passphrase: &str) -> anyhow::Result<()> {
         let safe_id = sanitize_identifier(profile_id)?;
-        let prof_dir = self.profile_dir(safe_id);
-        let effective_dir = if fs::create_dir_all(&prof_dir).is_ok()
-            && fs::create_dir_all(self.profile_storage_dir(safe_id)).is_ok()
+        let effective_dir = self.try_profile_dir(safe_id)?;
+        let storage_dir = effective_dir.join("storage");
+        fs::create_dir_all(&effective_dir)?;
+        fs::create_dir_all(&storage_dir)?;
+        #[cfg(unix)]
         {
-            prof_dir
-        } else {
-            let fallback = std::env::temp_dir()
-                .join("ilpanda")
-                .join(format!("profile_{}", safe_id));
-            let _ = fs::create_dir_all(&fallback);
-            let _ = fs::create_dir_all(fallback.join("storage"));
-            fallback
-        };
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&effective_dir, fs::Permissions::from_mode(0o700));
+            let _ = fs::set_permissions(&storage_dir, fs::Permissions::from_mode(0o700));
+        }
 
+        let verifier_file = effective_dir.join(".verifier");
         let salt_file = effective_dir.join(".salt");
-        let salt = if salt_file.exists() {
-            fs::read(&salt_file)?
-        } else {
-            let mut s = vec![0u8; 16];
-            generate_random_bytes(&mut s);
-            let _ = fs::write(&salt_file, &s);
-            s
-        };
+        let aad_verify = format!("ilpanda-profile-verify:{}", safe_id);
 
-        let key = SecureKey::derive(passphrase, &salt);
+        let key = if verifier_file.exists() {
+            let vblob = fs::read(&verifier_file)?;
+            if vblob.len() < 4 + 16 + NONCE_LEN + 16 {
+                anyhow::bail!("Corrupted profile verifier");
+            }
+            let mut ib = [0u8; 4];
+            ib.copy_from_slice(&vblob[..4]);
+            let iters = u32::from_be_bytes(ib);
+            if !(10_000..=5_000_000).contains(&iters) {
+                anyhow::bail!("Invalid verifier KDF iteration count");
+            }
+            let salt = &vblob[4..20];
+            let mut nonce = [0u8; NONCE_LEN];
+            nonce.copy_from_slice(&vblob[20..20 + NONCE_LEN]);
+            let ct = &vblob[20 + NONCE_LEN..];
+            let derived = SecureKey::derive_with_iterations(passphrase, salt, iters);
+            let pt = decrypt_aead(&derived, ct, &nonce, aad_verify.as_bytes())
+                .map_err(|_| anyhow::anyhow!("Invalid profile passphrase"))?;
+            if pt != b"ILPANDA_PROFILE_VERIFIED_V2" {
+                anyhow::bail!("Invalid profile passphrase sentinel");
+            }
+            derived
+        } else {
+            let salt = if salt_file.exists() {
+                fs::read(&salt_file)?
+            } else {
+                let mut s = vec![0u8; 16];
+                try_generate_random_bytes(&mut s).map_err(|e| anyhow::anyhow!(e))?;
+                fs::write(&salt_file, &s)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&salt_file, fs::Permissions::from_mode(0o600));
+                }
+                s
+            };
+            let iters = PBKDF2_DEFAULT_ITERATIONS;
+            let derived = SecureKey::derive_with_iterations(passphrase, &salt, iters);
+            if salt.len() == 16 {
+                let mut nonce = [0u8; NONCE_LEN];
+                try_generate_random_bytes(&mut nonce).map_err(|e| anyhow::anyhow!(e))?;
+                let ct = encrypt_aead(
+                    &derived,
+                    b"ILPANDA_PROFILE_VERIFIED_V2",
+                    &nonce,
+                    aad_verify.as_bytes(),
+                );
+                let mut vblob = Vec::with_capacity(4 + 16 + NONCE_LEN + ct.len());
+                vblob.extend_from_slice(&iters.to_be_bytes());
+                vblob.extend_from_slice(&salt);
+                vblob.extend_from_slice(&nonce);
+                vblob.extend_from_slice(&ct);
+                fs::write(&verifier_file, &vblob)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&verifier_file, fs::Permissions::from_mode(0o600));
+                }
+            }
+            derived
+        };
 
         let mut key_lock = self.active_key.write().await;
         if let Some(mut old) = key_lock.take() {
@@ -215,24 +284,34 @@ impl ProfileManager {
         }
 
         let mut nonce = [0u8; NONCE_LEN];
-        generate_random_bytes(&mut nonce);
-        let ciphertext = encrypt_profile_data(key, data, &nonce);
+        try_generate_random_bytes(&mut nonce).map_err(|e| anyhow::anyhow!(e))?;
+        let aad = format!("ilpanda-profile-v2:{}:{}", safe_id, safe_file);
+        let ciphertext = encrypt_aead(key, data, &nonce, aad.as_bytes());
 
         let mut blob = Vec::with_capacity(NONCE_LEN + ciphertext.len());
         blob.extend_from_slice(&nonce);
         blob.extend_from_slice(&ciphertext);
 
-        let target_path = self.profile_dir(safe_id).join(safe_file);
-        if fs::write(&target_path, &blob).is_err() {
-            let fallback_path = std::env::temp_dir()
-                .join("ilpanda")
-                .join(format!("profile_{}", safe_id))
-                .join(safe_file);
-            if let Some(parent) = fallback_path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            fs::write(fallback_path, blob)?;
+        let prof_dir = self.try_profile_dir(safe_id)?;
+        fs::create_dir_all(&prof_dir)?;
+        let target_path = prof_dir.join(safe_file);
+        let tmp_path = prof_dir.join(format!("{}.tmp.{}", safe_file, std::process::id()));
+        {
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp_path)?;
+            f.write_all(&blob)?;
+            f.sync_all()?;
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        }
+        fs::rename(&tmp_path, &target_path)?;
         Ok(())
     }
 
@@ -257,26 +336,19 @@ impl ProfileManager {
             );
         }
 
-        let target_path = self.profile_dir(safe_id).join(safe_file);
-        let fallback_path = std::env::temp_dir()
-            .join("ilpanda")
-            .join(format!("profile_{}", safe_id))
-            .join(safe_file);
-        let actual_path = if target_path.exists() {
-            target_path
-        } else if fallback_path.exists() {
-            fallback_path
-        } else {
+        let target_path = self.try_profile_dir(safe_id)?.join(safe_file);
+        if !target_path.exists() {
             anyhow::bail!("File not found");
-        };
+        }
 
-        let blob = fs::read(actual_path)?;
+        let blob = fs::read(target_path)?;
         if blob.len() < NONCE_LEN {
             anyhow::bail!("Encrypted file truncated: missing nonce");
         }
         let mut nonce = [0u8; NONCE_LEN];
         nonce.copy_from_slice(&blob[..NONCE_LEN]);
-        let plaintext = decrypt_profile_data(key, &blob[NONCE_LEN..], &nonce)?;
+        let aad = format!("ilpanda-profile-v2:{}:{}", safe_id, safe_file);
+        let plaintext = decrypt_aead(key, &blob[NONCE_LEN..], &nonce, aad.as_bytes())?;
         Ok(plaintext)
     }
 

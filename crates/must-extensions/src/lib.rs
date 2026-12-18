@@ -293,7 +293,33 @@ impl MustExtensionManager {
             let manifest_raw = fs::read_to_string(&manifest_path)?;
             let manifest: ExtensionManifest = serde_json::from_str(&manifest_raw)?;
             let ext_id = derive_extension_id(&manifest, path.to_string_lossy().as_bytes());
+            if ext_id == "must-shield-native@ilpanda"
+                || self.extensions.get(&ext_id).is_some_and(|e| e.immutable)
+            {
+                anyhow::bail!(
+                    "Security Constraint: '{}' is a protected immutable system ID and cannot be overwritten",
+                    ext_id
+                );
+            }
             let target_dir = self.extensions_root.join(&ext_id);
+            let root_canon = fs::canonicalize(&self.extensions_root)?;
+            if target_dir.exists() {
+                let existing_canon = fs::canonicalize(&target_dir)?;
+                if !existing_canon.starts_with(&root_canon) || existing_canon == root_canon {
+                    anyhow::bail!("Unsafe extension directory escape rejected");
+                }
+                if let Some(existing) = self.extensions.get(&ext_id) {
+                    if !is_version_ge(&manifest.version, &existing.version) {
+                        anyhow::bail!(
+                            "Extension downgrade blocked for '{}' ({} < {})",
+                            ext_id,
+                            manifest.version,
+                            existing.version
+                        );
+                    }
+                }
+                fs::remove_dir_all(&existing_canon)?;
+            }
             copy_dir_recursive(path, &target_dir)?;
             return self.register_installed(
                 ext_id,
@@ -338,9 +364,32 @@ impl MustExtensionManager {
         let manifest: ExtensionManifest = serde_json::from_str(&manifest_str)?;
 
         let ext_id = derive_extension_id(&manifest, &raw_bytes);
+        if ext_id == "must-shield-native@ilpanda"
+            || self.extensions.get(&ext_id).is_some_and(|e| e.immutable)
+        {
+            anyhow::bail!(
+                "Security Constraint: '{}' is a protected immutable system ID and cannot be overwritten",
+                ext_id
+            );
+        }
         let target_dir = self.extensions_root.join(&ext_id);
+        let root_canon = fs::canonicalize(&self.extensions_root)?;
         if target_dir.exists() {
-            let _ = fs::remove_dir_all(&target_dir);
+            let existing_canon = fs::canonicalize(&target_dir)?;
+            if !existing_canon.starts_with(&root_canon) || existing_canon == root_canon {
+                anyhow::bail!("Unsafe extension directory escape rejected");
+            }
+            if let Some(existing) = self.extensions.get(&ext_id) {
+                if !is_version_ge(&manifest.version, &existing.version) {
+                    anyhow::bail!(
+                        "Extension downgrade blocked for '{}' ({} < {})",
+                        ext_id,
+                        manifest.version,
+                        existing.version
+                    );
+                }
+            }
+            fs::remove_dir_all(&existing_canon)?;
         }
         fs::create_dir_all(&target_dir)?;
 
@@ -431,7 +480,14 @@ impl MustExtensionManager {
         }
         if let Some(ext) = self.extensions.remove(id) {
             if ext.install_dir.exists() {
-                let _ = fs::remove_dir_all(&ext.install_dir);
+                if let (Ok(root_canon), Ok(target_canon)) = (
+                    fs::canonicalize(&self.extensions_root),
+                    fs::canonicalize(&ext.install_dir),
+                ) {
+                    if target_canon.starts_with(&root_canon) && target_canon != root_canon {
+                        let _ = fs::remove_dir_all(&target_canon);
+                    }
+                }
             }
             self.persist_registry()?;
             Ok(())
@@ -516,13 +572,25 @@ function __mustCreateWebExtApi() {{
   const __sessionStore = Object.create(null);
   const __messages = {msgs};
   const __listeners = [];
+  const __extKeyNs = "__ilpanda_ext_" + __extId + "_";
+  const __extStores = {{
+    local: Object.create(null),
+    sync: Object.create(null),
+    session: Object.create(null)
+  }};
   function readStore(area) {{
-    if (area === "session") return Object.assign({{}}, __sessionStore);
-    try {{ return JSON.parse(localStorage.getItem(__storageKey + "_" + area) || localStorage.getItem(__storageKey) || "{{}}"); }} catch(_) {{ return {{}}; }}
+    const s = __extStores[area] || (__extStores[area] = Object.create(null));
+    return Object.assign({{}}, s);
   }}
   function writeStore(area, obj) {{
-    if (area === "session") {{ Object.keys(__sessionStore).forEach(k => delete __sessionStore[k]); Object.assign(__sessionStore, obj); return; }}
-    try {{ localStorage.setItem(__storageKey + "_" + area, JSON.stringify(obj)); }} catch(_) {{}}
+    const s = Object.create(null);
+    const src = obj || {{}};
+    Object.keys(src).forEach(k => {{
+      if (k !== "__proto__" && k !== "constructor" && k !== "prototype") {{
+        s[k] = src[k];
+      }}
+    }});
+    __extStores[area] = s;
   }}
   function mkStorageArea(area) {{
     return {{
@@ -962,6 +1030,22 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
+fn is_version_ge(new_v: &str, old_v: &str) -> bool {
+    let parse = |v: &str| -> Option<Vec<u64>> {
+        v.trim()
+            .trim_start_matches('v')
+            .split('-')
+            .next()?
+            .split('.')
+            .map(|p| p.parse::<u64>().ok())
+            .collect()
+    };
+    match (parse(new_v), parse(old_v)) {
+        (Some(n), Some(o)) => n >= o,
+        _ => true,
+    }
+}
+
 fn derive_extension_id(manifest: &ExtensionManifest, raw_bytes: &[u8]) -> String {
     if let Some(gecko_id) = manifest
         .browser_specific_settings
@@ -976,7 +1060,7 @@ fn derive_extension_id(manifest: &ExtensionManifest, raw_bytes: &[u8]) -> String
                 .and_then(|g| g.id.as_ref())
         })
     {
-        return gecko_id
+        let sanitized: String = gecko_id
             .chars()
             .map(|c| {
                 if c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '-' | '_') {
@@ -986,6 +1070,10 @@ fn derive_extension_id(manifest: &ExtensionManifest, raw_bytes: &[u8]) -> String
                 }
             })
             .collect();
+        let trimmed = sanitized.trim_matches('.');
+        if !trimmed.is_empty() && !trimmed.contains("..") {
+            return trimmed.to_string();
+        }
     }
 
     let mut hasher = Sha256::new();

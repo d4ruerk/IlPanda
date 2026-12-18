@@ -53,6 +53,134 @@ pub enum VaultResponse {
     Error(String),
 }
 
+fn hmac_sha256_v(key: &[u8], data: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        let d = Sha256::digest(key);
+        k[..32].copy_from_slice(&d);
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(data);
+    let inner_d = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_d);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&outer.finalize());
+    out
+}
+
+fn load_or_create_storage_key(storage_path: &Path) -> anyhow::Result<[u8; 32]> {
+    let key_path = storage_path.with_extension("key");
+    if key_path.exists() {
+        let bytes = std::fs::read(&key_path)?;
+        if bytes.len() == 32 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&bytes);
+            must_sys::vault::lock_memory_buffer(&key);
+            return Ok(key);
+        }
+        anyhow::bail!("Corrupted vault key length at {:?}", key_path);
+    }
+    if let Some(parent) = key_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut key = [0u8; 32];
+    must_sys::random::fill_os_random(&mut key).map_err(|e| anyhow::anyhow!(e))?;
+    must_sys::vault::lock_memory_buffer(&key);
+    std::fs::write(&key_path, key)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(key)
+}
+
+fn seal_vault_bytes(key: &[u8; 32], plaintext: &[u8]) -> anyhow::Result<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let mut iv = [0u8; 16];
+    must_sys::random::fill_os_random(&mut iv).map_err(|e| anyhow::anyhow!(e))?;
+    let enc_key = hmac_sha256_v(key, b"vaultd-enc-v1");
+    let mac_key = hmac_sha256_v(key, b"vaultd-mac-v1");
+    let mut ct = Vec::with_capacity(plaintext.len());
+    for (idx, chunk) in plaintext.chunks(32).enumerate() {
+        let mut h = Sha256::new();
+        h.update(enc_key);
+        h.update(iv);
+        h.update((idx as u64).to_be_bytes());
+        let pad = h.finalize();
+        for (b, p) in chunk.iter().zip(pad.iter()) {
+            ct.push(b ^ p);
+        }
+    }
+    let mut mac_input = Vec::with_capacity(4 + 16 + ct.len());
+    mac_input.extend_from_slice(b"VLT1");
+    mac_input.extend_from_slice(&iv);
+    mac_input.extend_from_slice(&ct);
+    let tag = hmac_sha256_v(&mac_key, &mac_input);
+    mac_input.extend_from_slice(&tag);
+    Ok(mac_input)
+}
+
+fn unseal_vault_bytes(key: &[u8; 32], blob: &[u8]) -> anyhow::Result<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    if blob.len() < 4 + 16 + 32 || &blob[..4] != b"VLT1" {
+        anyhow::bail!("Invalid or corrupted vaultd container header");
+    }
+    let mac_key = hmac_sha256_v(key, b"vaultd-mac-v1");
+    let body = &blob[..blob.len() - 32];
+    let tag = &blob[blob.len() - 32..];
+    let expected = hmac_sha256_v(&mac_key, body);
+    let mut diff = 0u8;
+    for (a, b) in tag.iter().zip(expected.iter()) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
+        anyhow::bail!("Vault authentication failed (MAC mismatch)");
+    }
+    let iv = &blob[4..20];
+    let ct = &blob[20..blob.len() - 32];
+    let enc_key = hmac_sha256_v(key, b"vaultd-enc-v1");
+    let mut pt = Vec::with_capacity(ct.len());
+    for (idx, chunk) in ct.chunks(32).enumerate() {
+        let mut h = Sha256::new();
+        h.update(enc_key);
+        h.update(iv);
+        h.update((idx as u64).to_be_bytes());
+        let pad = h.finalize();
+        for (b, p) in chunk.iter().zip(pad.iter()) {
+            pt.push(b ^ p);
+        }
+    }
+    Ok(pt)
+}
+
+fn write_atomic_private(path: &Path, data: &[u8]) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp_path, data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
 /// Out-of-Process Vault Daemon Server with protected memory, SO_PEERCRED verification and rate limiting
 pub struct VaultServer {
     socket_path: PathBuf,
@@ -90,14 +218,46 @@ impl VaultServer {
     pub fn default_socket_path() -> PathBuf {
         #[cfg(unix)]
         {
-            let uid = must_sys::vault::current_uid();
-            PathBuf::from(format!("/tmp/ilpanda-vault-{}.sock", uid))
+            if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+                let clean = runtime_dir.trim();
+                if !clean.is_empty() {
+                    let dir = PathBuf::from(clean).join("ilpanda");
+                    let _ = std::fs::create_dir_all(&dir);
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ =
+                            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                    }
+                    return dir.join("vault.sock");
+                }
+            }
+            let base = std::env::var("XDG_DATA_HOME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::var("HOME")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|h| PathBuf::from(h).join(".local/share"))
+                })
+                .expect("XDG_RUNTIME_DIR, XDG_DATA_HOME, or HOME required for vault socket");
+            let dir = base.join("ilpanda/run");
+            let _ = std::fs::create_dir_all(&dir);
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            }
+            dir.join("vault.sock")
         }
         #[cfg(windows)]
         {
-            let username = std::env::var("USERNAME").unwrap_or_else(|_| "default".to_string());
-            let temp = std::env::temp_dir();
-            temp.join(format!("ilpanda-vault-{}.sock", username))
+            let local_app = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
+                std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string())
+            });
+            let dir = PathBuf::from(local_app).join("IlPanda\\run");
+            let _ = std::fs::create_dir_all(&dir);
+            dir.join("vault.port")
         }
     }
 
@@ -105,25 +265,33 @@ impl VaultServer {
         if self.storage_path.exists() {
             let data = std::fs::read(&self.storage_path)?;
             if !data.is_empty() {
-                if let Ok(map) = serde_json::from_slice::<HashMap<String, VaultCredential>>(&data) {
-                    let mut lock = self.credentials.write().await;
-                    *lock = map;
-                }
+                let key = load_or_create_storage_key(&self.storage_path)?;
+                let pt = if data.starts_with(b"VLT1") {
+                    unseal_vault_bytes(&key, &data)?
+                } else {
+                    // Preserve backup before failing or migrating if unauthenticated plaintext
+                    let backup = self.storage_path.with_extension("db.corrupt.bak");
+                    if !backup.exists() {
+                        let _ = std::fs::copy(&self.storage_path, &backup);
+                    }
+                    return Err(anyhow::anyhow!(
+                        "Unencrypted or corrupted vault database refused; backup saved"
+                    ));
+                };
+                let map: HashMap<String, VaultCredential> = serde_json::from_slice(&pt)?;
+                let mut lock = self.credentials.write().await;
+                *lock = map;
             }
         }
         Ok(())
     }
 
     pub async fn persist_encrypted_storage(&self) -> anyhow::Result<()> {
-        if let Some(parent) = self.storage_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+        let key = load_or_create_storage_key(&self.storage_path)?;
         let lock = self.credentials.read().await;
-        let data = serde_json::to_vec_pretty(&*lock)?;
-        if std::fs::write(&self.storage_path, &data).is_err() {
-            let fallback = std::env::temp_dir().join("ilpanda_vault_storage.json");
-            std::fs::write(fallback, data)?;
-        }
+        let plaintext = serde_json::to_vec(&*lock)?;
+        let sealed = seal_vault_bytes(&key, &plaintext)?;
+        write_atomic_private(&self.storage_path, &sealed)?;
         Ok(())
     }
 
@@ -132,12 +300,19 @@ impl VaultServer {
             let _ = std::fs::remove_file(&self.socket_path);
         }
         if let Some(parent) = self.socket_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)?;
         }
 
         #[cfg(unix)]
         {
             let listener = UnixListener::bind(&self.socket_path)?;
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    &self.socket_path,
+                    std::fs::Permissions::from_mode(0o600),
+                );
+            }
             println!(
                 "🔒 ilpanda-vaultd listening securely on {:?}",
                 self.socket_path
@@ -160,28 +335,28 @@ impl VaultServer {
                         let last_fail = self.last_failure_time.clone();
 
                         tokio::spawn(async move {
-                            let mut buf = vec![0u8; 16384];
-                            if let Ok(n) = stream.read(&mut buf).await {
-                                if n > 0 {
-                                    let resp = Self::handle_client_request(
-                                        &buf[..n],
-                                        creds,
-                                        tokens,
-                                        &storage,
-                                        failed,
-                                        last_fail,
-                                    )
-                                    .await;
-                                    if let Ok(resp_bytes) = serde_json::to_vec(&resp) {
-                                        let _ = stream.write_all(&resp_bytes).await;
-                                    }
+                            let mut buf = Vec::new();
+                            if (&mut stream)
+                                .take(1024 * 1024)
+                                .read_to_end(&mut buf)
+                                .await
+                                .is_ok()
+                                && !buf.is_empty()
+                            {
+                                let resp = Self::handle_client_request(
+                                    &buf, creds, tokens, &storage, failed, last_fail,
+                                )
+                                .await;
+                                if let Ok(resp_bytes) = serde_json::to_vec(&resp) {
+                                    let _ = stream.write_all(&resp_bytes).await;
+                                    let _ = stream.shutdown().await;
                                 }
                             }
                         });
                     }
                     Err(e) => {
-                        eprintln!("Vault accept error: {}", e);
-                        break;
+                        eprintln!("Vault transient accept error: {}", e);
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     }
                 }
             }
@@ -196,7 +371,10 @@ impl VaultServer {
 
             loop {
                 match listener.accept().await {
-                    Ok((mut stream, _addr)) => {
+                    Ok((mut stream, peer_addr)) => {
+                        if !peer_addr.ip().is_loopback() {
+                            continue;
+                        }
                         let creds = self.credentials.clone();
                         let tokens = self.valid_tokens.clone();
                         let storage = self.storage_path.clone();
@@ -204,34 +382,32 @@ impl VaultServer {
                         let last_fail = self.last_failure_time.clone();
 
                         tokio::spawn(async move {
-                            let mut buf = vec![0u8; 16384];
-                            if let Ok(n) = stream.read(&mut buf).await {
-                                if n > 0 {
-                                    let resp = Self::handle_client_request(
-                                        &buf[..n],
-                                        creds,
-                                        tokens,
-                                        &storage,
-                                        failed,
-                                        last_fail,
-                                    )
-                                    .await;
-                                    if let Ok(resp_bytes) = serde_json::to_vec(&resp) {
-                                        let _ = stream.write_all(&resp_bytes).await;
-                                    }
+                            let mut buf = Vec::new();
+                            if (&mut stream)
+                                .take(1024 * 1024)
+                                .read_to_end(&mut buf)
+                                .await
+                                .is_ok()
+                                && !buf.is_empty()
+                            {
+                                let resp = Self::handle_client_request(
+                                    &buf, creds, tokens, &storage, failed, last_fail,
+                                )
+                                .await;
+                                if let Ok(resp_bytes) = serde_json::to_vec(&resp) {
+                                    let _ = stream.write_all(&resp_bytes).await;
+                                    let _ = stream.shutdown().await;
                                 }
                             }
                         });
                     }
                     Err(e) => {
-                        eprintln!("Vault accept error: {}", e);
-                        break;
+                        eprintln!("Vault transient accept error: {}", e);
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     }
                 }
             }
         }
-
-        Ok(())
     }
 
     pub async fn handle_client_request(
@@ -261,19 +437,21 @@ impl VaultServer {
         match request {
             VaultRequest::Ping => VaultResponse::Pong,
             VaultRequest::GenerateUserActionToken => {
-                use sha2::{Digest, Sha256};
-                let mut hasher = Sha256::new();
-                hasher.update(
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_nanos()
-                        .to_le_bytes(),
-                );
-                hasher.update(b"HARDENED_PHYSICAL_CLICK_TOKEN_SALT_V2");
-                let token = format!("{:x}", hasher.finalize());
+                let mut rnd = [0u8; 32];
+                if let Err(e) = must_sys::random::fill_os_random(&mut rnd) {
+                    return VaultResponse::Error(format!("CSPRNG unavailable: {}", e));
+                }
+                let mut token = String::with_capacity(64);
+                for b in rnd {
+                    token.push_str(&format!("{:02x}", b));
+                }
 
                 let mut tokens_lock = valid_tokens.write().await;
+                tokens_lock
+                    .retain(|_, instant| instant.elapsed() < std::time::Duration::from_secs(30));
+                if tokens_lock.len() >= 1024 {
+                    return VaultResponse::RateLimited("Active token capacity reached".to_string());
+                }
                 tokens_lock.insert(token.clone(), std::time::Instant::now());
                 VaultResponse::TokenGenerated(token)
             }
@@ -287,13 +465,22 @@ impl VaultServer {
                         "Zero-Trust Security Block: Missing or invalid real-user physical click action token!".to_string(),
                     );
                 }
+                *failed_attempts.write().await = 0;
 
                 let mut lock = credentials.write().await;
                 let domain = credential.domain.clone();
                 lock.insert(domain, credential);
 
-                if let Ok(data) = serde_json::to_vec_pretty(&*lock) {
-                    let _ = std::fs::write(storage_path, data);
+                let key = match load_or_create_storage_key(storage_path) {
+                    Ok(k) => k,
+                    Err(e) => return VaultResponse::Error(e.to_string()),
+                };
+                if let Ok(pt) = serde_json::to_vec(&*lock) {
+                    if let Ok(sealed) = seal_vault_bytes(&key, &pt) {
+                        if let Err(e) = write_atomic_private(storage_path, &sealed) {
+                            return VaultResponse::Error(e.to_string());
+                        }
+                    }
                 }
                 VaultResponse::Success
             }
@@ -307,6 +494,7 @@ impl VaultServer {
                         "Zero-Trust Security Block: Missing or invalid real-user physical click action token!".to_string(),
                     );
                 }
+                *failed_attempts.write().await = 0;
 
                 let lock = credentials.read().await;
                 let cred = lock.get(&domain).cloned();
@@ -319,6 +507,7 @@ impl VaultServer {
                         "Zero-Trust Security Block: Real user action token required to enumerate vault credentials!".to_string(),
                     );
                 }
+                *failed_attempts.write().await = 0;
 
                 let lock = credentials.read().await;
                 let domains: Vec<String> = lock.keys().cloned().collect();
@@ -334,11 +523,20 @@ impl VaultServer {
                         "Zero-Trust Security Block: Real user action token required to modify vault!".to_string(),
                     );
                 }
+                *failed_attempts.write().await = 0;
 
                 let mut lock = credentials.write().await;
                 lock.remove(&domain);
-                if let Ok(data) = serde_json::to_vec_pretty(&*lock) {
-                    let _ = std::fs::write(storage_path, data);
+                let key = match load_or_create_storage_key(storage_path) {
+                    Ok(k) => k,
+                    Err(e) => return VaultResponse::Error(e.to_string()),
+                };
+                if let Ok(pt) = serde_json::to_vec(&*lock) {
+                    if let Ok(sealed) = seal_vault_bytes(&key, &pt) {
+                        if let Err(e) = write_atomic_private(storage_path, &sealed) {
+                            return VaultResponse::Error(e.to_string());
+                        }
+                    }
                 }
                 VaultResponse::Success
             }
@@ -414,9 +612,12 @@ impl VaultClient {
         stream.write_all(&bytes).await?;
         stream.shutdown().await?;
 
-        let mut resp_buf = vec![0u8; 16384];
-        let n = stream.read(&mut resp_buf).await?;
-        let resp: VaultResponse = serde_json::from_slice(&resp_buf[..n])?;
+        let mut resp_buf = Vec::new();
+        (&mut stream)
+            .take(1024 * 1024)
+            .read_to_end(&mut resp_buf)
+            .await?;
+        let resp: VaultResponse = serde_json::from_slice(&resp_buf)?;
         Ok(resp)
     }
 

@@ -10,7 +10,7 @@
       IlPanda is an original web browser engineered in Rust on the Must architecture by d4ruerk, featuring per-site schemeful container isolation (Public Suffix List), adaptive workspace UI, and local zero-telemetry privacy protections.
     </p>
     <p>
-      Rendering status: IlPanda v1.1.1 uses WebKit2GTK as a transitory rendering backend on Linux (and a local TCP bridge on Windows/macOS) while native Must rendering components are phased in via must-render-api and must-compat.
+      Rendering status: IlPanda v1.1.2 uses WebKit2GTK as a transitory rendering backend on Linux (and a local TCP bridge on Windows/macOS) while native Must rendering components are phased in via must-render-api and must-compat.
     </p>
     <ul>
       <li>Must Architecture in Rust: Schemeful eTLD+1 site isolation (PSL ICANN + PRIVATE) and background tab suspension</li>
@@ -33,6 +33,11 @@
     <binary>ilpanda-mcp</binary>
   </provides>
   <releases>
+    <release version="1.1.2" date="2026-12-18">
+      <description>
+        <p>IlPanda v1.1.2: Comprehensive security hardening (action token authentication, internal origin isolation via panda://internal/, exact localhost validation, WebKit permission-request/RESPONSE download enforcement, SSRF/bencode/UTF-8 PoC fixes, XDG vaultd encrypted storage, 600k OWASP PBKDF2 Vault v2 + auto-lock), HTTP/3 QUIC &amp; IPv4/IPv6 + full media/document support, GDPR Art. 20 UI export, and cohesive internal UI redesign across all screens.</p>
+      </description>
+    </release>
     <release version="1.1.1" date="2026-12-17">
       <description>
         <p>IlPanda v1.1.1: Must Lockdown No-JIT security profile, strict TLS/WebRTC/Anti-Drive-By Download hardening, EU CRA 2024/2847 SBOM &amp; CVD readiness, complete Site Info &amp; Menu popovers, dynamic URL bar sync, mouse Back/Forward navigation, horizontal/vertical tab layout selector, working ChaCha20 Vault setup/CRUD, and international RSS News dock with thumbnails and 15-minute auto-refresh.</p>

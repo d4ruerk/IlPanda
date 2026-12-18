@@ -467,10 +467,15 @@ pub fn fetch_news_cached(
     let output = Command::new("curl")
         .args([
             "-fsSL",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
             "--max-time",
             "5",
             "-A",
-            "IlPanda/1.1.1 (Privacy RSS Reader)",
+            "IlPanda/1.1.2 (Privacy RSS Reader)",
+            "--",
             spec.url,
         ])
         .output();

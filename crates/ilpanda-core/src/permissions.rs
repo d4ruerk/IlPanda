@@ -422,12 +422,21 @@ impl PermissionInterceptor {
                 data_type: "boolean".to_string(),
                 mock_value: "false".to_string(),
             },
-            PermissionType::Geolocation => MockResponse {
-                success: true,
-                data_type: "coordinates".to_string(),
-                mock_value: "{\"latitude\":41.9028,\"longitude\":12.4964,\"accuracy\":2500}"
-                    .to_string(),
-            },
+            PermissionType::Geolocation => {
+                // CSPRNG jitter around neutral 0,0 / varied region to prevent a fixed Rome browser fingerprint
+                let mut rnd = [0u8; 4];
+                let _ = must_sys::random::fill_os_random(&mut rnd);
+                let lat = (((rnd[0] as i32) - 128) as f64) * 0.25;
+                let lon = (((rnd[1] as i32) - 128) as f64) * 0.45;
+                MockResponse {
+                    success: true,
+                    data_type: "coordinates".to_string(),
+                    mock_value: format!(
+                        "{{\"latitude\":{:.4},\"longitude\":{:.4},\"accuracy\":5000}}",
+                        lat, lon
+                    ),
+                }
+            }
             PermissionType::Sensors => MockResponse {
                 success: true,
                 data_type: "sensor".to_string(),
@@ -464,6 +473,11 @@ impl PermissionInterceptor {
         let cam = state_of(PermissionType::Camera);
         let mic = state_of(PermissionType::Microphone);
 
+        let mut rnd = [0u8; 2];
+        let _ = must_sys::random::fill_os_random(&mut rnd);
+        let jitter_lat = format!("{:.4}", (((rnd[0] as i32) - 128) as f64) * 0.25);
+        let jitter_lon = format!("{:.4}", (((rnd[1] as i32) - 128) as f64) * 0.45);
+
         format!(
             r##"/* Must Android-Style 4-State Permission Guard */
 (function() {{
@@ -475,7 +489,7 @@ impl PermissionInterceptor {
 
   if (navigator.geolocation && modeGeo !== "always_allow" && modeGeo !== "allow_once") {{
     const fakePos = () => ({{
-      coords: {{ latitude: 41.9028, longitude: 12.4964, accuracy: 2500, altitude: null, altitudeAccuracy: null, heading: null, speed: null }},
+      coords: {{ latitude: {jitter_lat}, longitude: {jitter_lon}, accuracy: 5000, altitude: null, altitudeAccuracy: null, heading: null, speed: null }},
       timestamp: Date.now()
     }});
     navigator.geolocation.getCurrentPosition = function(ok, err) {{

@@ -14,8 +14,8 @@ use must_render_api::{
     TabId, TabSecurityPolicy, TabStats,
 };
 use must_sys::webkit::{
-    PolicyDecisionHandle, WebContextHandle, WebKitRuntime, WebKitSandboxProbe, WebViewHandle,
-    WebViewSettingsConfig,
+    PermissionRequestHandle, PolicyDecisionHandle, WebContextHandle, WebKitRuntime,
+    WebKitSandboxProbe, WebViewHandle, WebViewSettingsConfig,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -304,6 +304,30 @@ impl WebKitAdapter {
 
     pub fn decision_use(&self, decision: PolicyDecisionHandle) {
         self.runtime.decision_use(decision);
+    }
+
+    pub fn set_cookie_accept_policy(&self, ctx: WebContextHandle, block_third_party: bool) {
+        self.runtime
+            .set_cookie_accept_policy(ctx, block_third_party);
+    }
+
+    pub fn clear_context_site_data(&self, ctx: WebContextHandle) {
+        self.runtime.clear_context_site_data(ctx);
+    }
+
+    pub fn permission_allow(&self, req: PermissionRequestHandle) {
+        self.runtime.permission_allow(req);
+    }
+
+    pub fn permission_deny(&self, req: PermissionRequestHandle) {
+        self.runtime.permission_deny(req);
+    }
+
+    pub fn response_decision_uri_and_mime(
+        &self,
+        decision: PolicyDecisionHandle,
+    ) -> Option<(String, String)> {
+        self.runtime.response_decision_uri_and_mime(decision)
     }
 }
 

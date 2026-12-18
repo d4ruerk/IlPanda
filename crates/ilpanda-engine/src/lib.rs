@@ -256,92 +256,102 @@ impl MustAntiFingerprintEngine {
             );
         }
 
+        let noise_seed = {
+            let mut b = [0u8; 4];
+            let _ = must_sys::random::fill_os_random(&mut b);
+            u32::from_le_bytes(b)
+        };
+        let canvas_alpha = format!("0.00{}", (noise_seed % 7) + 1);
+        let xor_mask = ((noise_seed >> 8) % 3 + 1) as u8;
+
         if anti_fingerprint {
-            js.push_str(
-                r#"(function(){
-  try {
-    Object.defineProperty(navigator, 'deviceMemory', { get: () => 4, configurable: true });
-    Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4, configurable: true });
-    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0, configurable: true });
+            js.push_str(&format!(
+                r#"(function(){{
+  try {{
+    Object.defineProperty(navigator, 'deviceMemory', {{ get: () => 4, configurable: true }});
+    Object.defineProperty(navigator, 'hardwareConcurrency', {{ get: () => 4, configurable: true }});
+    Object.defineProperty(navigator, 'maxTouchPoints', {{ get: () => 0, configurable: true }});
 
     // Preserve native-like Function.prototype.toString for wrapped getters/APIs
     const origToString = Function.prototype.toString;
     const maskedFns = new WeakSet();
-    Function.prototype.toString = function() {
-      if (maskedFns.has(this)) {
+    Function.prototype.toString = function() {{
+      if (maskedFns.has(this)) {{
         const name = this.name ? this.name : '';
-        return 'function ' + name + '() { [native code] }';
-      }
+        return 'function ' + name + '() {{ [native code] }}';
+      }}
       return origToString.apply(this, arguments);
-    };
+    }};
 
-    // Canvas 2D subtle noise (non-breaking) across toDataURL & getImageData
+    // Canvas 2D per-session CSPRNG subtle noise across toDataURL & getImageData
     const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-    HTMLCanvasElement.prototype.toDataURL = function() {
+    HTMLCanvasElement.prototype.toDataURL = function() {{
       const ctx = this.getContext('2d');
-      if (ctx && this.width > 0 && this.height > 0) {
-        try { ctx.fillStyle = 'rgba(255,255,255,0.004)'; ctx.fillRect(0, 0, 1, 1); } catch(e) {}
-      }
+      if (ctx && this.width > 0 && this.height > 0) {{
+        try {{ ctx.fillStyle = 'rgba(255,255,255,{canvas_alpha})'; ctx.fillRect(0, 0, 1, 1); }} catch(e) {{}}
+      }}
       return origToDataURL.apply(this, arguments);
-    };
+    }};
     maskedFns.add(HTMLCanvasElement.prototype.toDataURL);
 
-    if (window.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype.getImageData) {
+    if (window.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype.getImageData) {{
       const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
-      CanvasRenderingContext2D.prototype.getImageData = function() {
+      CanvasRenderingContext2D.prototype.getImageData = function() {{
         const img = origGetImageData.apply(this, arguments);
-        if (img && img.data && img.data.length >= 4) {
-          img.data[0] = img.data[0] ^ 1;
-        }
+        if (img && img.data && img.data.length >= 4) {{
+          img.data[0] = img.data[0] ^ {xor_mask};
+        }}
         return img;
-      };
+      }};
       maskedFns.add(CanvasRenderingContext2D.prototype.getImageData);
-    }
+    }}
 
     // WebGL unmasked GPU vendor/renderer normalization
-    const patchGL = (proto) => {
+    const patchGL = (proto) => {{
       if (!proto || !proto.getParameter) return;
       const origGetParam = proto.getParameter;
-      proto.getParameter = function(param) {
+      proto.getParameter = function(param) {{
         if (param === 37445) return 'Mesa';
         if (param === 37446) return 'Mesa Intel(R) UHD Graphics';
         return origGetParam.apply(this, arguments);
-      };
-    };
+      }};
+    }};
     if (window.WebGLRenderingContext) patchGL(WebGLRenderingContext.prototype);
     if (window.WebGL2RenderingContext) patchGL(WebGL2RenderingContext.prototype);
 
     // SpeechSynthesis voices standardization
-    if (window.speechSynthesis && window.speechSynthesis.getVoices) {
+    if (window.speechSynthesis && window.speechSynthesis.getVoices) {{
       window.speechSynthesis.getVoices = () => [];
-    }
+    }}
 
     // Battery Status API constant neutral profile
-    if (navigator.getBattery) {
-      navigator.getBattery = async () => ({
+    if (navigator.getBattery) {{
+      navigator.getBattery = async () => ({{
         charging: true, chargingTime: 0, dischargingTime: Infinity, level: 0.85,
-        addEventListener: () => {}, removeEventListener: () => {}
-      });
-    }
+        addEventListener: () => {{}}, removeEventListener: () => {{}}
+      }});
+    }}
 
     // Performance.now timing quantization (0.1ms) against timing side-channels
-    if (window.performance && performance.now) {
+    if (window.performance && performance.now) {{
       const origNow = performance.now.bind(performance);
       performance.now = () => Math.round(origNow() * 10) / 10;
-    }
+    }}
 
     // MediaDevices label scrubbing
-    if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+    if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {{
       const origEnum = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
-      navigator.mediaDevices.enumerateDevices = async () => {
+      navigator.mediaDevices.enumerateDevices = async () => {{
         const list = await origEnum();
-        return list.map((d, i) => ({ deviceId: 'must-' + i, groupId: 'must-grp', kind: d.kind, label: '' }));
-      };
-    }
-  } catch(e) {}
-})();
+        return list.map((d, i) => ({{ deviceId: 'must-' + i, groupId: 'must-grp', kind: d.kind, label: '' }}));
+      }};
+    }}
+  }} catch(e) {{}}
+}})();
 "#,
-            );
+                canvas_alpha = canvas_alpha,
+                xor_mask = xor_mask
+            ));
         }
 
         if block_webrtc_leak {
@@ -578,12 +588,17 @@ impl MustNetworkPipeline {
     {
         self.stats.requests_inspected = self.stats.requests_inspected.saturating_add(1);
         let trimmed = raw_url.trim();
-        let lower = trimmed.to_ascii_lowercase();
+        let canonical_scheme: String = trimmed
+            .chars()
+            .filter(|c| !c.is_control() && !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase();
 
-        // Guard against executable/script navigation payloads
-        if lower.starts_with("javascript:")
-            || lower.starts_with("vbscript:")
-            || lower.starts_with("data:text/html")
+        // Guard against executable/script navigation payloads even when obfuscated with control/whitespace chars
+        if canonical_scheme.starts_with("javascript:")
+            || canonical_scheme.starts_with("vbscript:")
+            || canonical_scheme.starts_with("data:text/html")
+            || canonical_scheme.starts_with("data:image/svg+xml")
         {
             self.stats.blocked_dangerous_schemes =
                 self.stats.blocked_dangerous_schemes.saturating_add(1);
@@ -598,7 +613,7 @@ impl MustNetworkPipeline {
             return NetworkDecision::Allow(routed);
         }
 
-        if shield_enabled && self.shield.should_block(&routed) {
+        if shield_enabled && self.shield.should_block_top_level(&routed) {
             self.stats.blocked_by_shield = self.stats.blocked_by_shield.saturating_add(1);
             self.stats.estimated_bytes_saved =
                 self.stats.estimated_bytes_saved.saturating_add(32_768);
@@ -701,7 +716,7 @@ fn extract_http_host_and_path_fast(url: &str) -> Option<(&str, &str)> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
-    let sep = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let sep = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..sep];
     let after_auth = &rest[sep..];
     let path = after_auth.split(['?', '#']).next().unwrap_or("/");
@@ -713,7 +728,8 @@ fn extract_http_host_and_path_fast(url: &str) -> Option<(&str, &str)> {
             .unwrap_or(host_port)
     } else {
         host_port.split(':').next().unwrap_or(host_port)
-    };
+    }
+    .trim_end_matches('.');
     if host.is_empty() {
         None
     } else {
@@ -861,15 +877,33 @@ impl MustEngine {
         }
     }
 
-    /// Upgrades http:// URLs to https:// when HTTPS-Only policy is enabled (excluding localhost/127.0.0.1)
+    /// Upgrades http:// URLs to https:// when HTTPS-Only policy is enabled (excluding loopback, LAN IPs & local domains)
     pub fn upgrade_https_if_needed(input_url: &str, https_only: bool) -> String {
         if !https_only {
             return input_url.to_string();
         }
         if let Ok(mut parsed) = Url::parse(input_url) {
             if parsed.scheme() == "http" {
-                let host = parsed.host_str().unwrap_or("");
-                if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+                let host = parsed
+                    .host_str()
+                    .unwrap_or("")
+                    .trim_matches(['[', ']'])
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
+                let is_local_name = host == "localhost"
+                    || host.ends_with(".localhost")
+                    || host.ends_with(".local")
+                    || host.ends_with(".internal")
+                    || host.ends_with(".lan");
+                let is_local_ip = host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
+                    std::net::IpAddr::V4(v4) => {
+                        v4.is_loopback() || v4.is_private() || v4.is_link_local()
+                    }
+                    std::net::IpAddr::V6(v6) => {
+                        v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
+                    }
+                });
+                if !is_local_name && !is_local_ip {
                     let _ = parsed.set_scheme("https");
                     return parsed.to_string();
                 }
@@ -878,7 +912,7 @@ impl MustEngine {
         input_url.to_string()
     }
 
-    /// Strips invasive tracking query parameters (e.g. fbclid, gclid, utm_*, igshid)
+    /// Strips invasive tracking query parameters (e.g. fbclid, gclid, utm_*, igshid) without mutating valueless params
     pub fn strip_tracking_parameters(input_url: &str) -> String {
         if !input_url.contains('?') {
             return input_url.to_string();
@@ -888,19 +922,25 @@ impl MustEngine {
             if !has_tracker {
                 return input_url.to_string();
             }
-            let filtered_pairs: Vec<(String, String)> = parsed
-                .query_pairs()
-                .filter(|(k, _)| !is_tracking_param(k))
-                .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                .collect();
-
-            parsed.set_query(None);
-            if !filtered_pairs.is_empty() {
-                let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-                for (k, v) in filtered_pairs {
-                    serializer.append_pair(&k, &v);
+            let raw_query = parsed.query().unwrap_or("");
+            let mut kept_segments = Vec::new();
+            for seg in raw_query.split('&') {
+                if seg.is_empty() {
+                    continue;
                 }
-                parsed.set_query(Some(&serializer.finish()));
+                let raw_key = seg.split('=').next().unwrap_or(seg);
+                let decoded_key: String = url::form_urlencoded::parse(raw_key.as_bytes())
+                    .map(|(k, _)| k.into_owned())
+                    .collect();
+                if !is_tracking_param(&decoded_key) {
+                    kept_segments.push(seg.to_string());
+                }
+            }
+
+            if kept_segments.is_empty() {
+                parsed.set_query(None);
+            } else {
+                parsed.set_query(Some(&kept_segments.join("&")));
             }
             parsed.to_string()
         } else {
@@ -1147,7 +1187,7 @@ pub struct MustShieldEngine {
 
 impl Default for MustShieldEngine {
     fn default() -> Self {
-        Self::new("1.1.0")
+        Self::new("1.1.2")
     }
 }
 
@@ -1232,6 +1272,31 @@ impl MustShieldEngine {
         "window.ga = window.gtag = window.fbq = function() {}; \
          window.google_ad_client = null; \
          window._gaq = { push: function() {} };"
+    }
+
+    /// Domain-only check safe for top-level document navigations (avoids blocking `/ads/` or `/pixel/` articles).
+    pub fn should_block_top_level(&self, request_url: &str) -> bool {
+        if request_url.len() > 8192 {
+            return false;
+        }
+        if let Some((host, _)) = extract_http_host_and_path_fast(request_url) {
+            if host_matches_domain_set(host, &self.blocked_domains) {
+                self.total_blocked_requests
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return true;
+            }
+            return false;
+        }
+        if let Ok(parsed) = Url::parse(request_url) {
+            if let Some(host) = parsed.host_str() {
+                if host_matches_domain_set(host, &self.blocked_domains) {
+                    self.total_blocked_requests
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// O(labels) domain-suffix + path check (zero-alloc on lowercase HTTP/HTTPS URLs; immune to ReDoS)
@@ -1321,12 +1386,35 @@ impl MustShieldRuleUpdater {
     }
 
     pub fn check_for_updates(&self, release: &MustRuleRelease) -> MustRuleUpdateResult {
+        fn parse_ver(s: &str) -> Option<(u64, u64, u64, bool)> {
+            let cleaned = s.trim().trim_start_matches('v');
+            let (core, is_pre) = match cleaned.split_once('-') {
+                Some((c, p)) => (c, !p.trim().is_empty()),
+                None => (cleaned, false),
+            };
+            let mut it = core.split('.');
+            let maj = it.next()?.parse().ok()?;
+            let min = it.next()?.parse().ok()?;
+            let pat = it.next()?.parse().ok()?;
+            if it.next().is_some() {
+                return None;
+            }
+            Some((maj, min, pat, !is_pre))
+        }
+
         let latest_tag = release.tag_name.trim_start_matches('v');
-        if latest_tag != self.current_version && !latest_tag.is_empty() {
+        let cur_v = parse_ver(&self.current_version);
+        let lat_v = parse_ver(latest_tag);
+        let is_newer = match (cur_v, lat_v) {
+            (Some(c), Some(l)) => l > c,
+            _ => false,
+        };
+
+        if is_newer {
             let asset = release
                 .assets
                 .iter()
-                .find(|a| a.name.ends_with(".mustrules") || a.name.ends_with(".json"));
+                .find(|a| a.name == "must-shield-rules.json" || a.name.ends_with(".mustrules"));
             let url = asset
                 .map(|a| a.browser_download_url.clone())
                 .unwrap_or_else(|| release.html_url.clone());

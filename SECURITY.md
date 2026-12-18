@@ -1,4 +1,4 @@
-# Politica di Sicurezza / Security Policy — IlPanda (v1.1.1)
+# Politica di Sicurezza / Security Policy — IlPanda (v1.1.2)
 
 ## Versioni Supportate / Supported Versions
 
@@ -10,7 +10,7 @@
 
 ---
 
-## 🛡️ Architettura di Sicurezza Zero-Trust & Trasparenza (v1.1.1)
+## 🛡️ Architettura di Sicurezza Zero-Trust & Trasparenza (v1.1.2)
 
 1. **Confinamento `unsafe` e FFI (`must-sys`):** Tutte le chiamate FFI di sistema (`getrandom`, `prctl`, Landlock LSM, `mlock`, `malloc_trim`, `inotify`, simboli transitori WebKit2GTK) sono confinate in `crates/must-sys`. I crate di libreria, crittografia, engine, sandbox, vault, estensioni, UI, IPC e backend applicano `#![forbid(unsafe_code)]`. I residui binding GTK3 della shell grafica in `ilpanda-app/src/gui.rs` sono tracciati in `docs/UNSAFE_AUDIT.md`.
 2. **Site Isolation Schemeful (`PSL-1..4`):** Isolamento per `(space_id, scheme, eTLD+1)` mediante Public Suffix List canonica (`public_suffix_list.dat`, sezioni ICANN + PRIVATE), distinzione trailing-dot e origini opache univoche.

@@ -58,27 +58,24 @@ async fn main() -> anyhow::Result<()> {
 
     #[cfg(target_os = "macos")]
     let base_dir = {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        let home = std::env::var("HOME").map_err(|_| anyhow::anyhow!("HOME env var required"))?;
         PathBuf::from(home).join("Library/Application Support/IlPanda")
     };
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let base_dir = {
         let candidate = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+            .unwrap_or_else(|| {
+                let home = std::env::var("HOME").expect("HOME or XDG_DATA_HOME must be set");
                 PathBuf::from(home).join(".local/share")
             })
             .join("ilpanda");
 
-        if std::fs::create_dir_all(&candidate).is_ok() {
-            candidate
-        } else {
-            let tmp = PathBuf::from("/tmp/ilpanda");
-            let _ = std::fs::create_dir_all(&tmp);
-            tmp
-        }
+        std::fs::create_dir_all(&candidate)?;
+        candidate
     };
 
     #[cfg(target_os = "windows")]
@@ -88,16 +85,18 @@ async fn main() -> anyhow::Result<()> {
 
     #[cfg(target_os = "macos")]
     let config_path = {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        let home = std::env::var("HOME").map_err(|_| anyhow::anyhow!("HOME env var required"))?;
         PathBuf::from(home).join("Library/Preferences/IlPanda/master_config.toml")
     };
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let config_path = {
         let config_dir = std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+            .unwrap_or_else(|| {
+                let home = std::env::var("HOME").expect("HOME or XDG_CONFIG_HOME must be set");
                 PathBuf::from(home).join(".config")
             })
             .join("ilpanda");
@@ -112,10 +111,8 @@ async fn main() -> anyhow::Result<()> {
     let config_mgr = ConfigManager::new(config_path.clone());
     let cfg = config_mgr.get().await;
 
-    let profile_mgr = ProfileManager::new(base_dir.clone());
-    let _ = profile_mgr
-        .unlock_profile(&cfg.profiles.active_profile, "master_password_demo")
-        .await;
+    let is_private_mode = args.iter().any(|a| a == "--private");
+    let _profile_mgr = ProfileManager::new(base_dir.clone());
 
     let _permissions = PermissionInterceptor::new();
     let sandbox_supervisor = Arc::new(SandboxSupervisor::new(base_dir.join("containers")));
@@ -193,6 +190,7 @@ async fn main() -> anyhow::Result<()> {
         cfg,
         config_path,
         extensions_dir,
+        is_private_mode,
     );
     if !ran_gui {
         println!(

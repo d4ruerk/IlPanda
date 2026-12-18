@@ -7,6 +7,7 @@ use ilpanda_engine::{MustEngine, MustShieldEngine, MustTab, OriginSiteIsolator};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::RwLock;
@@ -44,6 +45,7 @@ pub struct JsonRpcError {
 pub struct IlPandaMcpState {
     pub tabs: Arc<RwLock<HashMap<String, MustTab>>>,
     pub active_tab_id: Arc<RwLock<Option<String>>>,
+    pub tab_counter: Arc<AtomicU64>,
     pub config: Arc<RwLock<MasterConfig>>,
     pub shield_engine: Arc<RwLock<MustShieldEngine>>,
     pub permissions: Arc<RwLock<PermissionInterceptor>>,
@@ -76,8 +78,9 @@ impl IlPandaMcpState {
         Self {
             tabs: Arc::new(RwLock::new(tabs)),
             active_tab_id: Arc::new(RwLock::new(Some("tab-1".to_string()))),
+            tab_counter: Arc::new(AtomicU64::new(2)),
             config: Arc::new(RwLock::new(MasterConfig::default())),
-            shield_engine: Arc::new(RwLock::new(MustShieldEngine::new("1.1.0"))),
+            shield_engine: Arc::new(RwLock::new(MustShieldEngine::new("1.1.2"))),
             permissions: Arc::new(RwLock::new(PermissionInterceptor::new())),
             debloat_engine: Arc::new(MustEngine::new()),
         }
@@ -102,8 +105,15 @@ impl IlPandaMcpServer {
     }
 
     pub async fn handle_request(&self, req: JsonRpcRequest) -> Option<JsonRpcResponse> {
+        let is_notification =
+            req.method.starts_with("notifications/") || matches!(req.id, None | Some(Value::Null));
+        if req.method == "notifications/initialized"
+            || (is_notification && req.method.starts_with("notifications/"))
+        {
+            return None;
+        }
         let id = req.id;
-        match req.method.as_str() {
+        let resp = match req.method.as_str() {
             "initialize" => {
                 let result = json!({
                     "protocolVersion": MCP_PROTOCOL_VERSION,
@@ -121,62 +131,61 @@ impl IlPandaMcpServer {
                         "version": SERVER_VERSION
                     }
                 });
-                Some(JsonRpcResponse {
+                JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id,
                     result: Some(result),
                     error: None,
-                })
+                }
             }
-            "notifications/initialized" => None,
-            "ping" => Some(JsonRpcResponse {
+            "ping" => JsonRpcResponse {
                 jsonrpc: "2.0".to_string(),
                 id,
                 result: Some(json!({})),
                 error: None,
-            }),
+            },
             "tools/list" => {
                 let tools = self.list_tools();
-                Some(JsonRpcResponse {
+                JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id,
                     result: Some(json!({ "tools": tools })),
                     error: None,
-                })
+                }
             }
             "tools/call" => {
                 let params = req.params.unwrap_or(json!({}));
                 let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
                 let result = self.call_tool(tool_name, arguments).await;
-                Some(JsonRpcResponse {
+                JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id,
                     result: Some(result),
                     error: None,
-                })
+                }
             }
             "resources/list" => {
                 let resources = self.list_resources();
-                Some(JsonRpcResponse {
+                JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id,
                     result: Some(json!({ "resources": resources })),
                     error: None,
-                })
+                }
             }
             "resources/read" => {
                 let params = req.params.unwrap_or(json!({}));
                 let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
                 let result = self.read_resource(uri).await;
-                Some(JsonRpcResponse {
+                JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id,
                     result: Some(result),
                     error: None,
-                })
+                }
             }
-            _ => Some(JsonRpcResponse {
+            _ => JsonRpcResponse {
                 jsonrpc: "2.0".to_string(),
                 id,
                 result: None,
@@ -185,7 +194,12 @@ impl IlPandaMcpServer {
                     message: format!("Method not found: {}", req.method),
                     data: None,
                 }),
-            }),
+            },
+        };
+        if is_notification {
+            None
+        } else {
+            Some(resp)
         }
     }
 
@@ -379,10 +393,17 @@ impl IlPandaMcpServer {
                     .map(|s| s.to_string());
 
                 let cleaned_url = MustEngine::normalize_and_route_url(raw_url);
+                if cleaned_url.starts_with("panda://action/") {
+                    return json!({
+                        "content": [{ "type": "text", "text": "Security Block: panda://action/ URIs cannot be invoked via MCP" }],
+                        "isError": true
+                    });
+                }
                 let stripped_url = MustEngine::strip_tracking_parameters(&cleaned_url);
 
+                let seq = self.state.tab_counter.fetch_add(1, Ordering::Relaxed);
                 let mut tabs = self.state.tabs.write().await;
-                let new_id = format!("tab-{}", tabs.len() + 1);
+                let new_id = format!("tab-{}", seq);
                 let title = if stripped_url.starts_with("panda://") {
                     format!("IlPanda {}", stripped_url.trim_start_matches("panda://"))
                 } else {
@@ -439,6 +460,12 @@ impl IlPandaMcpServer {
                     .and_then(|v| v.as_str())
                     .unwrap_or("panda://newtab");
                 let cleaned_url = MustEngine::normalize_and_route_url(target_url);
+                if cleaned_url.starts_with("panda://action/") {
+                    return json!({
+                        "content": [{ "type": "text", "text": "Security Block: panda://action/ URIs cannot be invoked via MCP" }],
+                        "isError": true
+                    });
+                }
                 let stripped_url = MustEngine::strip_tracking_parameters(&cleaned_url);
 
                 let mut tabs = self.state.tabs.write().await;
@@ -506,13 +533,17 @@ impl IlPandaMcpServer {
                 })
             }
             "ilpanda_get_security_audit" => {
+                let tabs = self.state.tabs.read().await;
+                let cfg = self.state.config.read().await;
+                let shield = self.state.shield_engine.read().await;
                 let audit_report = json!({
-                    "zero_trust_status": "ENFORCED",
-                    "process_isolation": "Out-of-Process Vaultd with mlock and PR_SET_DUMPABLE=0",
-                    "canary_honeypots": "Active (Login Data, cookies.sqlite, .panda_master_key)",
-                    "measured_tripwire_response_time": "104 µs (< 1 ms)",
-                    "active_blacklisted_domains_count": 0,
-                    "memory_key_sanitization": "zeroize enabled on key swap"
+                    "mode": "MCP Headless State",
+                    "open_tabs": tabs.len(),
+                    "security_profile": format!("{:?}", cfg.privacy.security_profile),
+                    "https_only_mode": cfg.privacy.https_only_mode,
+                    "adblock_enabled": cfg.privacy.adblock_enabled,
+                    "total_blocked_requests": shield.total_blocked(),
+                    "note": "Reflects live MCP server state; vaultd & OS sandbox run in desktop GUI process"
                 });
 
                 json!({
@@ -531,8 +562,8 @@ impl IlPandaMcpServer {
                     "get_blocked_count" => json!({ "total_blocked": shield.total_blocked() }),
                     "check_update" => json!({
                         "current_version": shield.version(),
-                        "update_check": "Queried https://api.github.com/repos/d4ruerk/IlPanda/releases/latest",
-                        "status": "UP_TO_DATE",
+                        "status": "LOCAL_OFFLINE",
+                        "note": "MCP daemon runs offline; trigger AdBlock rulepack sync from GUI",
                         "license": "GNU GPL-3.0-or-later"
                     }),
                     _ => json!({
@@ -550,23 +581,40 @@ impl IlPandaMcpServer {
                 })
             }
             "ilpanda_manage_permissions" => {
-                let domain = args.get("domain").and_then(|v| v.as_str()).unwrap_or("");
+                let domain = args
+                    .get("domain")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
                 let perm_str = args
                     .get("permission")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("Camera");
-                let state_str = args
-                    .get("state")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("AlwaysAllow");
+                    .unwrap_or("");
+                let state_str = args.get("state").and_then(|v| v.as_str()).unwrap_or("");
+
+                if domain.is_empty() {
+                    return json!({
+                        "content": [{ "type": "text", "text": "Missing required parameter: domain" }],
+                        "isError": true
+                    });
+                }
 
                 let perm = match perm_str {
+                    "Camera" => PermissionType::Camera,
+                    "Microphone" => PermissionType::Microphone,
+                    "CameraMicrophone" => PermissionType::CameraMicrophone,
+                    "Geolocation" => PermissionType::Geolocation,
                     "Clipboard" => PermissionType::Clipboard,
                     "Notifications" => PermissionType::Notifications,
                     "FileSystem" => PermissionType::FileSystem,
                     "PageReadWrite" => PermissionType::PageReadWrite,
                     "Network" => PermissionType::Network,
-                    _ => PermissionType::CameraMicrophone,
+                    _ => {
+                        return json!({
+                            "content": [{ "type": "text", "text": format!("Unknown permission type: '{}'", perm_str) }],
+                            "isError": true
+                        });
+                    }
                 };
 
                 let state = match state_str {
@@ -577,7 +625,14 @@ impl IlPandaMcpServer {
                     }
                     "AlwaysDeny" => PermissionState::AlwaysDeny,
                     "AskEveryTime" => PermissionState::AskEveryTime,
-                    _ => PermissionState::AlwaysAllow,
+                    "SimulatedFake" => PermissionState::SimulatedFake,
+                    "AlwaysAllow" => PermissionState::AlwaysAllow,
+                    _ => {
+                        return json!({
+                            "content": [{ "type": "text", "text": format!("Unknown permission state: '{}'", state_str) }],
+                            "isError": true
+                        });
+                    }
                 };
 
                 let interceptor = self.state.permissions.write().await;

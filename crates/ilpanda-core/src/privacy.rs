@@ -63,83 +63,188 @@ pub struct HistoryItem {
     pub visit_count: u32,
 }
 
+fn html_escape_strict(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn safe_export_href(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lower: String = trimmed
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("panda://")
+    {
+        html_escape_strict(trimmed)
+    } else {
+        "#blocked-unsafe-scheme".to_string()
+    }
+}
+
+fn csv_escape_cell(input: &str) -> String {
+    let needs_prefix = input
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r'));
+    let neutralized = if needs_prefix {
+        format!("'{}", input)
+    } else {
+        input.to_string()
+    };
+    neutralized.replace('"', "\"\"")
+}
+
 /// Export user profile data in GDPR Art. 20 standard formats (JSON, HTML, CSV)
 pub fn export_profile_gdpr(data: &ExportableUserData, export_dir: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(export_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(export_dir, std::fs::Permissions::from_mode(0o700));
+    }
 
     // 1. Export JSON
     let json_str = serde_json::to_string_pretty(data)?;
-    fs::write(export_dir.join("gdpr_export.json"), json_str)?;
+    write_private_export(&export_dir.join("gdpr_export.json"), json_str.as_bytes())?;
 
-    // 2. Export HTML (Human-readable Netscape Bookmarks standard)
+    // 2. Export HTML (Human-readable Netscape Bookmarks standard, XSS-escaped & scheme-filtered)
     let mut html_str = String::from("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Bookmarks - IlPanda</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n");
     for bm in &data.bookmarks {
-        html_str.push_str(&format!("  <DT><A HREF=\"{}\">{}</A>\n", bm.url, bm.title));
+        html_str.push_str(&format!(
+            "  <DT><A HREF=\"{}\">{}</A>\n",
+            safe_export_href(&bm.url),
+            html_escape_strict(&bm.title)
+        ));
     }
     html_str.push_str("</DL><p>\n");
-    fs::write(export_dir.join("bookmarks.html"), html_str)?;
+    write_private_export(&export_dir.join("bookmarks.html"), html_str.as_bytes())?;
 
-    // 3. Export CSV (Tabular data portability)
+    // 3. Export CSV (Tabular data portability, formula-injection neutralized)
     let mut csv_str = String::from("Type,Title,URL,Date,VisitCount\n");
     for bm in &data.bookmarks {
         csv_str.push_str(&format!(
             "Bookmark,\"{}\",\"{}\",\"{}\",0\n",
-            bm.title.replace('"', "\"\""),
-            bm.url,
-            bm.date_added
+            csv_escape_cell(&bm.title),
+            csv_escape_cell(&bm.url),
+            csv_escape_cell(&bm.date_added)
         ));
     }
     for h in &data.history {
         csv_str.push_str(&format!(
             "History,\"{}\",\"{}\",\"{}\",{}\n",
-            h.title.replace('"', "\"\""),
-            h.url,
-            h.last_visit,
+            csv_escape_cell(&h.title),
+            csv_escape_cell(&h.url),
+            csv_escape_cell(&h.last_visit),
             h.visit_count
         ));
     }
-    fs::write(export_dir.join("history_and_bookmarks.csv"), csv_str)?;
+    write_private_export(
+        &export_dir.join("history_and_bookmarks.csv"),
+        csv_str.as_bytes(),
+    )?;
 
+    Ok(())
+}
+
+fn write_private_export(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    fs::write(path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
     Ok(())
 }
 
 /// GDPR Art. 17 "Distruggi tutti i miei dati" (1-Click Data Shredding)
-/// Recursively overwrites all files with random/zero bytes before unlinking them.
+/// Never follows symlinks; overwrites regular files with CSPRNG bytes + zero pass before unlinking.
 pub fn shred_directory(path: &Path) -> anyhow::Result<()> {
-    if !path.exists() {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+
+    if meta.file_type().is_symlink() {
+        fs::remove_file(path)?;
         return Ok(());
     }
 
-    if path.is_dir() {
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            let sub_path = entry.path();
-            if sub_path.is_dir() {
-                shred_directory(&sub_path)?;
-            } else {
-                shred_file(&sub_path)?;
+    let mut last_err: Option<anyhow::Error> = None;
+    if meta.is_dir() {
+        match fs::read_dir(path) {
+            Ok(entries) => {
+                for entry in entries {
+                    match entry {
+                        Ok(ent) => {
+                            if let Err(e) = shred_directory(&ent.path()) {
+                                last_err = Some(e);
+                            }
+                        }
+                        Err(e) => last_err = Some(e.into()),
+                    }
+                }
             }
+            Err(e) => last_err = Some(e.into()),
         }
-        let _ = fs::remove_dir(path);
-    } else {
-        shred_file(path)?;
+        if let Err(e) = fs::remove_dir(path) {
+            last_err = Some(e.into());
+        }
+    } else if let Err(e) = shred_file(path) {
+        last_err = Some(e);
     }
 
-    Ok(())
+    match last_err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 fn shred_file(path: &Path) -> anyhow::Result<()> {
-    let metadata = fs::metadata(path)?;
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        fs::remove_file(path)?;
+        return Ok(());
+    }
     let len = metadata.len();
     if len > 0 {
-        // Overwrite pass 1: random / pattern
-        let zeros = vec![0xAAu8; len.min(1024 * 1024) as usize];
-        let mut written = 0;
+        let buf_len = len.min(256 * 1024) as usize;
+        let mut rand_buf = vec![0u8; buf_len];
         let mut file = fs::OpenOptions::new().write(true).open(path)?;
-        use std::io::Write;
+        use std::io::{Seek, SeekFrom, Write};
+
+        // Pass 1: CSPRNG random bytes
+        let mut written = 0u64;
         while written < len {
-            let chunk_len = ((len - written) as usize).min(zeros.len());
-            file.write_all(&zeros[..chunk_len])?;
+            let chunk_len = ((len - written) as usize).min(rand_buf.len());
+            crate::crypto::try_generate_random_bytes(&mut rand_buf[..chunk_len])
+                .map_err(|e| anyhow::anyhow!(e))?;
+            file.write_all(&rand_buf[..chunk_len])?;
+            written += chunk_len as u64;
+        }
+        file.sync_all()?;
+
+        // Pass 2: zero-fill
+        file.seek(SeekFrom::Start(0))?;
+        rand_buf.fill(0u8);
+        written = 0;
+        while written < len {
+            let chunk_len = ((len - written) as usize).min(rand_buf.len());
+            file.write_all(&rand_buf[..chunk_len])?;
             written += chunk_len as u64;
         }
         file.sync_all()?;

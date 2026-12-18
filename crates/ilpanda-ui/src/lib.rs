@@ -75,12 +75,15 @@ impl RgbColor {
 
     pub fn from_hex(hex: &str) -> Option<Self> {
         let cleaned = hex.trim().trim_start_matches('#');
-        if cleaned.len() == 6 {
+        if !cleaned.is_ascii() || !cleaned.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        if cleaned.len() == 6 || cleaned.len() == 8 {
             let r = u8::from_str_radix(&cleaned[0..2], 16).ok()?;
             let g = u8::from_str_radix(&cleaned[2..4], 16).ok()?;
             let b = u8::from_str_radix(&cleaned[4..6], 16).ok()?;
             Some(Self { r, g, b })
-        } else if cleaned.len() == 3 {
+        } else if cleaned.len() == 3 || cleaned.len() == 4 {
             let r = u8::from_str_radix(&cleaned[0..1].repeat(2), 16).ok()?;
             let g = u8::from_str_radix(&cleaned[1..2].repeat(2), 16).ok()?;
             let b = u8::from_str_radix(&cleaned[2..3].repeat(2), 16).ok()?;
@@ -856,14 +859,35 @@ impl InternalPagesRenderer {
         extensions: &[InstalledExtension],
         active_containers: usize,
     ) -> String {
-        Self::render_full_context(
+        Self::render_page_with_context_and_token(uri, config, extensions, active_containers, "")
+    }
+
+    pub fn render_page_with_context_and_token(
+        uri: &str,
+        config: &MasterConfig,
+        extensions: &[InstalledExtension],
+        active_containers: usize,
+        action_token: &str,
+    ) -> String {
+        let default_ws = WorkspaceStore::default_store();
+        let default_status = RuntimeStatusSnapshot::default();
+        Self::render_full_context_v4(
             uri,
             config,
             extensions,
             active_containers,
             &HashMap::new(),
+            config.vault.configured,
             false,
             &[],
+            None,
+            &default_ws,
+            &[],
+            &default_status,
+            &[],
+            &[],
+            &[],
+            action_token,
         )
     }
 
@@ -1051,6 +1075,45 @@ impl InternalPagesRenderer {
         news_items: &[NewsItem],
         lang_packs: &[LanguagePackInfo],
     ) -> String {
+        Self::render_full_context_v4(
+            uri,
+            config,
+            extensions,
+            active_containers,
+            permissions_map,
+            vault_configured,
+            vault_unlocked,
+            vault_entries,
+            vault_error,
+            workspace,
+            downloads,
+            runtime_status,
+            webapps,
+            news_items,
+            lang_packs,
+            "",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_full_context_v4(
+        uri: &str,
+        config: &MasterConfig,
+        extensions: &[InstalledExtension],
+        active_containers: usize,
+        permissions_map: &HashMap<String, HashMap<PermissionType, PermissionState>>,
+        vault_configured: bool,
+        vault_unlocked: bool,
+        vault_entries: &[VaultEntryView],
+        vault_error: Option<&str>,
+        workspace: &WorkspaceStore,
+        downloads: &[DownloadItem],
+        runtime_status: &RuntimeStatusSnapshot,
+        webapps: &[WebAppView],
+        news_items: &[NewsItem],
+        lang_packs: &[LanguagePackInfo],
+        action_token: &str,
+    ) -> String {
         let (path, query) = match uri.trim_start_matches("panda://").split_once('?') {
             Some((p, q)) => (p, q),
             None => (uri.trim_start_matches("panda://"), ""),
@@ -1060,7 +1123,7 @@ impl InternalPagesRenderer {
             .find_map(|pair| pair.strip_prefix("tab="))
             .unwrap_or("generale");
 
-        match path {
+        let raw_html = match path {
             "welcome" => Self::render_welcome(config, workspace),
             "onboarding" => Self::render_onboarding(config),
             "newtab" | "" => Self::render_newtab(config, workspace, extensions.len(), news_items),
@@ -1088,6 +1151,33 @@ impl InternalPagesRenderer {
             ),
             "webapps" => Self::render_webapps(config, webapps),
             _ => Self::render_newtab(config, workspace, extensions.len(), news_items),
+        };
+        Self::inject_action_token_into_html(raw_html, action_token)
+    }
+
+    fn inject_action_token_into_html(html: String, token: &str) -> String {
+        if token.is_empty() {
+            return html;
+        }
+        let clean_tok: String = token
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if clean_tok.is_empty() {
+            return html;
+        }
+        let script = format!(
+            r#"<script>(function(){{var T="{tok}";window.__pandaTok=T;window.__pandaActionUrl=function(u){{if(!u||u.indexOf("panda://action/")!==0||u.indexOf("_tok=")!==-1)return u;return u+(u.indexOf("?")===-1?"?":"&")+"_tok="+T;}};window.__pandaGo=function(u){{window.location.href=window.__pandaActionUrl(u);}};document.addEventListener("click",function(e){{var a=e.target&&e.target.closest?e.target.closest("a[href]"):null;if(!a)return;var h=a.getAttribute("href")||"";if(h.indexOf("panda://action/")===0&&h.indexOf("_tok=")===-1){{a.setAttribute("href",window.__pandaActionUrl(h));}}}},true);}})();</script>"#,
+            tok = clean_tok
+        );
+        if let Some(pos) = html.find("</head>") {
+            let mut out = String::with_capacity(html.len() + script.len());
+            out.push_str(&html[..pos]);
+            out.push_str(&script);
+            out.push_str(&html[pos..]);
+            out
+        } else {
+            format!("{}{}", script, html)
         }
     }
 
@@ -1227,9 +1317,23 @@ impl InternalPagesRenderer {
   }}
   .card {{
     background: var(--card); border: 1px solid var(--border);
-    border-radius: 12px; padding: 18px 20px; margin-bottom: 14px;
-    transition: border-color 150ms ease;
+    border-radius: 14px; padding: 18px 20px; margin-bottom: 14px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16);
+    transition: border-color 150ms ease, transform 150ms ease;
   }}
+  .b-card {{
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 14px; overflow: hidden; margin-bottom: 16px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16);
+  }}
+  .b-row {{
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 13px 18px; border-bottom: 1px solid var(--border);
+    color: inherit; text-decoration: none;
+    transition: background-color 130ms ease;
+  }}
+  .b-row:last-child {{ border-bottom: none; }}
+  a.b-row:hover {{ background: rgba(123, 140, 255, 0.06); }}
   .row {{
     display: flex; align-items: center; justify-content: space-between;
     gap: 16px; padding: 13px 0; border-bottom: 1px solid var(--border);
@@ -1576,7 +1680,7 @@ impl InternalPagesRenderer {
     <div class="nt-icon" style="--badge:{color};"><span>{initial}</span></div>
     <div class="nt-label">{title}</div>
   </a>
-  <button type="button" class="nt-del" title="Rimuovi scorciatoia" aria-label="Rimuovi scorciatoia" onclick="location.href='panda://action/shortcut-remove?id={id}';">&times;</button>
+  <button type="button" class="nt-del" title="Rimuovi scorciatoia" aria-label="Rimuovi scorciatoia" onclick="__pandaGo('panda://action/shortcut-remove?id={id}');">&times;</button>
 </div>"##,
                     url = escape_html(&sc.url),
                     title = escape_html(&sc.title),
@@ -1962,7 +2066,7 @@ impl InternalPagesRenderer {
         </div>
         <div class="nt-news-controls">
           <input id="newsFilter" class="nt-news-search" type="text" placeholder="Filtra notizie..." oninput="filterNewsCards()" />
-          <select aria-label="Regione notizie" onchange="location.href='panda://action/news-lang?lang='+encodeURIComponent(this.value)">
+          <select aria-label="Regione notizie" onchange="__pandaGo('panda://action/news-lang?lang='+encodeURIComponent(this.value))">
             {lang_opts}
           </select>
           <a class="btn" href="panda://action/news-refresh" style="padding:6px 12px;font-size:12px;">Aggiorna</a>
@@ -2008,7 +2112,7 @@ impl InternalPagesRenderer {
     function maybeActivateNews() {{
       if (newsActivated || newsActive) return;
       newsActivated = true;
-      window.location.href = 'panda://action/news-activate';
+      __pandaGo('panda://action/news-activate');
     }}
 
     if ('IntersectionObserver' in window && !newsActive) {{
@@ -2027,7 +2131,7 @@ impl InternalPagesRenderer {
     if (newsActive) {{
       setInterval(() => {{
         if (document.visibilityState === 'visible') {{
-          window.location.href = 'panda://action/news-refresh';
+          __pandaGo('panda://action/news-refresh');
         }}
       }}, 900000);
     }}
@@ -2053,7 +2157,7 @@ impl InternalPagesRenderer {
       const t = document.getElementById('scTitle').value.trim();
       const u = document.getElementById('scUrl').value.trim();
       if (u) {{
-        window.location.href = 'panda://action/shortcut-add?title=' + encodeURIComponent(t) + '&url=' + encodeURIComponent(u);
+        __pandaGo('panda://action/shortcut-add?title=' + encodeURIComponent(t) + '&url=' + encodeURIComponent(u));
       }}
     }}
   </script>
@@ -2396,15 +2500,16 @@ impl InternalPagesRenderer {
         key === 'appearance.reduced_motion' ||
         key === 'appearance.font_size'
       );
-      const url = 'panda://action/set?key=' + encodeURIComponent(key) + '&val=' + encodeURIComponent(val) + '&tab=' + encodeURIComponent(currentTab) + (needsReload ? '' : '&silent=1');
+      const rawUrl = 'panda://action/set?key=' + encodeURIComponent(key) + '&val=' + encodeURIComponent(val) + '&tab=' + encodeURIComponent(currentTab) + (needsReload ? '' : '&silent=1');
+      const url = window.__pandaActionUrl ? window.__pandaActionUrl(rawUrl) : rawUrl;
       if (needsReload) {{
-        window.location.href = url;
+        __pandaGo(url);
       }} else {{
         const frame = document.getElementById('__must_bg_action');
         if (frame) {{
           frame.src = url;
         }} else {{
-          window.location.href = url;
+          __pandaGo(url);
         }}
         showSavedToast();
       }}
@@ -2679,8 +2784,16 @@ impl InternalPagesRenderer {
               {sw_wrtc}
             </div>
             <div class="b-row">
-              <div><div class="label">Cancella dati alla chiusura</div><div class="desc">Svuota cache e compatta memoria all'uscita.</div></div>
+              <div><div class="label">Cancella dati alla chiusura</div><div class="desc">Svuota cache, cookie, cronologia e dati dei siti alla chiusura.</div></div>
               {sw_clr}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Blocco automatico Cassaforte (minuti)</div><div class="desc">Azzera la chiave in RAM dopo inattivit&agrave;.</div></div>
+              <input type="number" min="1" max="120" value="{vault_lock_min}" onchange="applySetting('vault.auto_lock_minutes', this.value)" />
+            </div>
+            <div class="b-row">
+              <div><div class="label">Portabilit&agrave; Dati GDPR (Art. 20)</div><div class="desc">Esporta segnalibri, cronologia e preferenze in JSON, HTML e CSV nella cartella Download.</div></div>
+              <a class="btn btn-primary" href="panda://action/gdpr-export">Esporta Dati</a>
             </div>
           </div>
 
@@ -2691,10 +2804,10 @@ impl InternalPagesRenderer {
               <span style="color:#9CA3AF;">{ico_chev}</span>
             </a>
             <div class="b-row">
-              <div class="row-main"><span class="row-ico">{ico_lock}</span><div><div class="label">Sblocco Cassaforte</div><div class="desc">Decifratura locale ChaCha20-Poly1305 + PBKDF2.</div></div></div>
+              <div class="row-main"><span class="row-ico">{ico_lock}</span><div><div class="label">Sblocco Cassaforte</div><div class="desc">Decifratura locale ChaCha20-Poly1305 + PBKDF2 (600.000 iterazioni).</div></div></div>
               <select onchange="applySetting('vault.unlock_mode', this.value)">
                 <option value="master_password" {v_pw}>Master Password</option>
-                <option value="explicit_approval" {v_ap}>Approvazione Esplicita</option>
+                <option value="explicit_approval" {v_ap}>Master Password + Conferma</option>
               </select>
             </div>
             <a class="b-row" href="panda://vault">
@@ -2762,6 +2875,14 @@ impl InternalPagesRenderer {
               <div><div class="label">Repository GitHub</div><div class="desc">{repo}</div></div>
               <a class="btn" href="{repo}">GitHub</a>
             </div>
+            <div class="b-row">
+              <div><div class="label">Protocolli Rete &amp; Trasporto</div><div class="desc">Supporto nativo HTTP/1.1, HTTP/2, HTTP/3 (QUIC Alt-Svc), HTTPS (TLS 1.3), IPv4 e IPv6 Dual-Stack.</div></div>
+              <span class="pill">HTTP/3 &bull; IPv4/IPv6</span>
+            </div>
+            <div class="b-row">
+              <div><div class="label">Formati Media &amp; Documenti Web</div><div class="desc">WebP, AVIF, SVG, PNG, JPEG, GIF &bull; Video MP4/H.264, WebM/VP9/AV1 (MSE) &bull; Audio OGG/Opus, MP3, FLAC &bull; HTML5 e PDF.</div></div>
+              <span class="pill pill-accent">MEDIA FULL</span>
+            </div>
             <a class="b-row" href="panda://about">
               <div><div class="label">Dettagli completi &amp; Conformit&agrave; UE</div><div class="desc">Backend, Site Isolation, GDPR e audit crittografia.</div></div>
               <span style="color:#9CA3AF;">{ico_chev}</span>
@@ -2811,6 +2932,7 @@ impl InternalPagesRenderer {
             app_ver = version(),
             engine = ENGINE_NAME,
             app_id = APP_ID,
+            vault_lock_min = config.vault.auto_lock_minutes,
             prof_name = escape_html(prof_name),
             prof_kind = if prof_is_temp { "RAM" } else { "Persistente" },
             prof_cnt = workspace.profiles.len(),
@@ -3040,7 +3162,7 @@ impl InternalPagesRenderer {
     function createProfile(isTemp) {{
       const inp = document.getElementById('prof-name');
       const name = (inp ? inp.value.trim() : '') || (isTemp ? 'Ospite' : 'Nuovo Profilo');
-      window.location.href = 'panda://action/profile-create?name=' + encodeURIComponent(name) + '&temp=' + (isTemp ? '1' : '0');
+      __pandaGo('panda://action/profile-create?name=' + encodeURIComponent(name) + '&temp=' + (isTemp ? '1' : '0'));
     }}
     function setProfFilter(kind, btn) {{
       profFilter = kind;
@@ -3184,7 +3306,7 @@ impl InternalPagesRenderer {
       const u = document.getElementById('dlUrl').value.trim();
       const c = document.getElementById('dlConns').value;
       if (u) {{
-        window.location.href = 'panda://action/download-start?url=' + encodeURIComponent(u) + '&conns=' + encodeURIComponent(c);
+        __pandaGo('panda://action/download-start?url=' + encodeURIComponent(u) + '&conns=' + encodeURIComponent(c));
       }}
     }}
     function setDlFilter(kind, btn) {{
@@ -3281,8 +3403,8 @@ impl InternalPagesRenderer {
             );
             let del_url = format!("panda://action/profile-delete?id={}", url_encode(&p.id));
             prof_cards.push_str(&format!(
-                r##"<div class="w-card" role="button" tabindex="0" onclick="window.location.href='{select_url}'" onkeydown="if(event.key==='Enter'||event.key===' ')window.location.href='{select_url}'">
-  <button type="button" class="w-card-dots" title="Elimina profilo" aria-label="Elimina profilo" onclick="event.stopPropagation();window.location.href='{del_url}'">&times;</button>
+                r##"<div class="w-card" role="button" tabindex="0" onclick="__pandaGo('{select_url}')" onkeydown="if(event.key==='Enter'||event.key===' ')__pandaGo('{select_url}')">
+  <button type="button" class="w-card-dots" title="Elimina profilo" aria-label="Elimina profilo" onclick="event.stopPropagation();__pandaGo('{del_url}')">&times;</button>
   <div class="w-title">{name}</div>
   <div class="w-avatar" style="background:{grad};"><span>{initial}</span></div>
 </div>"##,
@@ -3395,10 +3517,10 @@ impl InternalPagesRenderer {
     function submitNewProfile() {{
       const inp = document.getElementById('wProfName');
       const name = (inp ? inp.value.trim() : '') || 'Utente';
-      window.location.href = 'panda://action/profile-create?name=' + encodeURIComponent(name) + '&temp=0&start=1';
+      __pandaGo('panda://action/profile-create?name=' + encodeURIComponent(name) + '&temp=0&start=1');
     }}
     function toggleStartupPicker(checked) {{
-      window.location.href = 'panda://action/set?key=general.show_profile_picker&val=' + (checked ? 'true' : 'false') + '&return=welcome';
+      __pandaGo('panda://action/set?key=general.show_profile_picker&val=' + (checked ? 'true' : 'false') + '&return=welcome');
     }}
   </script>
 </head>
@@ -3520,11 +3642,11 @@ impl InternalPagesRenderer {
       const name = (inp ? inp.value.trim() : '') || 'Personale';
       const srcEl = document.getElementById('obSearch');
       chosenSearch = srcEl ? srcEl.value : 'duckduckgo';
-      window.location.href = 'panda://action/onboarding-complete?name=' + encodeURIComponent(name)
+      __pandaGo('panda://action/onboarding-complete?name=' + encodeURIComponent(name)
         + '&theme=' + encodeURIComponent(chosenTheme)
         + '&layout=' + encodeURIComponent(chosenLayout)
         + '&search=' + encodeURIComponent(chosenSearch)
-        + '&engine=' + encodeURIComponent(chosenEngine);
+        + '&engine=' + encodeURIComponent(chosenEngine));
     }}
   </script>
 </head>
@@ -3626,10 +3748,7 @@ impl InternalPagesRenderer {
                     id = url_encode(&ext.id),
                     en = if ext.enabled { "false" } else { "true" }
                 );
-                Self::toggle_switch(
-                    ext.enabled,
-                    &format!("window.location.href='{}'", target_url),
-                )
+                Self::toggle_switch(ext.enabled, &format!("__pandaGo('{}')", target_url))
             };
             let actions_left = if ext.immutable {
                 r#"<a class="btn" style="padding:4px 10px;font-size:0.8em;" href="panda://adblock">Dettagli</a>"#.to_string()
@@ -3724,7 +3843,7 @@ impl InternalPagesRenderer {
     function installFromStoreUrl() {{
       const val = document.getElementById('storeUrlInput').value.trim();
       if (val) {{
-        window.location.href = 'panda://action/install-store?url=' + encodeURIComponent(val);
+        __pandaGo('panda://action/install-store?url=' + encodeURIComponent(val));
       }}
     }}
   </script>
@@ -3808,6 +3927,14 @@ impl InternalPagesRenderer {
       <div class="row">
         <div><div class="label">Crittografia Cassaforte (CRY-6)</div><div class="desc">{crypto_note}</div></div>
         <span class="pill pill-muted">TRASPARENTE</span>
+      </div>
+      <div class="row">
+        <div><div class="label">Protocolli Rete Supportati</div><div class="desc">HTTP/1.1, HTTP/2, HTTP/3 (QUIC Alt-Svc), HTTPS (TLS 1.3), IPv4 &amp; IPv6 Dual-Stack.</div></div>
+        <span class="pill">HTTP/3 &bull; IPv4/IPv6</span>
+      </div>
+      <div class="row">
+        <div><div class="label">Formati Immagini, Audio, Video &amp; File</div><div class="desc">WebP, AVIF, SVG, PNG, JPEG, GIF &bull; MP4/H.264, WebM/VP9/AV1 &bull; OGG/Opus, MP3, FLAC &bull; HTML5 e PDF.</div></div>
+        <span class="pill pill-accent">MEDIA COMPLETI</span>
       </div>
       <div class="row">
         <div><div class="label">Conformit&agrave; Normativa UE &amp; Italia</div><div class="desc">GDPR (UE 2016/679), ePrivacy (2002/58/CE), D.Lgs. 196/2003, EU CRA (Reg. UE 2024/2847), EAA (Dir. UE 2019/882) &amp; L. 4/2004, L. 633/1941.</div></div>
@@ -4128,7 +4255,7 @@ impl InternalPagesRenderer {
   <script>
     let activeFilter = 'all';
     function setPerm(subj, perm, state) {{
-      window.location.href = 'panda://action/perm?subject=' + encodeURIComponent(subj) + '&perm=' + encodeURIComponent(perm) + '&state=' + encodeURIComponent(state);
+      __pandaGo('panda://action/perm?subject=' + encodeURIComponent(subj) + '&perm=' + encodeURIComponent(perm) + '&state=' + encodeURIComponent(state));
     }}
     function addSitePerm() {{
       const val = document.getElementById('newSite').value.trim();
@@ -4220,13 +4347,13 @@ impl InternalPagesRenderer {
 {error_banner}
 <div class="card">
   <div class="label" style="margin-bottom:8px;">Scegli la modalit&agrave; di protezione</div>
-  <p class="desc" style="margin-bottom:14px;">Le password vengono cifrate localmente sul dispositivo con chiave derivata via PBKDF2-HMAC-SHA256 (100.000 iterazioni).</p>
+  <p class="desc" style="margin-bottom:14px;">Le password vengono cifrate localmente sul dispositivo con chiave derivata via PBKDF2-HMAC-SHA256 (600.000 iterazioni OWASP) e ChaCha20-Poly1305.</p>
   <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
     <button type="button" id="modePwBtn" class="btn btn-primary" onclick="selectSetupMode('master_password')">Master Password</button>
-    <button type="button" id="modeApBtn" class="btn" onclick="selectSetupMode('explicit_approval')">Approvazione Esplicita (1 clic)</button>
+    <button type="button" id="modeApBtn" class="btn" onclick="selectSetupMode('explicit_approval')">Master Password + Conferma</button>
   </div>
   <div id="setupPwFields" style="display:flex;flex-direction:column;gap:10px;max-width:440px;">
-    <input id="spw1" type="password" placeholder="Nuova Master Password (min 6 caratteri)..." />
+    <input id="spw1" type="password" placeholder="Nuova Master Password (min 10 caratteri)..." />
     <input id="spw2" type="password" placeholder="Conferma Master Password..." onkeydown="if(event.key==='Enter')setupVault()" />
   </div>
   <div id="setupErr" style="color:#FCA5A5;font-size:0.85em;margin-top:8px;display:none;"></div>
@@ -4239,20 +4366,16 @@ impl InternalPagesRenderer {
             )
         } else if !unlocked {
             let unlock_ui = match config.vault.unlock_mode {
-                VaultUnlockMode::MasterPassword => {
-                    r##"<p class="page-sub" style="margin-bottom:16px;">Cifrata con <strong>ChaCha20-Poly1305 (RFC 8439)</strong> e <strong>PBKDF2-HMAC-SHA256</strong>. Inserisci la Master Password.</p>
+                VaultUnlockMode::MasterPassword | VaultUnlockMode::ExplicitUserApproval => {
+                    r##"<p class="page-sub" style="margin-bottom:16px;">Cifrata con <strong>ChaCha20-Poly1305 (RFC 8439)</strong> e <strong>PBKDF2-HMAC-SHA256 (600k iterazioni)</strong>. Inserisci la Master Password.</p>
 <div style="display:flex;gap:10px;flex-wrap:wrap;">
   <input id="mpw" type="password" placeholder="Master Password..." style="flex:1;min-width:220px;" onkeydown="if(event.key==='Enter')unlockVault()" autofocus />
   <button type="button" class="btn btn-primary" onclick="unlockVault()">Sblocca</button>
 </div>"##
                 }
-                VaultUnlockMode::ExplicitUserApproval => {
-                    r##"<p class="page-sub" style="margin-bottom:16px;">Approvazione esplicita attiva. Sblocca con un clic per leggere le credenziali cifrate.</p>
-<button type="button" class="btn btn-primary" onclick="window.location.href='panda://action/vault-unlock?approve=1'">Sblocca ora</button>"##
-                }
             };
             format!(
-                r##"<div class="page-top"><div><h1 class="page-title">{ico_lock} Cassaforte</h1></div><div style="display:flex;gap:8px;align-items:center;"><span class="pill pill-muted">BLOCCATA</span><button type="button" class="btn btn-danger" onclick="if(confirm('Reimpostare la Cassaforte eliminerà le credenziali cifrate salvate. Continuare?'))location.href='panda://action/vault-reset';">Reimposta</button></div></div>{error_banner}<div class="card">{unlock_ui}</div>"##,
+                r##"<div class="page-top"><div><h1 class="page-title">{ico_lock} Cassaforte</h1></div><div style="display:flex;gap:8px;align-items:center;"><span class="pill pill-muted">BLOCCATA</span><button type="button" class="btn btn-danger" onclick="if(confirm('Reimpostare la Cassaforte eliminerà le credenziali cifrate salvate. Continuare?'))__pandaGo('panda://action/vault-reset');">Reimposta</button></div></div>{error_banner}<div class="card">{unlock_ui}</div>"##,
                 ico_lock = Self::svg_icon("lock"),
                 error_banner = error_banner,
                 unlock_ui = unlock_ui,
@@ -4323,34 +4446,28 @@ impl InternalPagesRenderer {
     let setupMode = 'master_password';
     function selectSetupMode(m) {{
       setupMode = m;
-      const pwBox = document.getElementById('setupPwFields');
       const b1 = document.getElementById('modePwBtn');
       const b2 = document.getElementById('modeApBtn');
-      if (pwBox) pwBox.style.display = (m === 'master_password') ? 'flex' : 'none';
       if (b1) b1.className = (m === 'master_password') ? 'btn btn-primary' : 'btn';
       if (b2) b2.className = (m === 'explicit_approval') ? 'btn btn-primary' : 'btn';
     }}
     function setupVault() {{
       const err = document.getElementById('setupErr');
-      if (setupMode === 'master_password') {{
-        const p1 = (document.getElementById('spw1').value || '');
-        const p2 = (document.getElementById('spw2').value || '');
-        if (p1.length < 6) {{
-          if (err) {{ err.textContent = 'Inserisci una Master Password di almeno 6 caratteri.'; err.style.display = 'block'; }}
-          return;
-        }}
-        if (p1 !== p2) {{
-          if (err) {{ err.textContent = 'Le due password non coincidono.'; err.style.display = 'block'; }}
-          return;
-        }}
-        window.location.href = 'panda://action/vault-setup?mode=master_password&password=' + encodeURIComponent(p1);
-      }} else {{
-        window.location.href = 'panda://action/vault-setup?mode=explicit_approval';
+      const p1 = (document.getElementById('spw1').value || '');
+      const p2 = (document.getElementById('spw2').value || '');
+      if (p1.length < 10) {{
+        if (err) {{ err.textContent = 'Inserisci una Master Password di almeno 10 caratteri.'; err.style.display = 'block'; }}
+        return;
       }}
+      if (p1 !== p2) {{
+        if (err) {{ err.textContent = 'Le due password non coincidono.'; err.style.display = 'block'; }}
+        return;
+      }}
+      __pandaGo('panda://action/vault-setup?mode=' + encodeURIComponent(setupMode) + '&password=' + encodeURIComponent(p1));
     }}
     function unlockVault() {{
       const p = document.getElementById('mpw').value;
-      window.location.href = 'panda://action/vault-unlock?password=' + encodeURIComponent(p);
+      __pandaGo('panda://action/vault-unlock?password=' + encodeURIComponent(p));
     }}
     function genPass() {{
       const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%&*-_';
@@ -4392,7 +4509,7 @@ impl InternalPagesRenderer {
       const u = document.getElementById('vusr').value.trim();
       const p = document.getElementById('vpwd').value;
       if (d && u && p) {{
-        window.location.href = 'panda://action/vault-add?domain=' + encodeURIComponent(d) + '&user=' + encodeURIComponent(u) + '&pass=' + encodeURIComponent(p);
+        __pandaGo('panda://action/vault-add?domain=' + encodeURIComponent(d) + '&user=' + encodeURIComponent(u) + '&pass=' + encodeURIComponent(p));
       }}
     }}
     function filterVault() {{
@@ -4413,65 +4530,116 @@ impl InternalPagesRenderer {
 
     fn render_history(config: &MasterConfig, workspace: &WorkspaceStore) -> String {
         let mut rows = String::new();
+        let mut total_entries = 0usize;
         if let Some(prof) = workspace.active_profile() {
             for vs in &prof.visited_sites {
+                total_entries += 1;
+                let initial = vs
+                    .origin
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .chars()
+                    .next()
+                    .unwrap_or('S')
+                    .to_uppercase()
+                    .to_string();
                 rows.push_str(&format!(
-                    r#"<a class="b-row" href="{url}">
-  <div><div class="label">{url}</div><div class="desc">{cnt} visite registrate localmente</div></div>
-  <span class="pill">{cnt}x</span>
+                    r#"<a class="b-row hist-row" data-search="{search}" href="{url}">
+  <div class="row-main"><span class="site-badge">{initial}</span><div style="min-width:0;"><div class="label" style="word-break:break-all;">{url}</div><div class="desc">{cnt} visite registrate localmente</div></div></div>
+  <span class="pill pill-accent">{cnt}x</span>
 </a>"#,
+                    search = escape_html(&vs.origin.to_lowercase()),
                     url = escape_html(&vs.origin),
+                    initial = escape_html(&initial),
                     cnt = vs.visit_count,
                 ));
             }
         }
         if rows.is_empty() {
-            rows = r#"<div class="row"><div class="desc">Nessun sito nella cronologia di questo profilo.</div></div>"#.to_string();
+            rows = r#"<div class="row" style="padding:18px 20px;"><div class="desc">Nessun sito nella cronologia di questo profilo. I siti visitati appaiono qui in modo cifrato/locale.</div></div>"#.to_string();
         }
         format!(
-            r#"<!DOCTYPE html><html lang="it"><head><meta charset="UTF-8"><title>Cronologia — IlPanda</title>{styles}</head>
-<body><div class="container"><div class="page-top"><div><h1 class="page-title">{ico} Cronologia</h1><p class="page-sub">Siti visitati nel profilo attivo (salvati solo in locale).</p></div></div>
-<div class="card">{rows}</div></div></body></html>"#,
+            r##"<!DOCTYPE html><html lang="it"><head><meta charset="UTF-8"><title>Cronologia — IlPanda</title>{styles}
+<script>
+  function filterHist() {{
+    const q = (document.getElementById('histSearch').value || '').trim().toLowerCase();
+    document.querySelectorAll('.hist-row').forEach(r => {{
+      const txt = r.getAttribute('data-search') || '';
+      r.style.display = (!q || txt.includes(q)) ? '' : 'none';
+    }});
+  }}
+</script>
+</head>
+<body><main class="container" role="main"><div class="page-top"><div><h1 class="page-title">{ico} Cronologia</h1><p class="page-sub">Siti visitati nel profilo attivo ({total_entries} origini locali).</p></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a class="btn" href="panda://bookmarks">Preferiti</a><a class="btn btn-primary" href="panda://newtab">Nuova scheda</a></div></div>
+<div class="toolbar-row"><div class="search-wrap">{ico_src}<input id="histSearch" type="text" placeholder="Filtra cronologia..." oninput="filterHist()" /></div></div>
+<div class="b-card">{rows}</div></main></body></html>"##,
             styles = Self::base_styles(config),
             ico = Self::svg_icon("globe"),
+            ico_src = Self::svg_icon("search"),
+            total_entries = total_entries,
             rows = rows,
         )
     }
 
     fn render_bookmarks(config: &MasterConfig, workspace: &WorkspaceStore) -> String {
         let mut rows = String::new();
+        let mut total_bm = 0usize;
         if let Some(prof) = workspace.active_profile() {
             for fld in &prof.folders {
                 let mut links = String::new();
                 for bm in &fld.bookmarks {
+                    total_bm += 1;
+                    let initial = bm
+                        .title
+                        .chars()
+                        .next()
+                        .unwrap_or('B')
+                        .to_uppercase()
+                        .to_string();
                     links.push_str(&format!(
-                        r#"<a class="b-row" href="{url}"><div><div class="label">{title}</div><div class="desc">{url}</div></div></a>"#,
+                        r#"<a class="b-row bm-row" data-search="{search}" href="{url}"><div class="row-main"><span class="site-badge">{initial}</span><div style="min-width:0;"><div class="label">{title}</div><div class="desc" style="word-break:break-all;">{url}</div></div></div><span class="pill pill-muted">Apri</span></a>"#,
+                        search = escape_html(&format!("{} {}", bm.title, bm.url).to_lowercase()),
                         url = escape_html(&bm.url),
                         title = escape_html(&bm.title),
+                        initial = escape_html(&initial),
                     ));
                 }
                 if links.is_empty() {
-                    links = r#"<div class="row"><div class="desc">Cartella vuota</div></div>"#
+                    links = r#"<div class="row" style="padding:16px 18px;"><div class="desc">Cartella vuota</div></div>"#
                         .to_string();
                 }
                 rows.push_str(&format!(
-                    r#"<div class="card"><div class="label" style="margin-bottom:8px;">{ico} {fname}</div>{links}</div>"#,
+                    r#"<div class="sec-title" style="display:flex;justify-content:space-between;align-items:center;"><span>{ico} {fname}</span><span class="pill pill-muted">{cnt}</span></div><div class="b-card">{links}</div>"#,
                     ico = Self::svg_icon("folder"),
                     fname = escape_html(&fld.name),
+                    cnt = fld.bookmarks.len(),
                     links = links,
                 ));
             }
         }
         if rows.is_empty() {
-            rows = r#"<div class="card"><div class="desc">Nessun segnalibro salvato.</div></div>"#
+            rows = r#"<div class="card"><div class="desc">Nessun segnalibro salvato in questo profilo. Usa il pulsante segnalibro nella barra in alto per salvare le pagine preferite.</div></div>"#
                 .to_string();
         }
         format!(
-            r#"<!DOCTYPE html><html lang="it"><head><meta charset="UTF-8"><title>Preferiti — IlPanda</title>{styles}</head>
-<body><div class="container"><div class="page-top"><div><h1 class="page-title">{ico} Preferiti ed elenchi</h1><p class="page-sub">Cartelle e segnalibri del profilo corrente.</p></div></div>
-{rows}</div></body></html>"#,
+            r##"<!DOCTYPE html><html lang="it"><head><meta charset="UTF-8"><title>Preferiti — IlPanda</title>{styles}
+<script>
+  function filterBm() {{
+    const q = (document.getElementById('bmSearch').value || '').trim().toLowerCase();
+    document.querySelectorAll('.bm-row').forEach(r => {{
+      const txt = r.getAttribute('data-search') || '';
+      r.style.display = (!q || txt.includes(q)) ? '' : 'none';
+    }});
+  }}
+</script>
+</head>
+<body><main class="container" role="main"><div class="page-top"><div><h1 class="page-title">{ico} Preferiti ed elenchi</h1><p class="page-sub">Cartelle e segnalibri del profilo attivo ({total_bm} elementi).</p></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><a class="btn" href="panda://history">Cronologia</a><a class="btn btn-primary" href="panda://newtab">Nuova scheda</a></div></div>
+<div class="toolbar-row"><div class="search-wrap">{ico_src}<input id="bmSearch" type="text" placeholder="Cerca nei preferiti..." oninput="filterBm()" /></div></div>
+{rows}</main></body></html>"##,
             styles = Self::base_styles(config),
             ico = Self::svg_icon("folder"),
+            ico_src = Self::svg_icon("search"),
+            total_bm = total_bm,
             rows = rows,
         )
     }
@@ -4531,7 +4699,7 @@ impl InternalPagesRenderer {
       const n = document.getElementById('waName').value.trim();
       const iso = document.getElementById('waIso').value;
       if (u) {{
-        window.location.href = 'panda://action/webapp-install?url=' + encodeURIComponent(u) + '&name=' + encodeURIComponent(n) + '&isolated=' + encodeURIComponent(iso);
+        __pandaGo('panda://action/webapp-install?url=' + encodeURIComponent(u) + '&name=' + encodeURIComponent(n) + '&isolated=' + encodeURIComponent(iso));
       }}
     }}
     function filterWebApps() {{

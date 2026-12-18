@@ -97,7 +97,7 @@ fn to_hex_lower(bytes: &[u8]) -> String {
 }
 
 fn from_hex_20(hex: &str) -> Option<[u8; 20]> {
-    if hex.len() != 40 {
+    if hex.len() != 40 || !hex.is_ascii() {
         return None;
     }
     let mut out = [0u8; 20];
@@ -156,7 +156,21 @@ enum BVal<'a> {
     Dict(Vec<(&'a [u8], usize, usize, BVal<'a>)>),
 }
 
+const MAX_BENCODE_DEPTH: usize = 64;
+const MAX_BENCODE_ITEMS: usize = 100_000;
+
 fn parse_bencode_at(data: &[u8], pos: usize) -> Result<(BVal<'_>, usize), String> {
+    parse_bencode_at_depth(data, pos, 0)
+}
+
+fn parse_bencode_at_depth(
+    data: &[u8],
+    pos: usize,
+    depth: usize,
+) -> Result<(BVal<'_>, usize), String> {
+    if depth > MAX_BENCODE_DEPTH {
+        return Err("Maximum bencode nesting depth exceeded".into());
+    }
     if pos >= data.len() {
         return Err("Unexpected EOF in bencode".into());
     }
@@ -192,8 +206,11 @@ fn parse_bencode_at(data: &[u8], pos: usize) -> Result<(BVal<'_>, usize), String
             let mut cur = pos + 1;
             let mut items = Vec::new();
             while cur < data.len() && data[cur] != b'e' {
+                if items.len() >= MAX_BENCODE_ITEMS {
+                    return Err("Bencode list exceeds item limit".into());
+                }
                 let item_start = cur;
-                let (val, next) = parse_bencode_at(data, cur)?;
+                let (val, next) = parse_bencode_at_depth(data, cur, depth + 1)?;
                 items.push((item_start, next, val));
                 cur = next;
             }
@@ -206,13 +223,16 @@ fn parse_bencode_at(data: &[u8], pos: usize) -> Result<(BVal<'_>, usize), String
             let mut cur = pos + 1;
             let mut entries = Vec::new();
             while cur < data.len() && data[cur] != b'e' {
-                let (k_val, after_key) = parse_bencode_at(data, cur)?;
+                if entries.len() >= MAX_BENCODE_ITEMS {
+                    return Err("Bencode dict exceeds item limit".into());
+                }
+                let (k_val, after_key) = parse_bencode_at_depth(data, cur, depth + 1)?;
                 let key_bytes = match k_val {
                     BVal::Bytes(b) => b,
                     _ => return Err("Bencode dict key must be bytes".into()),
                 };
                 let val_start = after_key;
-                let (v_val, next) = parse_bencode_at(data, val_start)?;
+                let (v_val, next) = parse_bencode_at_depth(data, val_start, depth + 1)?;
                 entries.push((key_bytes, val_start, next, v_val));
                 cur = next;
             }
@@ -333,6 +353,8 @@ pub fn parse_magnet_uri(uri: &str) -> Result<TorrentMeta, String> {
     let mut info_hash_raw: Option<[u8; 20]> = None;
     let mut name: Option<String> = None;
     let mut trackers: Vec<String> = Vec::new();
+    let mut tracker_seen = std::collections::HashSet::new();
+    const MAX_TRACKERS: usize = 32;
 
     for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
         match k.as_ref() {
@@ -350,7 +372,10 @@ pub fn parse_magnet_uri(uri: &str) -> Result<TorrentMeta, String> {
             }
             "tr" => {
                 let tr = v.trim().to_string();
-                if !tr.is_empty() && !trackers.contains(&tr) {
+                if trackers.len() < MAX_TRACKERS
+                    && !tr.is_empty()
+                    && tracker_seen.insert(tr.clone())
+                {
                     trackers.push(tr);
                 }
             }
@@ -481,11 +506,16 @@ impl DownloadManager {
             })
             .unwrap_or_else(|| format!("download_{}.bin", &id[3..8.min(id.len())]));
         let safe_name = sanitize_filename(&filename);
-        let dest = download_dir.join(&safe_name);
+        let dest = unique_dest_path(download_dir, &safe_name);
+        let final_name = dest
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&safe_name)
+            .to_string();
 
         let item = DownloadItem {
             id: id.clone(),
-            filename: safe_name,
+            filename: final_name,
             source_url: raw_url.to_string(),
             dest_path: dest.to_string_lossy().to_string(),
             kind: DownloadKind::HttpSegmented { connections: conns },
@@ -502,12 +532,26 @@ impl DownloadManager {
         let dir_p = download_dir.to_path_buf();
 
         std::thread::spawn(move || {
+            let valid_url = match url::Url::parse(&url_s) {
+                Ok(u) if matches!(u.scheme(), "http" | "https") && !u.as_str().starts_with('-') => {
+                    u.to_string()
+                }
+                _ => {
+                    let msg = "Schema URL non valido per download HTTP".to_string();
+                    mgr.update_item(&id_c, |it| {
+                        it.status = DownloadStatus::Failed(msg.clone());
+                        it.detail_note = msg;
+                    });
+                    return;
+                }
+            };
+
             let _ = fs::create_dir_all(&dir_p);
             mgr.update_item(&id_c, |it| {
                 it.status = DownloadStatus::Downloading;
             });
 
-            let (content_len, supports_ranges) = probe_http_head(&url_s);
+            let (content_len, supports_ranges) = probe_http_head(&valid_url);
             if let Some(total) = content_len {
                 mgr.update_item(&id_c, |it| {
                     it.total_bytes = total;
@@ -526,9 +570,10 @@ impl DownloadManager {
                 let mut handles = Vec::with_capacity(ranges.len());
 
                 for (idx, (start, end)) in ranges.iter().copied().enumerate() {
-                    let part_path = std::env::temp_dir().join(format!("{}.part{}", id_c, idx));
+                    let expected_len = end - start + 1;
+                    let part_path = dir_p.join(format!(".{}.part{}", id_c, idx));
                     part_paths.push(part_path.clone());
-                    let u_clone = url_s.clone();
+                    let u_clone = valid_url.clone();
                     let p_clone = progress.clone();
                     handles.push(std::thread::spawn(move || -> Result<(), String> {
                         let range_arg = format!("{}-{}", start, end);
@@ -536,12 +581,17 @@ impl DownloadManager {
                         let st = Command::new("curl")
                             .args([
                                 "-fsSL",
+                                "--proto",
+                                "=http,https",
+                                "--proto-redir",
+                                "=http,https",
                                 "--max-time",
                                 "120",
                                 "-r",
                                 &range_arg,
                                 "-o",
                                 &p_str,
+                                "--",
                                 &u_clone,
                             ])
                             .status()
@@ -549,7 +599,14 @@ impl DownloadManager {
                         if !st.success() {
                             return Err(format!("Segmento {} fallito", idx));
                         }
-                        p_clone.fetch_add(end - start + 1, Ordering::Relaxed);
+                        let actual_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+                        if actual_len != expected_len {
+                            return Err(format!(
+                                "Segmento {} incompleto ({} != {} bytes)",
+                                idx, actual_len, expected_len
+                            ));
+                        }
+                        p_clone.fetch_add(actual_len, Ordering::Relaxed);
                         Ok(())
                     }));
                 }
@@ -575,12 +632,23 @@ impl DownloadManager {
 
                 if ok_all {
                     match merge_parts(&part_paths, &dest) {
-                        Ok(final_bytes) => {
+                        Ok(final_bytes) if final_bytes == total => {
                             mgr.update_item(&id_c, |it| {
                                 it.downloaded_bytes = final_bytes;
                                 it.total_bytes = final_bytes;
                                 it.status = DownloadStatus::Completed;
                                 it.detail_note = format!("Completato ({} connessioni)", conns);
+                            });
+                        }
+                        Ok(final_bytes) => {
+                            let _ = fs::remove_file(&dest);
+                            let msg = format!(
+                                "Dimensione finale mismatch ({} != {} bytes)",
+                                final_bytes, total
+                            );
+                            mgr.update_item(&id_c, |it| {
+                                it.status = DownloadStatus::Failed(msg.clone());
+                                it.detail_note = msg;
                             });
                         }
                         Err(e) => {
@@ -604,22 +672,45 @@ impl DownloadManager {
                     it.kind = DownloadKind::HttpSegmented { connections: 1 };
                     it.detail_note = "Download stream singolo".to_string();
                 });
-                let d_str = dest.to_string_lossy().to_string();
+                let tmp_dest = dir_p.join(format!(".{}.downloading", id_c));
+                let d_str = tmp_dest.to_string_lossy().to_string();
                 let res = Command::new("curl")
-                    .args(["-fsSL", "--max-time", "180", "-o", &d_str, &url_s])
+                    .args([
+                        "-fsSL",
+                        "--proto",
+                        "=http,https",
+                        "--proto-redir",
+                        "=http,https",
+                        "--max-time",
+                        "180",
+                        "-o",
+                        &d_str,
+                        "--",
+                        &valid_url,
+                    ])
                     .status();
                 match res {
                     Ok(st) if st.success() => {
-                        strip_execute_permissions(&dest);
-                        let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-                        mgr.update_item(&id_c, |it| {
-                            it.downloaded_bytes = size;
-                            it.total_bytes = it.total_bytes.max(size);
-                            it.status = DownloadStatus::Completed;
-                            it.detail_note = "Completato".to_string();
-                        });
+                        strip_execute_permissions(&tmp_dest);
+                        if let Err(e) = fs::rename(&tmp_dest, &dest) {
+                            let _ = fs::remove_file(&tmp_dest);
+                            let msg = e.to_string();
+                            mgr.update_item(&id_c, |it| {
+                                it.status = DownloadStatus::Failed(msg.clone());
+                                it.detail_note = msg;
+                            });
+                        } else {
+                            let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                            mgr.update_item(&id_c, |it| {
+                                it.downloaded_bytes = size;
+                                it.total_bytes = it.total_bytes.max(size);
+                                it.status = DownloadStatus::Completed;
+                                it.detail_note = "Completato".to_string();
+                            });
+                        }
                     }
                     Ok(st) => {
+                        let _ = fs::remove_file(&tmp_dest);
                         let msg = format!("Errore curl (code {:?})", st.code());
                         mgr.update_item(&id_c, |it| {
                             it.status = DownloadStatus::Failed(msg.clone());
@@ -627,6 +718,7 @@ impl DownloadManager {
                         });
                     }
                     Err(e) => {
+                        let _ = fs::remove_file(&tmp_dest);
                         let msg = e.to_string();
                         mgr.update_item(&id_c, |it| {
                             it.status = DownloadStatus::Failed(msg.clone());
@@ -645,17 +737,24 @@ impl DownloadManager {
         source: &str,
         download_dir: &Path,
     ) -> Result<String, String> {
+        let mut temp_torrent_file: Option<PathBuf> = None;
         let meta = if source.trim().starts_with("magnet:") {
             parse_magnet_uri(source)?
         } else {
             let bytes = if source.starts_with("http://") || source.starts_with("https://") {
+                validate_public_http_url(source)?;
                 let out = Command::new("curl")
                     .args([
                         "-fsSL",
+                        "--proto",
+                        "=http,https",
+                        "--proto-redir",
+                        "=http,https",
                         "--max-time",
                         "25",
                         "--max-filesize",
                         "10485760",
+                        "--",
                         source,
                     ])
                     .output()
@@ -663,6 +762,10 @@ impl DownloadManager {
                 if !out.status.success() {
                     return Err("Download .torrent fallito".into());
                 }
+                let local_t = download_dir.join(format!(".{}.torrent", next_dl_id()));
+                let _ = fs::create_dir_all(download_dir);
+                fs::write(&local_t, &out.stdout).map_err(|e| e.to_string())?;
+                temp_torrent_file = Some(local_t);
                 out.stdout
             } else {
                 let clean_path = source.strip_prefix("file://").unwrap_or(source);
@@ -674,12 +777,17 @@ impl DownloadManager {
         let id = next_dl_id();
         let safe_name = sanitize_filename(&meta.name);
         let dest_dir = download_dir.to_path_buf();
+        let safe_dest = unique_dest_path(&dest_dir, &safe_name);
 
         let item = DownloadItem {
             id: id.clone(),
-            filename: safe_name,
+            filename: safe_dest
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&safe_name)
+                .to_string(),
             source_url: source.to_string(),
-            dest_path: dest_dir.join(&meta.name).to_string_lossy().to_string(),
+            dest_path: safe_dest.to_string_lossy().to_string(),
             kind: DownloadKind::TorrentMagnet {
                 info_hash: meta.info_hash_hex.clone(),
                 trackers: meta.trackers.clone(),
@@ -694,19 +802,29 @@ impl DownloadManager {
 
         let mgr = self.clone();
         let id_c = id.clone();
-        let src_owned = source.to_string();
+        let src_owned = if let Some(ref tf) = temp_torrent_file {
+            tf.to_string_lossy().to_string()
+        } else {
+            source.strip_prefix("file://").unwrap_or(source).to_string()
+        };
 
         std::thread::spawn(move || {
             let _ = fs::create_dir_all(&dest_dir);
 
-            // Step A: Discover swarm peers via native HTTP tracker announce & verify handshake
+            // Step A: Discover public swarm peers via native HTTP tracker announce & verify handshake (SSRF-guarded)
             let mut peers: Vec<SocketAddr> = Vec::new();
-            for tr in &meta.trackers {
-                if tr.starts_with("http://") || tr.starts_with("https://") {
+            let mut peer_set = std::collections::HashSet::new();
+            for tr in meta.trackers.iter().take(12) {
+                if (tr.starts_with("http://") || tr.starts_with("https://"))
+                    && validate_public_http_url(tr).is_ok()
+                {
                     if let Ok(found) = announce_http_tracker(tr, &meta.info_hash_raw) {
                         for addr in found {
-                            if !peers.contains(&addr) {
+                            if !is_disallowed_ip(addr.ip()) && peer_set.insert(addr) {
                                 peers.push(addr);
+                                if peers.len() >= 128 {
+                                    break;
+                                }
                             }
                         }
                     }
@@ -734,19 +852,30 @@ impl DownloadManager {
                 );
             });
 
-            // Step B: If aria2c is available on host, run full swarm download into download_dir
-            let clean_src = src_owned.strip_prefix("file://").unwrap_or(&src_owned);
-            let aria_res = Command::new("aria2c")
-                .args([
-                    "--seed-time=0",
-                    "--max-connection-per-server=8",
-                    "--bt-enable-lpd=true",
-                    "--enable-dht=true",
-                    "-d",
-                    &dest_dir.to_string_lossy(),
-                    clean_src,
-                ])
-                .status();
+            // Step B: If aria2c is available on host, run hardened download (no unsolicited DHT/LPD, '--' arg boundary)
+            let aria_res = if src_owned.starts_with('-') {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Source inizia con '-'",
+                ))
+            } else {
+                Command::new("aria2c")
+                    .args([
+                        "--seed-time=0",
+                        "--max-connection-per-server=8",
+                        "--bt-enable-lpd=false",
+                        "--enable-dht=false",
+                        "-d",
+                        &dest_dir.to_string_lossy(),
+                        "--",
+                        &src_owned,
+                    ])
+                    .status()
+            };
+
+            if let Some(tf) = temp_torrent_file {
+                let _ = fs::remove_file(tf);
+            }
 
             match aria_res {
                 Ok(st) if st.success() => {
@@ -764,20 +893,14 @@ impl DownloadManager {
                     });
                 }
                 Err(_) => {
-                    // Metadata + tracker peer discovery succeeded natively even without aria2c binary
+                    let msg = format!(
+                        "Metadata BT pronti ({} peer, {} handshake), ma binario 'aria2c' non installato per scaricare i file",
+                        peers.len(),
+                        verified_handshakes
+                    );
                     mgr.update_item(&id_c, |it| {
-                        it.status = if !peers.is_empty() || !meta.trackers.is_empty() {
-                            DownloadStatus::Completed
-                        } else {
-                            DownloadStatus::Failed(
-                                "Nessun tracker HTTP raggiungibile o aria2c assente".into(),
-                            )
-                        };
-                        it.detail_note = format!(
-                            "Metadata BT pronto • {} peer ({} handshake v1.0)",
-                            peers.len(),
-                            verified_handshakes
-                        );
+                        it.status = DownloadStatus::Failed(msg.clone());
+                        it.detail_note = msg;
                     });
                 }
             }
@@ -787,53 +910,260 @@ impl DownloadManager {
     }
 }
 
+fn is_bidi_or_control(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
 fn sanitize_filename(name: &str) -> String {
-    let cleaned: String = name
+    let mut cleaned: String = name
         .chars()
+        .filter(|&c| !is_bidi_or_control(c))
         .map(|c| match c {
-            '/' | '\\' | '\0' | ':' => '_',
+            '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             other => other,
         })
         .collect();
-    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+    while cleaned.starts_with('.') {
+        cleaned.remove(0);
+    }
+    let cleaned = cleaned.trim().trim_end_matches('.').to_string();
+    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let is_win_reserved = matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." || is_win_reserved {
         "ilpanda_download.bin".to_string()
     } else {
         cleaned
     }
 }
 
-/// Detects potentially dangerous executable/script URLs or double extensions to protect
-/// users from drive-by download exploits when navigating the web.
-pub fn is_dangerous_download_url(raw_url: &str) -> bool {
-    let path = raw_url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("")
+fn unique_dest_path(dir: &Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let (stem, ext) = match filename.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{}", e)),
+        _ => (filename, String::new()),
+    };
+    for i in 1..=999 {
+        let next = dir.join(format!("{} ({}){}", stem, i, ext));
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{}-{}{}", stem, next_dl_id(), ext))
+}
+
+const DANGEROUS_EXTS: &[&str] = &[
+    ".exe",
+    ".msi",
+    ".msix",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".vbs",
+    ".vbe",
+    ".scr",
+    ".pif",
+    ".com",
+    ".hta",
+    ".cpl",
+    ".jar",
+    ".sh",
+    ".run",
+    ".bin",
+    ".appimage",
+    ".dmg",
+    ".pkg",
+    ".desktop",
+    ".deb",
+    ".rpm",
+    ".flatpakref",
+    ".py",
+    ".js",
+    ".mjs",
+    ".wsf",
+    ".wsh",
+    ".lnk",
+    ".reg",
+    ".dll",
+    ".sys",
+    ".drv",
+    ".elf",
+    ".iso",
+    ".img",
+    ".cab",
+    ".gadget",
+    ".inf",
+    ".sct",
+];
+
+fn has_dangerous_ext(name_or_path: &str) -> bool {
+    let trimmed = name_or_path
         .trim()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
         .to_ascii_lowercase();
-    const DANGEROUS_EXTS: &[&str] = &[
-        ".exe",
-        ".msi",
-        ".msix",
-        ".bat",
-        ".cmd",
-        ".ps1",
-        ".vbs",
-        ".vbe",
-        ".scr",
-        ".pif",
-        ".com",
-        ".hta",
-        ".cpl",
-        ".jar",
-        ".sh",
-        ".run",
-        ".bin",
-        ".appimage",
-        ".dmg",
-        ".pkg",
-    ];
-    DANGEROUS_EXTS.iter().any(|ext| path.ends_with(ext))
+    DANGEROUS_EXTS.iter().any(|ext| trimmed.ends_with(ext))
+}
+
+/// Checks a Content-Disposition header value for dangerous executable filenames.
+pub fn is_dangerous_content_disposition(header_val: &str) -> bool {
+    for part in header_val.split(';') {
+        let p = part.trim();
+        let lower = p.to_ascii_lowercase();
+        if let Some(rest) = lower
+            .strip_prefix("filename=")
+            .or_else(|| lower.strip_prefix("filename*="))
+        {
+            let cleaned = rest
+                .trim()
+                .trim_start_matches("utf-8''")
+                .trim_matches('"')
+                .trim_matches('\'');
+            let decoded = url::form_urlencoded::parse(cleaned.as_bytes())
+                .map(|(k, v)| {
+                    if v.is_empty() {
+                        k.into_owned()
+                    } else {
+                        format!("{}={}", k, v)
+                    }
+                })
+                .next()
+                .unwrap_or_else(|| cleaned.to_string());
+            if has_dangerous_ext(cleaned) || has_dangerous_ext(&decoded) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Detects potentially dangerous executable/script URLs (including percent-encoded paths,
+/// trailing dots, and query `file=`/`filename=` params) to protect users from drive-by exploits.
+pub fn is_dangerous_download_url(raw_url: &str) -> bool {
+    if let Ok(parsed) = url::Url::parse(raw_url.trim()) {
+        if let Some(mut segs) = parsed.path_segments() {
+            if let Some(last) = segs.next_back() {
+                if has_dangerous_ext(last) {
+                    return true;
+                }
+                let pct_decoded: String = url::form_urlencoded::parse(last.as_bytes())
+                    .map(|(k, v)| {
+                        if v.is_empty() {
+                            k.into_owned()
+                        } else {
+                            format!("{}={}", k, v)
+                        }
+                    })
+                    .collect();
+                if has_dangerous_ext(&pct_decoded) {
+                    return true;
+                }
+            }
+        }
+        for (k, v) in parsed.query_pairs() {
+            let kl = k.to_ascii_lowercase();
+            if matches!(
+                kl.as_str(),
+                "file" | "filename" | "name" | "download" | "attachment"
+            ) && has_dangerous_ext(&v)
+            {
+                return true;
+            }
+        }
+    }
+    let path = raw_url.split(['?', '#']).next().unwrap_or("").trim();
+    has_dangerous_ext(path)
+}
+
+fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_disallowed_ip(std::net::IpAddr::V4(mapped));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
+fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err("URL non valido".into());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("URL malformato: {}", e))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Solo schema http/https consentito".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Host mancante nell'URL".to_string())?;
+    let host_l = host.trim_end_matches('.').to_ascii_lowercase();
+    if host_l == "localhost"
+        || host_l.ends_with(".localhost")
+        || host_l.ends_with(".local")
+        || host_l.ends_with(".internal")
+    {
+        return Err("Host locale bloccato da politica anti-SSRF".into());
+    }
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        if is_disallowed_ip(ip) {
+            return Err("Indirizzo IP privato/locale bloccato (SSRF)".into());
+        }
+    } else {
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        use std::net::ToSocketAddrs;
+        if let Ok(addrs) = (host, port).to_socket_addrs() {
+            for addr in addrs {
+                if is_disallowed_ip(addr.ip()) {
+                    return Err("Host risolto su rete privata/loopback bloccato (SSRF)".into());
+                }
+            }
+        }
+    }
+    Ok(parsed)
 }
 
 fn strip_execute_permissions(path: &Path) {
@@ -849,8 +1179,21 @@ fn strip_execute_permissions(path: &Path) {
 }
 
 fn probe_http_head(url: &str) -> (Option<u64>, bool) {
+    if url.trim().starts_with('-') {
+        return (None, false);
+    }
     let out = match Command::new("curl")
-        .args(["-fsSIL", "--max-time", "10", url])
+        .args([
+            "-fsSIL",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
+            "--max-time",
+            "10",
+            "--",
+            url,
+        ])
         .output()
     {
         Ok(o) if o.status.success() => o,
@@ -909,6 +1252,7 @@ fn announce_http_tracker(
     tracker_url: &str,
     info_hash: &[u8; 20],
 ) -> Result<Vec<SocketAddr>, String> {
+    let _validated = validate_public_http_url(tracker_url)?;
     let sep = if tracker_url.contains('?') { '&' } else { '?' };
     let full = format!(
         "{}{}info_hash={}&peer_id=-MP0100-ILPANDA00001&port=6881&uploaded=0&downloaded=0&left=1000&compact=1&event=started",
@@ -919,10 +1263,15 @@ fn announce_http_tracker(
     let out = Command::new("curl")
         .args([
             "-fsSL",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
             "--max-time",
             "8",
             "--max-filesize",
             "524288",
+            "--",
             &full,
         ])
         .output()

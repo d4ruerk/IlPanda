@@ -86,8 +86,6 @@ flatpak build-finish "${BUILD_DIR}" \
     --filesystem="xdg-config/ilpanda:create" \
     --talk-name=org.freedesktop.portal.DynamicLauncher \
     --talk-name=org.freedesktop.portal.Desktop \
-    --talk-name=org.freedesktop.portal.Flatpak \
-    --talk-name=org.freedesktop.Flatpak \
     --allow=devel
 
 # 9. Initialize OSTree repository and export commit

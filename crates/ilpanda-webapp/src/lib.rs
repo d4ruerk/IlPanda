@@ -81,7 +81,26 @@ impl WebAppManager {
         })
     }
 
-    fn xdg_desktop_file(app_id: &str) -> Option<PathBuf> {
+    fn validate_app_id(app_id: &str) -> anyhow::Result<&str> {
+        let trimmed = app_id.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('.')
+            || trimmed.contains("..")
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+            || trimmed.contains('\0')
+            || !trimmed
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            anyhow::bail!("Unsafe or invalid WebApp ID: '{}'", app_id);
+        }
+        Ok(trimmed)
+    }
+
+    /// Resolves standard XDG desktop entry location (isolated with IlPanda prefix so system apps cannot be shadowed)
+    pub fn xdg_desktop_file(app_id: &str) -> Option<PathBuf> {
+        let safe_id = Self::validate_app_id(app_id).ok()?;
         let base = std::env::var("XDG_DATA_HOME")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -92,22 +111,40 @@ impl WebAppManager {
                     .filter(|s| !s.trim().is_empty())
                     .map(|h| PathBuf::from(h).join(".local/share"))
             })?;
-        Some(
-            base.join("applications")
-                .join(format!("{}.desktop", app_id)),
-        )
+        let fname = if safe_id.starts_with("io.github.d4ruerk.IlPanda.") {
+            format!("{}.desktop", safe_id)
+        } else {
+            format!("io.github.d4ruerk.IlPanda.webapp.{}.desktop", safe_id)
+        };
+        Some(base.join("applications").join(fname))
     }
 
     fn escape_desktop_arg(val: &str) -> String {
         val.replace('\\', "\\\\")
             .replace('"', "\\\"")
-            .replace(['\n', '\r'], " ")
+            .replace('\'', "\\'")
+            .replace('`', "\\`")
+            .replace('$', "\\$")
+            .replace('%', "%%")
+            .replace(['\n', '\r', '\0'], " ")
     }
 
     /// Installs WebApp and registers it locally (including user XDG .desktop launcher when writable)
     pub fn install_webapp(&self, manifest: &WebAppManifest) -> anyhow::Result<PathBuf> {
-        let app_dir = self.webapps_dir.join(&manifest.id);
+        let safe_id = Self::validate_app_id(&manifest.id)?;
+        if !matches!(
+            url::Url::parse(&manifest.start_url).map(|u| u.scheme().to_string()),
+            Ok(ref s) if s == "http" || s == "https"
+        ) {
+            anyhow::bail!("WebApp start_url must use http:// or https://");
+        }
+        let app_dir = self.webapps_dir.join(safe_id);
         fs::create_dir_all(&app_dir)?;
+        let root_canon = fs::canonicalize(&self.webapps_dir)?;
+        let app_canon = fs::canonicalize(&app_dir)?;
+        if !app_canon.starts_with(&root_canon) {
+            anyhow::bail!("WebApp install path escaped containment root");
+        }
 
         let manifest_file = app_dir.join("manifest.json");
         let json_data = serde_json::to_string_pretty(manifest)?;
@@ -115,14 +152,16 @@ impl WebAppManager {
 
         // Generate Desktop entry (DynamicLauncher compatible)
         let desktop_entry = self.generate_desktop_entry(manifest);
-        let desktop_file = app_dir.join(format!("{}.desktop", manifest.id));
+        let desktop_file = app_dir.join(format!("{}.desktop", safe_id));
         fs::write(desktop_file, &desktop_entry)?;
 
-        if let Some(xdg_desktop) = Self::xdg_desktop_file(&manifest.id) {
+        if let Some(xdg_desktop) = Self::xdg_desktop_file(safe_id) {
             if let Some(parent) = xdg_desktop.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            let _ = fs::write(xdg_desktop, &desktop_entry);
+            if !xdg_desktop.exists() {
+                let _ = fs::write(xdg_desktop, &desktop_entry);
+            }
         }
 
         Ok(app_dir)
@@ -130,14 +169,24 @@ impl WebAppManager {
 
     /// Generates standard FreeDesktop / Flatpak DynamicLauncher .desktop content
     pub fn generate_desktop_entry(&self, manifest: &WebAppManifest) -> String {
+        let safe_id = Self::validate_app_id(&manifest.id).unwrap_or("webapp");
         let container_flag = match &manifest.isolation_mode {
             WebAppIsolationMode::SharedWithProfile => "".to_string(),
             WebAppIsolationMode::IsolatedMicroContainer { container_id } => {
-                format!(" --container={}", container_id)
+                let clean_c: String = container_id
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                    .collect();
+                format!(" --container={}", clean_c)
             }
         };
         let escaped_url = Self::escape_desktop_arg(&manifest.start_url);
         let escaped_name = Self::escape_desktop_arg(&manifest.name);
+        let exec_bin = if std::path::Path::new("/.flatpak-info").exists() {
+            "flatpak run io.github.d4ruerk.IlPanda"
+        } else {
+            "ilpanda"
+        };
 
         format!(
             "[Desktop Entry]\n\
@@ -145,16 +194,17 @@ impl WebAppManager {
             Type=Application\n\
             Name={}\n\
             Comment=IlPanda WebApp\n\
-            Exec=ilpanda --app=\"{}\" --app-name=\"{}\"{}\n\
+            Exec={} --app=\"{}\" --app-name=\"{}\"{}\n\
             Icon=io.github.d4ruerk.IlPanda\n\
             Terminal=false\n\
             StartupWMClass={}\n\
             Categories=Network;WebBrowser;\n",
-            manifest.name.replace(['\n', '\r'], " "),
+            manifest.name.replace(['\n', '\r', '\0'], " "),
+            exec_bin,
             escaped_url,
             escaped_name,
             container_flag,
-            manifest.id
+            safe_id
         )
     }
 
@@ -176,13 +226,21 @@ impl WebAppManager {
     }
 
     pub fn uninstall_webapp(&self, app_id: &str) -> anyhow::Result<()> {
-        let app_dir = self.webapps_dir.join(app_id);
+        let safe_id = Self::validate_app_id(app_id)?;
+        let app_dir = self.webapps_dir.join(safe_id);
         if app_dir.exists() {
-            fs::remove_dir_all(app_dir)?;
+            let root_canon = fs::canonicalize(&self.webapps_dir)?;
+            let app_canon = fs::canonicalize(&app_dir)?;
+            if !app_canon.starts_with(&root_canon) || app_canon == root_canon {
+                anyhow::bail!("Refusing unsafe WebApp uninstall outside root");
+            }
+            fs::remove_dir_all(&app_canon)?;
         }
-        if let Some(xdg_desktop) = Self::xdg_desktop_file(app_id) {
-            if xdg_desktop.exists() {
-                let _ = fs::remove_file(xdg_desktop);
+        if let Some(xdg_desktop) = Self::xdg_desktop_file(safe_id) {
+            if let Ok(meta) = fs::symlink_metadata(&xdg_desktop) {
+                if !meta.file_type().is_symlink() {
+                    let _ = fs::remove_file(xdg_desktop);
+                }
             }
         }
         Ok(())

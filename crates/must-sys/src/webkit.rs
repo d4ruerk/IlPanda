@@ -99,6 +99,21 @@ struct WebKitFnTable {
     web_view_run_javascript: Option<
         unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void, *mut c_void, *mut c_void),
     >,
+    web_context_get_cookie_manager: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    cookie_manager_set_accept_policy: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    web_context_get_website_data_manager: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    website_data_manager_clear: Option<
+        unsafe extern "C" fn(*mut c_void, c_uint, i64, *mut c_void, *mut c_void, *mut c_void),
+    >,
+    settings_set_enable_media: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    settings_set_enable_mediasource: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    settings_set_enable_media_capabilities: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    settings_set_enable_encrypted_media: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    permission_request_allow: Option<unsafe extern "C" fn(*mut c_void)>,
+    permission_request_deny: Option<unsafe extern "C" fn(*mut c_void)>,
+    response_policy_decision_get_response: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    uri_response_get_uri: Option<unsafe extern "C" fn(*mut c_void) -> *const c_char>,
+    uri_response_get_mime_type: Option<unsafe extern "C" fn(*mut c_void) -> *const c_char>,
 }
 
 /// Safe handle to dynamically loaded WebKit2GTK runtime symbols.
@@ -159,6 +174,22 @@ impl WebContextHandle {
 
     pub fn as_raw(&self) -> *mut c_void {
         self.ptr
+    }
+}
+
+/// Opaque handle to a `WebKitPermissionRequest`.
+#[derive(Clone, Copy)]
+pub struct PermissionRequestHandle {
+    ptr: *mut c_void,
+}
+
+impl PermissionRequestHandle {
+    pub fn from_raw(ptr: *mut c_void) -> Option<Self> {
+        if ptr.is_null() {
+            None
+        } else {
+            Some(Self { ptr })
+        }
     }
 }
 
@@ -513,6 +544,65 @@ impl WebKitRuntime {
                         *mut c_void,
                     )
                 ),
+                web_context_get_cookie_manager: opt_fn!(
+                    c"webkit_web_context_get_cookie_manager",
+                    unsafe extern "C" fn(*mut c_void) -> *mut c_void
+                ),
+                cookie_manager_set_accept_policy: opt_fn!(
+                    c"webkit_cookie_manager_set_accept_policy",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                web_context_get_website_data_manager: opt_fn!(
+                    c"webkit_web_context_get_website_data_manager",
+                    unsafe extern "C" fn(*mut c_void) -> *mut c_void
+                ),
+                website_data_manager_clear: opt_fn!(
+                    c"webkit_website_data_manager_clear",
+                    unsafe extern "C" fn(
+                        *mut c_void,
+                        c_uint,
+                        i64,
+                        *mut c_void,
+                        *mut c_void,
+                        *mut c_void,
+                    )
+                ),
+                settings_set_enable_media: opt_fn!(
+                    c"webkit_settings_set_enable_media",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                settings_set_enable_mediasource: opt_fn!(
+                    c"webkit_settings_set_enable_mediasource",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                settings_set_enable_media_capabilities: opt_fn!(
+                    c"webkit_settings_set_enable_media_capabilities",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                settings_set_enable_encrypted_media: opt_fn!(
+                    c"webkit_settings_set_enable_encrypted_media",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                permission_request_allow: opt_fn!(
+                    c"webkit_permission_request_allow",
+                    unsafe extern "C" fn(*mut c_void)
+                ),
+                permission_request_deny: opt_fn!(
+                    c"webkit_permission_request_deny",
+                    unsafe extern "C" fn(*mut c_void)
+                ),
+                response_policy_decision_get_response: opt_fn!(
+                    c"webkit_response_policy_decision_get_response",
+                    unsafe extern "C" fn(*mut c_void) -> *mut c_void
+                ),
+                uri_response_get_uri: opt_fn!(
+                    c"webkit_uri_response_get_uri",
+                    unsafe extern "C" fn(*mut c_void) -> *const c_char
+                ),
+                uri_response_get_mime_type: opt_fn!(
+                    c"webkit_uri_response_get_mime_type",
+                    unsafe extern "C" fn(*mut c_void) -> *const c_char
+                ),
             };
             Some(Self { fns })
         }
@@ -633,6 +723,10 @@ impl WebKitRuntime {
             if let Some(set_tls) = self.fns.web_context_set_tls_errors_policy {
                 set_tls(ctx.as_raw(), 1);
             }
+            // Dual-stack IPv4/IPv6 & HTTP/1.1 + HTTP/2 + HTTP/3 ALPN/Alt-Svc via libsoup/GLib GIO
+            if std::env::var_os("SOUP_FORCE_HTTP1").is_none() {
+                std::env::set_var("WEBKIT_ENABLE_HTTP3", "1");
+            }
             if !inside_flatpak {
                 if let Some(set_sb) = self.fns.web_context_set_sandbox_enabled {
                     set_sb(ctx.as_raw(), 1);
@@ -727,6 +821,18 @@ impl WebKitRuntime {
                         },
                     );
                 }
+                if let Some(set_media) = self.fns.settings_set_enable_media {
+                    set_media(settings, 1);
+                }
+                if let Some(set_mse) = self.fns.settings_set_enable_mediasource {
+                    set_mse(settings, 1);
+                }
+                if let Some(set_mc) = self.fns.settings_set_enable_media_capabilities {
+                    set_mc(settings, 1);
+                }
+                if let Some(set_eme) = self.fns.settings_set_enable_encrypted_media {
+                    set_eme(settings, if cfg.lockdown_mode { 0 } else { 1 });
+                }
                 if cfg.lockdown_mode {
                     if let Some(set_gl) = self.fns.settings_set_enable_webgl {
                         set_gl(settings, 0);
@@ -736,6 +842,13 @@ impl WebKitRuntime {
                     }
                     if let Some(set_ms) = self.fns.settings_set_enable_media_stream {
                         set_ms(settings, 0);
+                    }
+                } else {
+                    if let Some(set_gl) = self.fns.settings_set_enable_webgl {
+                        set_gl(settings, 1);
+                    }
+                    if let Some(set_audio) = self.fns.settings_set_enable_webaudio {
+                        set_audio(settings, 1);
                     }
                 }
                 if let (Some(set_ua), Some(ua)) = (
@@ -965,5 +1078,95 @@ impl WebKitRuntime {
     pub fn decision_use(&self, decision: PolicyDecisionHandle) {
         // SAFETY: `decision.ptr` is a valid `WebKitPolicyDecision`.
         unsafe { (self.fns.policy_decision_use)(decision.ptr) };
+    }
+
+    pub fn set_cookie_accept_policy(&self, ctx: WebContextHandle, block_third_party: bool) {
+        if let (Some(get_cm), Some(set_pol)) = (
+            self.fns.web_context_get_cookie_manager,
+            self.fns.cookie_manager_set_accept_policy,
+        ) {
+            // 0 = WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS, 2 = WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY
+            let policy = if block_third_party { 2 } else { 0 };
+            // SAFETY: `ctx.as_raw()` is a valid `WebKitWebContext`.
+            unsafe {
+                let cm = get_cm(ctx.as_raw());
+                if !cm.is_null() {
+                    set_pol(cm, policy);
+                }
+            }
+        }
+    }
+
+    pub fn clear_context_site_data(&self, ctx: WebContextHandle) {
+        self.clear_context_cache(ctx);
+        if let (Some(get_dm), Some(clear_dm)) = (
+            self.fns.web_context_get_website_data_manager,
+            self.fns.website_data_manager_clear,
+        ) {
+            // 0x3FFF = all WebKitWebsiteDataTypes bitmask; timespan 0 = clear all history/cookies/localStorage/caches
+            // SAFETY: `ctx.as_raw()` is a valid `WebKitWebContext`.
+            unsafe {
+                let dm = get_dm(ctx.as_raw());
+                if !dm.is_null() {
+                    clear_dm(
+                        dm,
+                        0x3FFF,
+                        0,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn permission_allow(&self, req: PermissionRequestHandle) {
+        if let Some(f) = self.fns.permission_request_allow {
+            // SAFETY: `req.ptr` is a valid `WebKitPermissionRequest`.
+            unsafe { f(req.ptr) };
+        }
+    }
+
+    pub fn permission_deny(&self, req: PermissionRequestHandle) {
+        if let Some(f) = self.fns.permission_request_deny {
+            // SAFETY: `req.ptr` is a valid `WebKitPermissionRequest`.
+            unsafe { f(req.ptr) };
+        }
+    }
+
+    pub fn response_decision_uri_and_mime(
+        &self,
+        decision: PolicyDecisionHandle,
+    ) -> Option<(String, String)> {
+        let (get_resp, get_uri, get_mime) = (
+            self.fns.response_policy_decision_get_response?,
+            self.fns.uri_response_get_uri?,
+            self.fns.uri_response_get_mime_type,
+        );
+        // SAFETY: `decision.ptr` is a `WebKitResponsePolicyDecision` inside `decide-policy` with decision_type == 2.
+        unsafe {
+            let resp = get_resp(decision.ptr);
+            if resp.is_null() {
+                return None;
+            }
+            let uri_ptr = get_uri(resp);
+            if uri_ptr.is_null() {
+                return None;
+            }
+            let uri = CStr::from_ptr(uri_ptr).to_string_lossy().to_string();
+            let mime = match get_mime {
+                Some(gm) => {
+                    let mp = gm(resp);
+                    if mp.is_null() {
+                        String::new()
+                    } else {
+                        CStr::from_ptr(mp).to_string_lossy().to_string()
+                    }
+                }
+                None => String::new(),
+            };
+            Some((uri, mime))
+        }
     }
 }

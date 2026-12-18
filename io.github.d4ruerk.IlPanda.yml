@@ -23,8 +23,6 @@ finish-args:
   # Freedesktop Portals (DynamicLauncher for WebApps, Update Notifications)
   - --talk-name=org.freedesktop.portal.DynamicLauncher
   - --talk-name=org.freedesktop.portal.Desktop
-  - --talk-name=org.freedesktop.portal.Flatpak
-  - --talk-name=org.freedesktop.Flatpak
 
   # Nested Sandbox Architecture (zypak support for sub-sandboxing web tabs)
   - --allow=devel

@@ -285,7 +285,7 @@ impl Default for PrivacyConfig {
             adblock_enabled: true,
             must_shield_enabled: true,
             must_shield_auto_update: true,
-            must_shield_version: "1.1.1".to_string(),
+            must_shield_version: "1.1.2".to_string(),
             tab_suspension_enabled: true,
             tab_suspension_timeout_minutes: 15,
             https_only_mode: true,
@@ -391,12 +391,26 @@ pub struct MasterConfig {
     pub vault: VaultConfig,
 }
 
+fn is_valid_ascii_hex_color(s: &str) -> bool {
+    let trimmed = s.trim();
+    if !trimmed.starts_with('#') {
+        return false;
+    }
+    let hex = &trimmed[1..];
+    matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl MasterConfig {
     pub fn load_or_default(path: &Path) -> Self {
         if path.exists() {
             if let Ok(content) = std::fs::read_to_string(path) {
                 if let Ok(cfg) = toml::from_str(&content) {
                     return cfg;
+                }
+                // Preserve corrupted config/salt rather than silently discarding it on next write
+                let backup = path.with_extension("toml.corrupt.bak");
+                if !backup.exists() {
+                    let _ = std::fs::copy(path, &backup);
                 }
             }
         }
@@ -405,7 +419,7 @@ impl MasterConfig {
 
     pub fn save_to_file(&self, path: &Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -413,16 +427,30 @@ impl MasterConfig {
             }
         }
         let content = toml::to_string_pretty(self)?;
-        if std::fs::write(path, &content).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-            }
-        } else {
-            let fallback = std::env::temp_dir().join("ilpanda_master_config.toml");
-            std::fs::write(fallback, content)?;
+        let tmp_name = format!(
+            "{}.tmp.{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("master_config.toml"),
+            std::process::id()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp_path)?;
+            file.write_all(content.as_bytes())?;
+            file.sync_all()?;
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp_path, path)?;
         Ok(())
     }
 
@@ -455,8 +483,13 @@ impl MasterConfig {
                 }
             }
             "general.language" => {
-                self.general.language = val.trim().to_string();
-                true
+                let clean = val.trim().to_lowercase();
+                if matches!(clean.as_str(), "it" | "en") {
+                    self.general.language = clean;
+                    true
+                } else {
+                    false
+                }
             }
             "general.ask_before_download" => {
                 self.general.ask_before_download = parse_bool(val);
@@ -522,22 +555,45 @@ impl MasterConfig {
                     false
                 }
             }
-            "appearance.theme" => {
-                self.appearance.theme_mode = match val {
-                    "adaptive" => ThemeMode::Adaptive,
-                    "must_slate" | "zen_dark" => ThemeMode::MustSlate,
-                    "must_coral" | "arc_coral" => ThemeMode::MustCoral,
-                    "panda_dark" => ThemeMode::StaticPandaDark,
-                    "bamboo" => ThemeMode::StaticBambooGreen,
-                    "oled" => ThemeMode::StaticPureBlackOled,
-                    hex if hex.starts_with('#') => ThemeMode::StaticCustom(hex.to_string()),
-                    _ => ThemeMode::Adaptive,
-                };
-                true
-            }
+            "appearance.theme" => match val.trim() {
+                "adaptive" => {
+                    self.appearance.theme_mode = ThemeMode::Adaptive;
+                    true
+                }
+                "must_slate" | "zen_dark" => {
+                    self.appearance.theme_mode = ThemeMode::MustSlate;
+                    true
+                }
+                "must_coral" | "arc_coral" => {
+                    self.appearance.theme_mode = ThemeMode::MustCoral;
+                    true
+                }
+                "panda_dark" => {
+                    self.appearance.theme_mode = ThemeMode::StaticPandaDark;
+                    true
+                }
+                "bamboo" => {
+                    self.appearance.theme_mode = ThemeMode::StaticBambooGreen;
+                    true
+                }
+                "oled" => {
+                    self.appearance.theme_mode = ThemeMode::StaticPureBlackOled;
+                    true
+                }
+                hex if is_valid_ascii_hex_color(hex) => {
+                    self.appearance.theme_mode = ThemeMode::StaticCustom(hex.to_string());
+                    true
+                }
+                hex if hex.starts_with('#') => false,
+                _ => {
+                    self.appearance.theme_mode = ThemeMode::Adaptive;
+                    true
+                }
+            },
             "appearance.custom_color" => {
-                if val.trim().starts_with('#') {
-                    self.appearance.theme_mode = ThemeMode::StaticCustom(val.trim().to_string());
+                let trimmed = val.trim();
+                if is_valid_ascii_hex_color(trimmed) {
+                    self.appearance.theme_mode = ThemeMode::StaticCustom(trimmed.to_string());
                     true
                 } else {
                     false
@@ -602,7 +658,7 @@ impl MasterConfig {
                     false
                 }
             }
-            "appearance.zoom" => {
+            "appearance.zoom" | "appearance.page_zoom_percent" => {
                 if let Ok(n) = val.parse::<u16>() {
                     self.appearance.page_zoom_percent = n.clamp(50, 200);
                     true
