@@ -233,9 +233,9 @@ fn unseal_vault_v2(passphrase: &str, blob: &[u8]) -> anyhow::Result<(Vec<u8>, Va
     let expected = hmac_sha256_v(&mac_key, body);
     let mut diff = 0u8;
     for (a, b) in tag.iter().zip(expected.iter()) {
-        diff |= a ^ b;
+        diff |= std::hint::black_box(*a ^ *b);
     }
-    if diff != 0 {
+    if std::hint::black_box(diff) != 0 {
         anyhow::bail!("Vault authentication failed (invalid passphrase or tampered data)");
     }
     let iv = &blob[24..40];

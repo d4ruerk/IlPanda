@@ -65,7 +65,11 @@ command=ilpanda
 shared=ipc;network;
 sockets=fallback-x11;wayland;pulseaudio;
 devices=dri;
-filesystems=xdg-download;
+filesystems=xdg-download;xdg-run/pipewire-0:ro;
+
+[Environment]
+MALLOC_ARENA_MAX=2
+MALLOC_MMAP_THRESHOLD_=131072
 EOF
 
 # 8. Finalize Flatpak build directory
@@ -80,6 +84,9 @@ flatpak build-finish "${BUILD_DIR}" \
     --own-name=org.mpris.MediaPlayer2.ilpanda \
     --device=dri \
     --filesystem=xdg-download \
+    --filesystem=xdg-run/pipewire-0:ro \
+    --env=MALLOC_ARENA_MAX=2 \
+    --env=MALLOC_MMAP_THRESHOLD_=131072 \
     --talk-name=org.freedesktop.portal.DynamicLauncher \
     --talk-name=org.freedesktop.portal.Desktop
 

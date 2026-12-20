@@ -197,7 +197,9 @@ fn test_internal_pages_and_kofi_link() {
 
     let vault = InternalPagesRenderer::render_page("panda://vault");
     assert!(vault.contains("ChaCha20-Poly1305"));
-    assert!(vault.contains("vault-setup"));
+    assert!(vault.contains("sendVaultMsg"));
+    assert!(!vault.contains("vault-setup?mode="));
+    assert!(!vault.contains("vault-unlock?password="));
 }
 
 #[test]

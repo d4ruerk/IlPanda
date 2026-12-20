@@ -152,6 +152,8 @@ struct WebKitFnTable {
     memory_pressure_settings_set_poll_interval: Option<unsafe extern "C" fn(*mut c_void, c_double)>,
     memory_pressure_settings_free: Option<unsafe extern "C" fn(*mut c_void)>,
     website_data_manager_set_memory_pressure_settings: Option<unsafe extern "C" fn(*mut c_void)>,
+    web_context_set_memory_pressure_settings:
+        Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     website_data_manager_new: Option<
         unsafe extern "C" fn(
             *const c_char,
@@ -836,6 +838,10 @@ impl WebKitRuntime {
                     c"webkit_website_data_manager_set_memory_pressure_settings",
                     unsafe extern "C" fn(*mut c_void)
                 ),
+                web_context_set_memory_pressure_settings: opt_fn!(
+                    c"webkit_web_context_set_memory_pressure_settings",
+                    unsafe extern "C" fn(*mut c_void, *mut c_void)
+                ),
                 website_data_manager_new: opt_fn!(
                     c"webkit_website_data_manager_new",
                     unsafe extern "C" fn(
@@ -1046,25 +1052,35 @@ impl WebKitRuntime {
         strict_threshold: f64,
         poll_interval_secs: f64,
     ) {
-        if let (
-            Some(new_mps),
-            Some(set_limit),
-            Some(set_cons),
-            Some(set_strict),
-            Some(set_poll),
-            Some(set_dm_mps),
-        ) = (
+        self.apply_context_memory_pressure_settings(
+            None,
+            limit_mb,
+            conservative_threshold,
+            strict_threshold,
+            poll_interval_secs,
+        );
+    }
+
+    pub fn apply_context_memory_pressure_settings(
+        &self,
+        ctx: Option<WebContextHandle>,
+        limit_mb: u32,
+        conservative_threshold: f64,
+        strict_threshold: f64,
+        poll_interval_secs: f64,
+    ) {
+        if let (Some(new_mps), Some(set_limit), Some(set_cons), Some(set_strict), Some(set_poll)) = (
             self.fns.memory_pressure_settings_new,
             self.fns.memory_pressure_settings_set_memory_limit,
             self.fns.memory_pressure_settings_set_conservative_threshold,
             self.fns.memory_pressure_settings_set_strict_threshold,
             self.fns.memory_pressure_settings_set_poll_interval,
-            self.fns.website_data_manager_set_memory_pressure_settings,
         ) {
             let safe_strict = strict_threshold.clamp(0.50, 0.95);
             let safe_cons = conservative_threshold.clamp(0.25, (safe_strict - 0.05).max(0.25));
             let safe_poll = poll_interval_secs.clamp(2.0, 60.0);
-            // SAFETY: Allocates, configures, installs, and frees a `WebKitMemoryPressureSettings` struct.
+            // SAFETY: Allocates, configures, installs on both data manager (NetworkProcess)
+            // and WebKitWebContext (WebProcess), then frees the settings struct.
             unsafe {
                 let mps = new_mps();
                 if !mps.is_null() {
@@ -1073,7 +1089,16 @@ impl WebKitRuntime {
                     set_strict(mps, safe_strict);
                     set_cons(mps, safe_cons);
                     set_poll(mps, safe_poll);
-                    set_dm_mps(mps);
+                    if let Some(set_dm_mps) =
+                        self.fns.website_data_manager_set_memory_pressure_settings
+                    {
+                        set_dm_mps(mps);
+                    }
+                    if let (Some(c), Some(set_ctx_mps)) =
+                        (ctx, self.fns.web_context_set_memory_pressure_settings)
+                    {
+                        set_ctx_mps(c.as_raw(), mps);
+                    }
                     if let Some(free_fn) = self.fns.memory_pressure_settings_free {
                         free_fn(mps);
                     }

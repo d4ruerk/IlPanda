@@ -160,6 +160,23 @@ impl WebKitAdapter {
         );
     }
 
+    pub fn apply_context_memory_pressure_budget(
+        &self,
+        ctx: WebContextHandle,
+        limit_mb: u32,
+        conservative_threshold: f64,
+        strict_threshold: f64,
+        poll_interval_secs: f64,
+    ) {
+        self.runtime.apply_context_memory_pressure_settings(
+            Some(ctx),
+            limit_mb,
+            conservative_threshold,
+            strict_threshold,
+            poll_interval_secs,
+        );
+    }
+
     pub fn apply_security_profile(&self, lockdown: bool) {
         self.runtime.apply_security_profile(lockdown);
     }

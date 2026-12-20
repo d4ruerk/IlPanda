@@ -1182,7 +1182,7 @@ fn is_version_ge(new_v: &str, old_v: &str) -> bool {
     };
     match (parse(new_v), parse(old_v)) {
         (Some(n), Some(o)) => n >= o,
-        _ => true,
+        _ => false,
     }
 }
 

@@ -569,20 +569,74 @@ fn cleanup_sqlite_temp(dst_base: &Path) {
     }
 }
 
+fn private_import_temp_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_CACHE_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("ilpanda-private-import");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        if !dir.exists() {
+            let mut b = fs::DirBuilder::new();
+            b.recursive(true).mode(0o700);
+            b.create(&dir).ok()?;
+        }
+        let sym = fs::symlink_metadata(&dir).ok()?;
+        if sym.file_type().is_symlink() || !sym.is_dir() {
+            return None;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(&dir).ok()?;
+    }
+    Some(dir)
+}
+
 fn query_sqlite_readonly(db_path: &Path, sql: &str) -> Vec<Vec<String>> {
     if !db_path.is_file() {
         return Vec::new();
     }
-    // Copy DB + optional WAL/SHM sidecars to temp dir so open browsers never fail with SQLITE_BUSY
-    // and recent uncommitted WAL writes are preserved.
-    let tmp_copy = std::env::temp_dir().join(format!(
-        "ilpanda_import_{}_{}.sqlite",
+    static IMPORT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(tmp_dir) = private_import_temp_dir() else {
+        return Vec::new();
+    };
+    let seq = IMPORT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let safe_name = db_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("db")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
+        .collect::<String>();
+    // Copy DB + optional WAL/SHM sidecars to a private 0700 dir so open browsers never fail with SQLITE_BUSY
+    // and recent uncommitted WAL writes are preserved without exposing data in world-readable /tmp.
+    let tmp_copy = tmp_dir.join(format!(
+        "import_{}_{}_{}_{}.sqlite",
         std::process::id(),
-        db_path.file_name().and_then(|n| n.to_str()).unwrap_or("db")
+        nanos,
+        seq,
+        safe_name
     ));
     if copy_sqlite_with_wal(db_path, &tmp_copy).is_err() {
         cleanup_sqlite_temp(&tmp_copy);
         return Vec::new();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_copy, fs::Permissions::from_mode(0o600));
     }
     let out = Command::new("sqlite3")
         .args(["-readonly", "-separator", "\t"])

@@ -58,9 +58,44 @@ pub fn play_ui_click(enabled: bool, volume: f32) {
     let vol_pct = (volume.clamp(0.0, 1.0) * 100.0).round() as u32;
     let wav = synthesize_click_wav(volume);
     std::thread::spawn(move || {
-        let path = std::env::temp_dir().join(format!("ilpanda_ui_click_{}.wav", vol_pct));
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("XDG_CACHE_HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join("ilpanda-audio-cache");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            if !dir.exists() {
+                let mut b = std::fs::DirBuilder::new();
+                b.recursive(true).mode(0o700);
+                let _ = b.create(&dir);
+            }
+            if let Ok(sym) = std::fs::symlink_metadata(&dir) {
+                if sym.file_type().is_symlink() || !sym.is_dir() {
+                    return;
+                }
+            } else {
+                return;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = std::fs::create_dir_all(&dir);
+        }
+        let path = dir.join(format!("ui_click_{}.wav", vol_pct));
         if !path.is_file() {
             let _ = std::fs::write(&path, wav);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
         }
         #[cfg(target_os = "linux")]
         {

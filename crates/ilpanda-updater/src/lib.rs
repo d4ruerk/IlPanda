@@ -193,6 +193,8 @@ impl PandaUpdater {
                 "-fsSL",
                 "--proto",
                 "=https",
+                "--proto-redir",
+                "=https",
                 "--tlsv1.2",
                 "--max-redirs",
                 "5",
@@ -214,7 +216,8 @@ impl PandaUpdater {
             ));
         }
 
-        // On Linux Flatpak, trigger non-destructive user update without wiping data
+        // On Linux Flatpak, trigger non-destructive user update via verified Flatpak remote
+        // without wiping profile data. Do NOT auto-install an unverified standalone `.flatpak` bundle.
         #[cfg(target_os = "linux")]
         if Self::is_flatpak_environment() {
             let _ = Command::new("flatpak-spawn")
@@ -225,11 +228,6 @@ impl PandaUpdater {
                     "-y",
                     "io.github.d4ruerk.IlPanda",
                 ])
-                .spawn();
-        } else if safe_name.ends_with(".flatpak") {
-            let _ = Command::new("flatpak")
-                .args(["install", "--user", "--reinstall", "-y"])
-                .arg(&dest)
                 .spawn();
         }
 

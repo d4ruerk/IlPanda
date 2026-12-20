@@ -304,12 +304,38 @@ impl WallpaperManager {
         Some(final_path)
     }
 
+    /// Converts a cached local wallpaper file inside `self.cache_dir` into a safe `data:` URI.
+    pub fn to_css_background_url_checked(&self, attr: &WallpaperAttribution) -> Option<String> {
+        if attr.local_path.is_empty() {
+            return None;
+        }
+        let canon_dir = fs::canonicalize(&self.cache_dir).ok()?;
+        let canon_file = fs::canonicalize(&attr.local_path).ok()?;
+        if !canon_file.starts_with(&canon_dir) {
+            return None;
+        }
+        Self::read_safe_wallpaper_data_uri(&canon_file)
+    }
+
     /// Converts a cached local wallpaper file into a safe `data:` URI for offline `panda://newtab`.
     pub fn to_css_background_url(attr: &WallpaperAttribution) -> Option<String> {
         if attr.local_path.is_empty() {
             return None;
         }
         let p = Path::new(&attr.local_path);
+        if p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return None;
+        }
+        let sym_meta = fs::symlink_metadata(p).ok()?;
+        if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+            return None;
+        }
+        Self::read_safe_wallpaper_data_uri(p)
+    }
+
+    fn read_safe_wallpaper_data_uri(p: &Path) -> Option<String> {
         let meta = fs::metadata(p).ok()?;
         if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_WALLPAPER_BYTES {
             return None;

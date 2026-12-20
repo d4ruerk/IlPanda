@@ -98,6 +98,7 @@ pub fn verify_unix_peer_uid(raw_fd: i32) -> bool {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = raw_fd;
-        true
+        // Fail-closed: never allow unauthenticated peer UID bypass on unsupported platforms.
+        false
     }
 }

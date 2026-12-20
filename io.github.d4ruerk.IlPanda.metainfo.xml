@@ -10,7 +10,7 @@
       IlPanda is an original web browser engineered in Rust on the Must architecture by d4ruerk, featuring per-site schemeful container isolation (Public Suffix List), adaptive workspace UI, and local zero-telemetry privacy protections.
     </p>
     <p>
-      Rendering status: IlPanda v1.1.8 uses WebKit2GTK as a transitory rendering backend on Linux (and a hardened local loopback bridge on Windows/macOS) while native Must rendering components are phased in via must-render-api and must-compat.
+      Rendering status: IlPanda v1.1.9 uses WebKit2GTK as a transitory rendering backend on Linux (and a hardened local loopback bridge on Windows/macOS) while native Must rendering components are phased in via must-render-api and must-compat.
     </p>
     <ul>
       <li>Must Architecture in Rust: Schemeful eTLD+1 site isolation (PSL ICANN + PRIVATE) and background tab suspension</li>
@@ -32,6 +32,11 @@
     <binary>ilpanda-mcp</binary>
   </provides>
   <releases>
+    <release version="1.1.9" date="2026-12-20">
+      <description>
+        <p>IlPanda v1.1.9: Applied and verified Fase 0 findings from the security/memory/UI audit report — fixed GTK3 UAF widget destruction ordering in viewport/profile/tab teardown, wired WebKitWebContext memory pressure cap directly for WebKitWebProcess alongside NetworkProcess and recalibrated MustMemoryGovernor budgets, initialized startup profile context ID and freed D-Bus node info, hardened Linux child/daemon confinement checks (fail-closed rlimit/PR_SET_NO_NEW_PRIVS/Landlock and peer UID verification), constant-time-guarded vault MAC check, fail-closed OS CSPRNG session token generation, strict Host header and control-char validation on the loopback bridge, removed active-webview fallback on script message handlers, hardened drag-and-drop store URL parsing, streaming SHA-256 hashing and IPv6 Teredo/bracketed curl --resolve and header CRLF checks in downloads, private 0700 temp directories for SQLite import and UI audio cache, canonical path/symlink checks on wallpapers, strict boolean config parsing, HTTPS-only redirect enforcement and removal of unverified auto flatpak install in updater, fixed-stack MCP line draining, fail-closed extension version compare, bounded non-fail-open AdBlock URL matching, removed password query-string fallback and added URL scheme sanitization and JS line-separator escaping in UI, cleaned up Settings Info card (moved update toggles to Sistema, removed unverified static pills, replaced hardcoded muted color with CSS variable), and added PipeWire/glibc allocator env flags to Flatpak build while keeping ilpanda-vaultd excluded from release bundles.</p>
+      </description>
+    </release>
     <release version="1.1.8" date="2026-12-20">
       <description>
         <p>IlPanda v1.1.8: Fixed YouTube black-screen crash (removed overly tight 40MB JS heap cap, recalibrated MustMemoryGovernor budgets, added throttled web-process-terminated auto-recovery), added automatic OS language detection and 11-language UI/translation localization (it/en/es/fr/de/ru/ja/hi/ar/zh/pt, English fallback), redesigned horizontal Onboarding (original IlPanda color styles, clickable search engine pills, removed Compact/RAM guest/WebEngine selector, Later label, starts unpinned), eliminated sidebar left gap/grey strip/right-side pinning artifacts, compacted topbar with anti-flicker auto-hide, added minimal Windows 11-inspired CSD titlebar with dynamic page titles and lightweight rounded viewport corner masks, centered New Tab layout with toggleable dynamic top sites (max 4, visit_count>=2), on-device personalized news ranking, 28+ multi-category free HD wallpapers (w=2560), stealth anti-detect AdBlock with native per-site popover and interactive element picker, and updated GDPR/Italian/EU CRA legal disclosures.</p>

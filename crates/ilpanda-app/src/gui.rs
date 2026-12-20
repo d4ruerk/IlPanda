@@ -337,6 +337,7 @@ struct GioSymbols {
     ) -> c_uint,
     g_dbus_node_info_new_for_xml:
         unsafe extern "C" fn(*const c_char, *mut *mut c_void) -> *mut c_void,
+    g_dbus_node_info_unref: Option<unsafe extern "C" fn(*mut c_void)>,
     g_dbus_connection_register_object: unsafe extern "C" fn(
         *mut c_void,
         *const c_char,
@@ -624,7 +625,8 @@ impl GuiRunner {
             return;
         }
         if !old_widget.is_null() && old_widget != new_widget {
-            (gtk.gtk_container_remove)(card_box, old_widget);
+            // In GTK3, gtk_widget_destroy safely removes the widget from its parent container;
+            // calling gtk_container_remove first risks a Use-After-Free when the parent holds the sole ref.
             (gtk.gtk_widget_destroy)(old_widget);
         }
         (gtk.gtk_box_pack_start)(card_box, new_widget, 1, 1, 0);
@@ -632,9 +634,8 @@ impl GuiRunner {
     }
     fn generate_session_token() -> String {
         let mut rnd = [0u8; 32];
-        if try_generate_random_bytes(&mut rnd).is_err() {
-            let nanos = Self::chrono_fallback_id();
-            return format!("tok{:032x}", nanos);
+        if let Err(e) = try_generate_random_bytes(&mut rnd) {
+            panic!("Security Abort: OS CSPRNG unavailable for session token: {e}");
         }
         rnd.iter().map(|b| format!("{:02x}", b)).collect()
     }
@@ -859,7 +860,7 @@ impl GuiRunner {
                     }
                 })
                 .unwrap_or("");
-            if !host_hdr.is_empty() && host_hdr != expected_host {
+            if host_hdr != expected_host {
                 let deny = "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
                 let _ = stream.write_all(deny.as_bytes());
                 continue;
@@ -878,7 +879,11 @@ impl GuiRunner {
                     for (k, v) in parsed.query_pairs() {
                         if k == "code" {
                             code_q = v.into_owned();
-                        } else if k == "next" && v.starts_with('/') && !v.starts_with("//") {
+                        } else if k == "next"
+                            && v.starts_with('/')
+                            && !v.starts_with("//")
+                            && !v.chars().any(|c| c.is_control())
+                        {
                             next_q = v.into_owned();
                         }
                     }
@@ -1522,6 +1527,14 @@ impl GuiRunner {
                     Some(GioSymbols {
                         g_bus_own_name: std::mem::transmute(ptrs[0]),
                         g_dbus_node_info_new_for_xml: std::mem::transmute(ptrs[1]),
+                        g_dbus_node_info_unref: {
+                            let u = g(b"g_dbus_node_info_unref\0");
+                            if u.is_null() {
+                                None
+                            } else {
+                                Some(std::mem::transmute(u))
+                            }
+                        },
                         g_dbus_connection_register_object: std::mem::transmute(ptrs[2]),
                         g_dbus_method_invocation_return_value: std::mem::transmute(ptrs[3]),
                         g_variant_new_string: std::mem::transmute(ptrs[4]),
@@ -1694,6 +1707,20 @@ impl GuiRunner {
             };
             if let Some(ctx) = ctx_opt {
                 Self::set_shell_handle(|h| h.current_context = Some(ctx));
+                let prof_key = ilpanda_engine::MustMemoryGovernor::infer_profile_key(
+                    config.performance.max_active_tabs,
+                );
+                let budget = ilpanda_engine::MustMemoryGovernor::budget_for_profile(
+                    prof_key,
+                    config.performance.max_ram_mb_per_tab,
+                );
+                webkit.apply_context_memory_pressure_budget(
+                    ctx,
+                    budget.limit_mb,
+                    budget.conservative_threshold,
+                    budget.strict_threshold,
+                    budget.poll_interval_secs,
+                );
                 webkit.set_cookie_accept_policy(ctx, config.privacy.block_third_party_cookies);
                 let search_host = if config.privacy.zero_telemetry {
                     None
@@ -1750,7 +1777,11 @@ impl GuiRunner {
                 pending_ctx_origin: None,
                 wallpapers: WallpaperManager::new(data_dir.join("wallpapers")),
                 discord_rpc: DiscordRpcClient::new(),
-                current_profile_context_id: String::new(),
+                current_profile_context_id: if initial_is_temp {
+                    String::new()
+                } else {
+                    initial_prof_id.clone()
+                },
                 is_fullscreen: false,
                 gtk,
                 webkit: legacy_adapter.clone(),
@@ -3498,13 +3529,26 @@ impl GuiRunner {
         };
 
         if let Some(new_ctx) = new_ctx {
+            let prof_key = ilpanda_engine::MustMemoryGovernor::infer_profile_key(
+                config.performance.max_active_tabs,
+            );
+            let budget = ilpanda_engine::MustMemoryGovernor::budget_for_profile(
+                prof_key,
+                config.performance.max_ram_mb_per_tab,
+            );
+            webkit.apply_context_memory_pressure_budget(
+                new_ctx,
+                budget.limit_mb,
+                budget.conservative_threshold,
+                budget.strict_threshold,
+                budget.poll_interval_secs,
+            );
             webkit.set_cookie_accept_policy(new_ctx, config.privacy.block_third_party_cookies);
             let report = webkit.configure_context_and_verify_sandbox(new_ctx, 0, None);
             // Destroy all previous profile tab WebViews unlocked before mounting the new isolated view
             unsafe {
                 for old_wv in old_tab_wvs {
                     unmark_webview_live(old_wv.as_raw());
-                    (gtk.gtk_container_remove)(card_box, old_wv.as_raw());
                     (gtk.gtk_widget_destroy)(old_wv.as_raw());
                 }
             }
@@ -3627,9 +3671,7 @@ impl GuiRunner {
                 Self::set_shell_handle(|h| h.webview = None);
             }
             unsafe {
-                if !card_box.is_null() {
-                    (gtk.gtk_container_remove)(card_box, wv.as_raw());
-                }
+                let _ = card_box;
                 (gtk.gtk_widget_destroy)(wv.as_raw());
             }
         }
@@ -5014,7 +5056,25 @@ impl GuiRunner {
             true,
             false,
         );
-        let corner_js = MustEngine::generate_corner_mask_script("#101219", 10);
+        let frame_bg_hex = {
+            let guard = lock_session();
+            guard
+                .as_ref()
+                .map(|s| {
+                    let pal = AdaptiveChromaticEngine::resolve_theme(
+                        &s.config.appearance.theme_mode,
+                        s.live_site_color.unwrap_or_else(|| {
+                            AdaptiveChromaticEngine::extract_site_color_from_url("")
+                        }),
+                    );
+                    (
+                        pal.toolbar_bg,
+                        s.config.appearance.viewport_border_radius_px,
+                    )
+                })
+                .unwrap_or_else(|| ("#101219".to_string(), 10))
+        };
+        let corner_js = MustEngine::generate_corner_mask_script(&frame_bg_hex.0, frame_bg_hex.1);
         webkit.add_user_script(webview, &corner_js, true, true);
         let shield_stealth_js = MustShieldEngine::generate_stealth_anti_detect_script(
             ilpanda_engine::ShieldFilterLevel::Optimal,
@@ -5127,11 +5187,10 @@ document.body&&document.body.appendChild(b);
                 None => return,
             }
         };
-        let Some(wv) = (if is_webview_live(user_data) {
-            WebViewHandle::from_raw(user_data)
-        } else {
-            Self::shell_handles().webview
-        }) else {
+        if !is_webview_live(user_data) {
+            return;
+        }
+        let Some(wv) = WebViewHandle::from_raw(user_data) else {
             return;
         };
         let cur_uri = webkit.current_uri(wv).unwrap_or_default();
@@ -5294,11 +5353,10 @@ document.body&&document.body.appendChild(b);
                 None => return,
             }
         };
-        let Some(wv) = (if is_webview_live(user_data) {
-            WebViewHandle::from_raw(user_data)
-        } else {
-            Self::shell_handles().webview
-        }) else {
+        if !is_webview_live(user_data) {
+            return;
+        }
+        let Some(wv) = WebViewHandle::from_raw(user_data) else {
             return;
         };
         let cur_uri = webkit.current_uri(wv).unwrap_or_default();
@@ -5481,16 +5539,15 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         if !dl_enabled {
             return;
         }
-        let wv_opt = if is_webview_live(user_data) {
-            WebViewHandle::from_raw(user_data)
-        } else {
-            Self::shell_handles().webview
+        if !is_webview_live(user_data) {
+            return;
+        }
+        let Some(wv) = WebViewHandle::from_raw(user_data) else {
+            return;
         };
-        if let Some(wv) = wv_opt {
-            let cur_uri = webkit.current_uri(wv).unwrap_or_default();
-            if !(cur_uri.starts_with("http://") || cur_uri.starts_with("https://")) {
-                return;
-            }
+        let cur_uri = webkit.current_uri(wv).unwrap_or_default();
+        if !(cur_uri.starts_with("http://") || cur_uri.starts_with("https://")) {
+            return;
         }
         let Some(raw_json) = webkit.runtime().extract_js_result_string(js_result) else {
             return;
@@ -5545,9 +5602,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         if !confirmed {
             return;
         }
-        let started_native = wv_opt
-            .map(|wv| webkit.download_uri(wv, video_url))
-            .unwrap_or(false);
+        let started_native = webkit.download_uri(wv, video_url);
         if !started_native {
             let _ = downloads.start_http_download(video_url, &dl_dir, 4);
             Self::navigate_to("panda://downloads");
@@ -9354,8 +9409,8 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
     unsafe extern "C" fn on_menu_find_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::popdown_menu();
         if let Some(query) = Self::prompt_text_dialog("Trova nella pagina", "Testo da cercare...") {
-            let escaped = query.replace('\\', "\\\\").replace('\'', "\\'");
-            Self::run_javascript_on_webview(&format!("window.find('{}');", escaped));
+            let json_q = serde_json::to_string(&query).unwrap_or_else(|_| "\"\"".to_string());
+            Self::run_javascript_on_webview(&format!("window.find({});", json_q));
         }
     }
 
@@ -10978,17 +11033,23 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         }
 
         let clean_path = item.split(['?', '#']).next().unwrap_or(item);
+        let is_store_url = url::Url::parse(item)
+            .ok()
+            .filter(|u| u.scheme() == "https")
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+            .map(|h| {
+                h == "addons.mozilla.org"
+                    || h == "chromewebstore.google.com"
+                    || h == "chrome.google.com"
+            })
+            .unwrap_or(false);
         if clean_path.ends_with(".torrent") {
             let encoded: String = url::form_urlencoded::byte_serialize(item.as_bytes()).collect();
             Self::navigate_to(&Self::trusted_action_url(&format!(
                 "panda://action/download-start?url={}",
                 encoded
             )));
-        } else if clean_path.ends_with(".crx")
-            || clean_path.ends_with(".xpi")
-            || item.contains("chromewebstore.google.com/detail/")
-            || item.contains("addons.mozilla.org/")
-        {
+        } else if clean_path.ends_with(".crx") || clean_path.ends_with(".xpi") || is_store_url {
             let encoded: String = url::form_urlencoded::byte_serialize(item.as_bytes()).collect();
             Self::navigate_to(&Self::trusted_action_url(&format!(
                 "panda://action/install-store?url={}",
@@ -11437,6 +11498,9 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         }
         let header = &*(node as *const GDBusNodeInfoHeader);
         if header.interfaces.is_null() {
+            if let Some(unref) = gio.g_dbus_node_info_unref {
+                unref(node);
+            }
             return;
         }
         let obj_path = b"/org/mpris/MediaPlayer2\0".as_ptr() as *const c_char;
@@ -11456,6 +11520,9 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                 ptr::null_mut(),
             );
             idx += 1;
+        }
+        if let Some(unref) = gio.g_dbus_node_info_unref {
+            unref(node);
         }
     }
 

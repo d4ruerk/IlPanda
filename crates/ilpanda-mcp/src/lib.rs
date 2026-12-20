@@ -833,11 +833,14 @@ pub async fn run_mcp_stdio_server() -> anyhow::Result<()> {
                 .await?;
             stdout.write_all(b"\n").await?;
             stdout.flush().await?;
-            // Drain remaining bytes until newline
-            while buf.last() != Some(&b'\n') {
-                buf.clear();
-                if reader.read_until(b'\n', &mut buf).await? == 0 {
-                    break;
+            // Drain remaining bytes until newline using a fixed stack buffer (prevents unbounded alloc)
+            if buf.last() != Some(&b'\n') {
+                let mut discard = [0u8; 4096];
+                loop {
+                    let read_n = tokio::io::AsyncReadExt::read(&mut reader, &mut discard).await?;
+                    if read_n == 0 || discard[..read_n].contains(&b'\n') {
+                        break;
+                    }
                 }
             }
             continue;

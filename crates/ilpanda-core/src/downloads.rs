@@ -645,23 +645,22 @@ fn remove_sidecar(dest: &Path) {
 }
 
 fn compute_file_sha256_hex(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
     let mut f = fs::File::open(path).ok()?;
-    let mut buf = [0u8; 65_536];
-    let mut data = Vec::new();
-    // Bounded incremental hash for files up to 512 MB using built-in sha1/crypto
     let len = f.metadata().ok()?.len();
     if len > 512 * 1024 * 1024 {
         return None;
     }
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
     loop {
         let n = f.read(&mut buf).ok()?;
         if n == 0 {
             break;
         }
-        data.extend_from_slice(&buf[..n]);
+        hasher.update(&buf[..n]);
     }
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(&data);
+    let digest = hasher.finalize();
     Some(digest.iter().map(|b| format!("{:02x}", b)).collect())
 }
 
@@ -1022,9 +1021,11 @@ impl DownloadManager {
             let part_str = part_path.to_string_lossy().to_string();
             if offset > 0 && part_path.is_file() {
                 cmd.args(["-C", &offset.to_string()]);
-                if let Some(tag) = etag.filter(|s| !s.is_empty()) {
+                let safe_hdr_val =
+                    |s: &str| !s.is_empty() && !s.chars().any(|c| matches!(c, '\r' | '\n' | '\0'));
+                if let Some(tag) = etag.filter(|s| safe_hdr_val(s)) {
                     cmd.args(["--header", &format!("If-Range: {}", tag)]);
-                } else if let Some(lm) = last_mod.filter(|s| !s.is_empty()) {
+                } else if let Some(lm) = last_mod.filter(|s| safe_hdr_val(s)) {
                     cmd.args(["--header", &format!("If-Range: {}", lm)]);
                 }
             }
@@ -1823,6 +1824,10 @@ fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
             if seg[0] == 0x0064 && seg[1] == 0xff9b {
                 return true;
             }
+            // Teredo tunneling 2001:0000::/32 (can encapsulate private IPv4 targets)
+            if seg[0] == 0x2001 && seg[1] == 0x0000 {
+                return true;
+            }
             // 6to4 2002::/16 carrying private IPv4
             if seg[0] == 0x2002 {
                 let embedded = std::net::Ipv4Addr::new(
@@ -1894,7 +1899,10 @@ fn validate_public_http_url_pinned(raw_url: &str) -> Result<(url::Url, SocketAdd
 fn format_curl_resolve(url: &url::Url, addr: &SocketAddr) -> String {
     let host = url.host_str().unwrap_or("").trim_matches(['[', ']']);
     let port = addr.port();
-    format!("{}:{}:{}", host, port, addr.ip())
+    match addr.ip() {
+        std::net::IpAddr::V4(v4) => format!("{}:{}:{}", host, port, v4),
+        std::net::IpAddr::V6(v6) => format!("{}:{}:[{}]", host, port, v6),
+    }
 }
 
 fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {

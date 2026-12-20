@@ -727,7 +727,6 @@ impl MasterConfig {
                 }
             };
         }
-        let parse_bool = |v: &str| parse_bool_strict(v).unwrap_or(false);
         match key {
             "general.startup" => {
                 self.general.startup_behavior = match val.trim() {
@@ -796,10 +795,7 @@ impl MasterConfig {
                     false
                 }
             }
-            "general.translation_auto_detect" => {
-                self.general.translation_auto_detect = parse_bool(val);
-                true
-            }
+            "general.translation_auto_detect" => set_bool!(self.general.translation_auto_detect),
             "general.translation_target_lang" => {
                 if let Some(code) = crate::i18n::normalize_supported_lang(val) {
                     self.general.translation_target_lang = code.to_string();
@@ -816,30 +812,15 @@ impl MasterConfig {
                 };
                 true
             }
-            "general.auto_check_updates" => {
-                self.general.auto_check_updates = parse_bool(val);
-                true
-            }
-            "general.auto_apply_updates" => {
-                self.general.auto_apply_updates = parse_bool(val);
-                true
-            }
-            "general.notify_updates" => {
-                self.general.notify_updates = parse_bool(val);
-                true
-            }
+            "general.auto_check_updates" => set_bool!(self.general.auto_check_updates),
+            "general.auto_apply_updates" => set_bool!(self.general.auto_apply_updates),
+            "general.notify_updates" => set_bool!(self.general.notify_updates),
             "general.dismissed_update_version" => {
                 self.general.dismissed_update_version = val.trim().to_string();
                 true
             }
-            "appearance.liquid_glass_enabled" => {
-                self.appearance.liquid_glass_enabled = parse_bool(val);
-                true
-            }
-            "appearance.auto_hide_chrome" => {
-                self.appearance.auto_hide_chrome = parse_bool(val);
-                true
-            }
+            "appearance.liquid_glass_enabled" => set_bool!(self.appearance.liquid_glass_enabled),
+            "appearance.auto_hide_chrome" => set_bool!(self.appearance.auto_hide_chrome),
             "appearance.chrome_color_mode" => {
                 self.appearance.chrome_color_mode = if val.trim().eq_ignore_ascii_case("static") {
                     ChromeColorMode::StaticColor
@@ -905,32 +886,29 @@ impl MasterConfig {
                 };
                 true
             }
-            "appearance.sidebar_auto_hide" => {
-                self.appearance.sidebar_auto_hide = parse_bool(val);
-                true
-            }
-            "appearance.smart_dark_mode" => {
-                self.appearance.force_smart_dark_mode = parse_bool(val);
-                true
-            }
+            "appearance.sidebar_auto_hide" => set_bool!(self.appearance.sidebar_auto_hide),
+            "appearance.smart_dark_mode" => set_bool!(self.appearance.force_smart_dark_mode),
             "appearance.compact_mode" => {
-                let on = parse_bool(val);
-                self.appearance.compact_mode = on;
-                self.appearance.sidebar_auto_hide = on;
-                true
+                if let Some(on) = parse_bool_strict(val) {
+                    self.appearance.compact_mode = on;
+                    self.appearance.sidebar_auto_hide = on;
+                    true
+                } else {
+                    false
+                }
             }
-            "appearance.ambient_gradient" => {
-                self.appearance.ambient_gradient = parse_bool(val);
-                true
-            }
+            "appearance.ambient_gradient" => set_bool!(self.appearance.ambient_gradient),
             "appearance.remote_newtab_wallpaper" => {
-                self.appearance.remote_newtab_wallpaper = parse_bool(val);
-                true
+                set_bool!(self.appearance.remote_newtab_wallpaper)
             }
             "appearance.reduced_motion" => {
-                self.appearance.reduced_motion = parse_bool(val);
-                self.appearance.smooth_transitions = !self.appearance.reduced_motion;
-                true
+                if let Some(on) = parse_bool_strict(val) {
+                    self.appearance.reduced_motion = on;
+                    self.appearance.smooth_transitions = !on;
+                    true
+                } else {
+                    false
+                }
             }
             "appearance.border_radius" => {
                 if let Ok(n) = val.parse::<u8>() {
@@ -962,30 +940,14 @@ impl MasterConfig {
                 self.search.default_engine = engine;
                 true
             }
-            "search.suggestions" => {
-                self.search.show_suggestions = parse_bool(val);
-                true
-            }
-            "search.strip_tracking" => {
-                self.search.strip_tracking_params = parse_bool(val);
-                true
-            }
-            "privacy.https_only" => {
-                self.privacy.https_only_mode = parse_bool(val);
-                true
-            }
-            "privacy.anti_fingerprinting" => {
-                self.privacy.anti_fingerprinting = parse_bool(val);
-                true
-            }
+            "search.suggestions" => set_bool!(self.search.show_suggestions),
+            "search.strip_tracking" => set_bool!(self.search.strip_tracking_params),
+            "privacy.https_only" => set_bool!(self.privacy.https_only_mode),
+            "privacy.anti_fingerprinting" => set_bool!(self.privacy.anti_fingerprinting),
             "privacy.block_third_party_cookies" => {
-                self.privacy.block_third_party_cookies = parse_bool(val);
-                true
+                set_bool!(self.privacy.block_third_party_cookies)
             }
-            "privacy.adblock" => {
-                self.privacy.adblock_enabled = parse_bool(val);
-                true
-            }
+            "privacy.adblock" => set_bool!(self.privacy.adblock_enabled),
             "privacy.sandbox_mode" => {
                 self.privacy.sandbox_mode = if val == "standard" {
                     SandboxMode::Standard
@@ -998,22 +960,10 @@ impl MasterConfig {
                 self.privacy.security_profile = WebSecurityProfile::from_key(val);
                 true
             }
-            "privacy.clear_on_exit" => {
-                self.privacy.clear_on_exit = parse_bool(val);
-                true
-            }
-            "privacy.webrtc_protection" => {
-                self.privacy.webrtc_ip_leak_protection = parse_bool(val);
-                true
-            }
-            "privacy.normalize_user_agent" => {
-                self.privacy.normalize_user_agent = parse_bool(val);
-                true
-            }
-            "privacy.anti_audio_fingerprint" => {
-                self.privacy.anti_audio_fingerprint = parse_bool(val);
-                true
-            }
+            "privacy.clear_on_exit" => set_bool!(self.privacy.clear_on_exit),
+            "privacy.webrtc_protection" => set_bool!(self.privacy.webrtc_ip_leak_protection),
+            "privacy.normalize_user_agent" => set_bool!(self.privacy.normalize_user_agent),
+            "privacy.anti_audio_fingerprint" => set_bool!(self.privacy.anti_audio_fingerprint),
             "vault.unlock_mode" => {
                 self.vault.unlock_mode = if val == "explicit_approval" {
                     VaultUnlockMode::ExplicitUserApproval
@@ -1061,10 +1011,13 @@ impl MasterConfig {
                 _ => false,
             },
             "performance.memory_saver" => {
-                let b = parse_bool(val);
-                self.performance.memory_saver_enabled = b;
-                self.privacy.tab_suspension_enabled = b;
-                true
+                if let Some(b) = parse_bool_strict(val) {
+                    self.performance.memory_saver_enabled = b;
+                    self.privacy.tab_suspension_enabled = b;
+                    true
+                } else {
+                    false
+                }
             }
             "performance.suspension_timeout" => {
                 if let Ok(m) = val.parse::<u32>() {
@@ -1093,13 +1046,9 @@ impl MasterConfig {
                 }
             }
             "performance.hardware_acceleration" => {
-                self.performance.hardware_acceleration = parse_bool(val);
-                true
+                set_bool!(self.performance.hardware_acceleration)
             }
-            "performance.disable_page_cache" => {
-                self.performance.disable_page_cache = parse_bool(val);
-                true
-            }
+            "performance.disable_page_cache" => set_bool!(self.performance.disable_page_cache),
             "media.speed_max" => {
                 if let Ok(v) = val.trim().parse::<f32>() {
                     self.media.speed_max = v.clamp(1.0, 5.0);
@@ -1219,8 +1168,7 @@ impl MasterConfig {
             }
             "new_tab.wallpaper_enabled" => set_bool!(self.new_tab.wallpaper_enabled),
             "new_tab.dynamic_top_sites_enabled" => {
-                self.new_tab.dynamic_top_sites_enabled = parse_bool(val);
-                true
+                set_bool!(self.new_tab.dynamic_top_sites_enabled)
             }
             "new_tab.wallpaper_category" => {
                 let c = val.trim().to_ascii_lowercase();

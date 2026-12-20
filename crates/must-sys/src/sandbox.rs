@@ -64,23 +64,29 @@ pub fn configure_child_confinement(cmd: &mut Command, cfg: &ChildConfinementConf
         unsafe {
             cmd.process_group(0);
             cmd.pre_exec(move || {
-                if no_new_privs {
-                    libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+                if no_new_privs && libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
                 }
                 let as_lim = libc::rlimit {
                     rlim_cur: max_bytes as libc::rlim_t,
                     rlim_max: max_bytes as libc::rlim_t,
                 };
-                let _ = libc::setrlimit(libc::RLIMIT_AS, &as_lim);
+                if libc::setrlimit(libc::RLIMIT_AS, &as_lim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
 
                 let fd_lim = libc::rlimit {
                     rlim_cur: max_files as libc::rlim_t,
                     rlim_max: max_files as libc::rlim_t,
                 };
-                let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &fd_lim);
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &fd_lim) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
 
                 if use_landlock {
-                    let _ = apply_landlock_fence(rootfs_c.as_deref(), false);
+                    if let Err(errno) = apply_landlock_fence(rootfs_c.as_deref(), false) {
+                        return Err(std::io::Error::from_raw_os_error(errno));
+                    }
                 }
                 Ok(())
             });
@@ -103,7 +109,9 @@ pub fn apply_daemon_confinement(allowed_rw_dir: Option<&Path>) -> Result<bool, i
             .and_then(|p| std::ffi::CString::new(p.to_string_lossy().as_bytes()).ok());
         // SAFETY: `prctl(PR_SET_NO_NEW_PRIVS)` and Landlock ruleset syscalls operate on the current process.
         unsafe {
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(1));
+            }
             apply_landlock_fence(rw_c.as_deref(), false)
         }
     }
