@@ -996,6 +996,36 @@ impl MasterConfig {
                     false
                 }
             }
+            "performance.ram_profile" => match val.trim().to_ascii_lowercase().as_str() {
+                "low_ram" | "eco" => {
+                    self.performance.memory_saver_enabled = true;
+                    self.privacy.tab_suspension_enabled = true;
+                    self.performance.tab_suspension_timeout_minutes = 5;
+                    self.privacy.tab_suspension_timeout_minutes = 5;
+                    self.performance.max_active_tabs = 6;
+                    self.performance.max_ram_mb_per_tab = 192;
+                    true
+                }
+                "balanced" | "auto" => {
+                    self.performance.memory_saver_enabled = true;
+                    self.privacy.tab_suspension_enabled = true;
+                    self.performance.tab_suspension_timeout_minutes = 15;
+                    self.privacy.tab_suspension_timeout_minutes = 15;
+                    self.performance.max_active_tabs = 12;
+                    self.performance.max_ram_mb_per_tab = 320;
+                    true
+                }
+                "performance" | "power" => {
+                    self.performance.memory_saver_enabled = true;
+                    self.privacy.tab_suspension_enabled = true;
+                    self.performance.tab_suspension_timeout_minutes = 45;
+                    self.privacy.tab_suspension_timeout_minutes = 45;
+                    self.performance.max_active_tabs = 25;
+                    self.performance.max_ram_mb_per_tab = 512;
+                    true
+                }
+                _ => false,
+            },
             "performance.memory_saver" => {
                 let b = parse_bool(val);
                 self.performance.memory_saver_enabled = b;

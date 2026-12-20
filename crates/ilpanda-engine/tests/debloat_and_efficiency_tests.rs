@@ -77,6 +77,36 @@ fn test_must_architecture_routing_and_isolation() {
 }
 
 #[test]
+fn test_must_memory_protects_audio_and_unsaved_form_tabs() {
+    let mgr = MustMemoryManager::new(Duration::from_millis(10));
+    let old = Instant::now() - Duration::from_secs(60);
+
+    let mut audio_tab = MustTab::new("audio", "Music", "https://music.example", "Personal");
+    audio_tab.is_playing_audio = true;
+    audio_tab.state = TabState::Inactive {
+        last_interaction: old,
+    };
+
+    let mut form_tab = MustTab::new("form", "Draft", "https://docs.example", "Personal");
+    form_tab.has_unsaved_form = true;
+    form_tab.state = TabState::Inactive {
+        last_interaction: old,
+    };
+
+    let mut idle_tab = MustTab::new("idle", "Idle", "https://idle.example", "Personal");
+    idle_tab.state = TabState::Inactive {
+        last_interaction: old,
+    };
+
+    let mut tabs = vec![audio_tab, form_tab, idle_tab];
+    let suspended = mgr.process_tab_suspensions(&mut tabs);
+    assert_eq!(suspended, 1);
+    assert!(!matches!(tabs[0].state, TabState::Suspended { .. }));
+    assert!(!matches!(tabs[1].state, TabState::Suspended { .. }));
+    assert!(matches!(tabs[2].state, TabState::Suspended { .. }));
+}
+
+#[test]
 fn test_must_memory_manager_and_suspension() {
     let efficiency = MustMemoryManager::new(Duration::from_millis(50));
     let mut tabs = vec![
@@ -88,6 +118,8 @@ fn test_must_memory_manager_and_suspension() {
             favicon_url: None,
             space_id: "Personal".to_string(),
             is_pinned: false,
+            is_playing_audio: false,
+            has_unsaved_form: false,
             container_id: OriginSiteIsolator::container_id_for("Personal", "https://wikipedia.org"),
             tab_group: None,
             state: TabState::Inactive {
@@ -118,6 +150,8 @@ fn test_max_15_active_tabs_lru_suspension() {
             favicon_url: None,
             space_id: "Personal".to_string(),
             is_pinned: false,
+            is_playing_audio: false,
+            has_unsaved_form: false,
             container_id: format!("c-{}", i),
             tab_group: None,
             state: if i == 19 {
@@ -152,12 +186,18 @@ fn test_max_15_active_tabs_lru_suspension() {
 
 #[test]
 fn test_automatic_page_accelerator_script() {
-    let script = MustEngine::generate_page_accelerator_script();
-    assert!(script.contains("loading"));
-    assert!(script.contains("lazy"));
-    assert!(script.contains("decoding"));
-    assert!(script.contains("async"));
-    assert!(script.contains("dns-prefetch"));
+    let script_no_egress = MustEngine::generate_page_accelerator_script();
+    assert!(script_no_egress.contains("loading"));
+    assert!(script_no_egress.contains("lazy"));
+    assert!(script_no_egress.contains("decoding"));
+    assert!(script_no_egress.contains("async"));
+    assert!(
+        !script_no_egress.contains("dns-prefetch"),
+        "Zero-Egress default must not inject dns-prefetch"
+    );
+
+    let script_prefetch = MustEngine::generate_page_accelerator_script_with_prefetch(true);
+    assert!(script_prefetch.contains("dns-prefetch"));
 }
 
 #[test]

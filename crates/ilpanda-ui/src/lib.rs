@@ -1268,43 +1268,113 @@ impl InternalPagesRenderer {
     }
 
     fn base_styles(config: &MasterConfig) -> String {
-        let (bg, card, surface, input_bg, border, text, muted, accent) =
-            match config.appearance.theme_mode {
-                ThemeMode::MustCoral => (
-                    "#fdf5f6", "#ffffff", "#faf0f2", "#f5e9eb", "#ecd5d8", "#18181b", "#6b7280",
-                    "#e11d48",
-                ),
-                ThemeMode::StaticPureBlackOled => (
-                    "#000000",
-                    "#0b0b0e",
-                    "#101014",
-                    "#141419",
-                    "rgba(255,255,255,0.08)",
-                    "#f4f4f5",
-                    "#9ca3af",
-                    "#7B8CFF",
-                ),
-                ThemeMode::StaticBambooGreen => (
-                    "#0d1511",
-                    "#14201b",
-                    "#101a16",
-                    "#192822",
-                    "rgba(255,255,255,0.08)",
-                    "#ecfdf5",
-                    "#9ca3af",
-                    "#34d399",
-                ),
-                _ => (
-                    "#131418",
-                    "#191A20",
-                    "#15161B",
-                    "#1B1C22",
-                    "rgba(255,255,255,0.075)",
-                    "#F3F4F6",
-                    "#9CA3AF",
-                    "#7B8CFF",
-                ),
-            };
+        let glass = config.appearance.liquid_glass_enabled;
+        let (bg, card, surface, input_bg, border, text, muted, accent) = match config
+            .appearance
+            .theme_mode
+        {
+            ThemeMode::MustCoral => (
+                if glass {
+                    "linear-gradient(155deg, #fff5f6 0%, #faeef1 55%, #f5e6ea 100%)"
+                } else {
+                    "#fdf5f6"
+                },
+                if glass {
+                    "rgba(255,255,255,0.78)"
+                } else {
+                    "#ffffff"
+                },
+                if glass {
+                    "rgba(250,240,242,0.74)"
+                } else {
+                    "#faf0f2"
+                },
+                if glass {
+                    "rgba(245,233,235,0.82)"
+                } else {
+                    "#f5e9eb"
+                },
+                "#ecd5d8",
+                "#18181b",
+                "#6b7280",
+                "#e11d48",
+            ),
+            ThemeMode::StaticPureBlackOled => (
+                "#000000",
+                if glass {
+                    "rgba(12,13,18,0.82)"
+                } else {
+                    "#0b0b0e"
+                },
+                if glass {
+                    "rgba(18,20,28,0.78)"
+                } else {
+                    "#101014"
+                },
+                "#141419",
+                "rgba(255,255,255,0.10)",
+                "#f4f4f5",
+                "#9ca3af",
+                "#8B9CFF",
+            ),
+            ThemeMode::StaticBambooGreen => (
+                if glass {
+                    "radial-gradient(circle at 18% 12%, rgba(52,211,153,0.14), transparent 45%), #0c1410"
+                } else {
+                    "#0d1511"
+                },
+                if glass {
+                    "rgba(20,34,27,0.74)"
+                } else {
+                    "#14201b"
+                },
+                if glass {
+                    "rgba(16,28,22,0.72)"
+                } else {
+                    "#101a16"
+                },
+                "#192822",
+                "rgba(255,255,255,0.11)",
+                "#ecfdf5",
+                "#9ca3af",
+                "#34d399",
+            ),
+            _ => (
+                if glass {
+                    "radial-gradient(circle at 16% 10%, rgba(123,140,255,0.16), transparent 42%), radial-gradient(circle at 86% 84%, rgba(16,185,129,0.10), transparent 46%), #101218"
+                } else {
+                    "#131418"
+                },
+                if glass {
+                    "rgba(24,27,38,0.72)"
+                } else {
+                    "#191A20"
+                },
+                if glass {
+                    "rgba(20,22,32,0.70)"
+                } else {
+                    "#15161B"
+                },
+                if glass {
+                    "rgba(28,31,44,0.78)"
+                } else {
+                    "#1B1C22"
+                },
+                if glass {
+                    "rgba(255,255,255,0.13)"
+                } else {
+                    "rgba(255,255,255,0.08)"
+                },
+                "#F3F4F6",
+                "#9CA3AF",
+                "#8B9CFF",
+            ),
+        };
+        let glass_blur = if glass {
+            "backdrop-filter: blur(18px) saturate(165%); -webkit-backdrop-filter: blur(18px) saturate(165%);"
+        } else {
+            ""
+        };
         let is_light = matches!(config.appearance.theme_mode, ThemeMode::MustCoral);
         let chevron_stroke = if is_light { "%2318181b" } else { "%239ca3af" };
 
@@ -1374,15 +1444,31 @@ impl InternalPagesRenderer {
   }}
   .card {{
     background: var(--card); border: 1px solid var(--border);
-    border-radius: 14px; padding: 18px 20px; margin-bottom: 14px;
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16);
+    {glass_blur}
+    border-radius: 18px; padding: 20px 22px; margin-bottom: 16px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.10);
     transition: border-color 150ms ease, transform 150ms ease;
   }}
   .b-card {{
     background: var(--card); border: 1px solid var(--border);
-    border-radius: 14px; overflow: hidden; margin-bottom: 16px;
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.16);
+    {glass_blur}
+    border-radius: 18px; overflow: hidden; margin-bottom: 16px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.10);
   }}
+  .adv-details {{
+    border-top: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.02);
+  }}
+  .adv-details summary {{
+    cursor: pointer; list-style: none; padding: 12px 18px;
+    font-size: 0.84em; font-weight: 600; color: var(--muted);
+    display: flex; align-items: center; justify-content: space-between;
+    user-select: none; transition: color 130ms ease, background-color 130ms ease;
+  }}
+  .adv-details summary:hover {{ color: var(--text); background: rgba(139, 156, 255, 0.06); }}
+  .adv-details[open] summary {{ color: var(--accent); border-bottom: 1px solid var(--border); }}
+  .adv-details summary::after {{ content: "▾"; font-size: 0.9em; }}
+  .adv-details[open] summary::after {{ content: "▴"; }}
   .b-row {{
     display: flex; align-items: center; justify-content: space-between; gap: 16px;
     padding: 13px 18px; border-bottom: 1px solid var(--border);
@@ -1516,6 +1602,7 @@ impl InternalPagesRenderer {
             accent = accent,
             chevron = chevron_stroke,
             font = config.appearance.font_size_px,
+            glass_blur = glass_blur,
             motion_css = motion_css,
         )
     }
@@ -2440,12 +2527,13 @@ impl InternalPagesRenderer {
   {styles}
   <style>
     :root {{ --accent: #7B8CFF; }}
-    body {{ background: #131418; color: #F3F4F6; }}
+    body {{ background: var(--bg); color: var(--text); background-attachment: fixed; }}
     .settings-shell {{
       display: grid; grid-template-columns: 244px 1fr; min-height: 100vh;
     }}
     .settings-nav {{
-      background: #16171C; border-right: 1px solid rgba(255,255,255,0.065);
+      background: var(--card); border-right: 1px solid var(--border);
+      backdrop-filter: blur(20px) saturate(165%); -webkit-backdrop-filter: blur(20px) saturate(165%);
       padding: 18px 12px; display: flex; flex-direction: column; gap: 3px;
       position: sticky; top: 0; height: 100vh; overflow-y: auto;
     }}
@@ -2494,8 +2582,9 @@ impl InternalPagesRenderer {
     }}
     .sec-title:first-child {{ margin-top: 0; }}
     .b-card {{
-      background: #191A20; border: 1px solid rgba(255,255,255,0.07);
-      border-radius: 12px; overflow: hidden; margin-bottom: 14px;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 18px; overflow: hidden; margin-bottom: 14px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255,255,255,0.10);
     }}
     .b-row {{
       display: flex; align-items: center; justify-content: space-between; gap: 18px;
@@ -2801,22 +2890,25 @@ impl InternalPagesRenderer {
               <div class="row-main"><span class="row-ico">{ico_dl}</span><div><div class="label">Conferma manuale Torrent / Magnet</div><div class="desc">Blocca sempre l'avvio automatico dei collegamenti P2P.</div></div></div>
               {sw_dl_p2p}
             </div>
-            <div class="b-row">
-              <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella Video</div><div class="desc">Vuoto = usa cartella predefinita ({dl_dir}).</div></div></div>
-              <input type="text" value="{dl_video_dir}" placeholder="Predefinita" onchange="applySetting('downloads.video_dir', this.value)" />
-            </div>
-            <div class="b-row">
-              <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella Musica / Audio</div><div class="desc">Vuoto = usa cartella predefinita.</div></div></div>
-              <input type="text" value="{dl_music_dir}" placeholder="Predefinita" onchange="applySetting('downloads.music_dir', this.value)" />
-            </div>
-            <div class="b-row">
-              <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella Immagini</div><div class="desc">Vuoto = usa cartella predefinita.</div></div></div>
-              <input type="text" value="{dl_images_dir}" placeholder="Predefinita" onchange="applySetting('downloads.images_dir', this.value)" />
-            </div>
-            <div class="b-row">
-              <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella File Generici</div><div class="desc">Vuoto = usa cartella predefinita.</div></div></div>
-              <input type="text" value="{dl_files_dir}" placeholder="Predefinita" onchange="applySetting('downloads.files_dir', this.value)" />
-            </div>
+            <details class="adv-details">
+              <summary>Cartelle personalizzate per categoria</summary>
+              <div class="b-row">
+                <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella Video</div><div class="desc">Vuoto = usa cartella predefinita ({dl_dir}).</div></div></div>
+                <input type="text" value="{dl_video_dir}" placeholder="Predefinita" onchange="applySetting('downloads.video_dir', this.value)" />
+              </div>
+              <div class="b-row">
+                <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella Musica / Audio</div><div class="desc">Vuoto = usa cartella predefinita.</div></div></div>
+                <input type="text" value="{dl_music_dir}" placeholder="Predefinita" onchange="applySetting('downloads.music_dir', this.value)" />
+              </div>
+              <div class="b-row">
+                <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella Immagini</div><div class="desc">Vuoto = usa cartella predefinita.</div></div></div>
+                <input type="text" value="{dl_images_dir}" placeholder="Predefinita" onchange="applySetting('downloads.images_dir', this.value)" />
+              </div>
+              <div class="b-row">
+                <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella File Generici</div><div class="desc">Vuoto = usa cartella predefinita.</div></div></div>
+                <input type="text" value="{dl_files_dir}" placeholder="Predefinita" onchange="applySetting('downloads.files_dir', this.value)" />
+              </div>
+            </details>
           </div>
           <div class="sec-title">Sblocco Tasto Destro (Smart ContextMenu)</div>
           <div class="b-card">
@@ -3025,37 +3117,40 @@ impl InternalPagesRenderer {
               </select>
             </div>
             <div class="b-row">
-              <div><div class="label">Solo HTTPS</div><div class="desc">Aggiorna automaticamente HTTP a HTTPS cifrato.</div></div>
-              {sw_https}
-            </div>
-            <div class="b-row">
-              <div><div class="label">Anti-Fingerprinting</div><div class="desc">Protegge Canvas, WebGL, SpeechSynthesis e MediaDevices.</div></div>
-              {sw_afp}
-            </div>
-            <div class="b-row">
-              <div><div class="label">Normalizza User-Agent</div><div class="desc">Maschera distro e dettagli OS dietro profilo standard.</div></div>
-              {sw_ua}
-            </div>
-            <div class="b-row">
-              <div><div class="label">Scudo AudioContext</div><div class="desc">Neutralizza fingerprinting basato su audio muto.</div></div>
-              {sw_aud}
-            </div>
-            <div class="b-row">
               <div><div class="label">Blocca cookie di terze parti</div><div class="desc">Isolamento completo dei cookie per sito.</div></div>
               {sw_ck}
-            </div>
-            <div class="b-row">
-              <div><div class="label">Protezione leak IP WebRTC</div><div class="desc">Forza relay ICE evitando l'esposizione dell'IP locale.</div></div>
-              {sw_wrtc}
             </div>
             <div class="b-row">
               <div><div class="label">Cancella dati alla chiusura</div><div class="desc">Svuota cache, cookie, cronologia e dati dei siti alla chiusura.</div></div>
               {sw_clr}
             </div>
             <div class="b-row">
-              <div><div class="label">Blocco automatico Cassaforte (minuti)</div><div class="desc">Azzera la chiave in RAM dopo inattivit&agrave;.</div></div>
-              <input type="number" min="1" max="120" value="{vault_lock_min}" onchange="applySetting('vault.auto_lock_minutes', this.value)" />
+              <div><div class="label">Solo HTTPS</div><div class="desc">Aggiorna automaticamente HTTP a HTTPS cifrato.</div></div>
+              {sw_https}
             </div>
+            <details class="adv-details">
+              <summary>Protezioni avanzate (Anti-Fingerprinting &amp; WebRTC)</summary>
+              <div class="b-row">
+                <div><div class="label">Anti-Fingerprinting</div><div class="desc">Protegge Canvas, WebGL, SpeechSynthesis e MediaDevices.</div></div>
+                {sw_afp}
+              </div>
+              <div class="b-row">
+                <div><div class="label">Normalizza User-Agent</div><div class="desc">Maschera distro e dettagli OS dietro profilo standard.</div></div>
+                {sw_ua}
+              </div>
+              <div class="b-row">
+                <div><div class="label">Scudo AudioContext</div><div class="desc">Neutralizza fingerprinting basato su audio muto.</div></div>
+                {sw_aud}
+              </div>
+              <div class="b-row">
+                <div><div class="label">Protezione leak IP WebRTC</div><div class="desc">Forza relay ICE evitando l'esposizione dell'IP locale.</div></div>
+                {sw_wrtc}
+              </div>
+              <div class="b-row">
+                <div><div class="label">Blocco automatico Cassaforte (minuti)</div><div class="desc">Azzera la chiave in RAM dopo inattivit&agrave;.</div></div>
+                <input type="number" min="1" max="120" value="{vault_lock_min}" onchange="applySetting('vault.auto_lock_minutes', this.value)" />
+              </div>
+            </details>
             <div class="b-row">
               <div><div class="label">Portabilit&agrave; Dati GDPR (Art. 20)</div><div class="desc">Esporta segnalibri, cronologia e preferenze in JSON, HTML e CSV nella cartella Download.</div></div>
               <a class="btn btn-primary" href="panda://action/gdpr-export">Esporta Dati</a>
@@ -3084,28 +3179,39 @@ impl InternalPagesRenderer {
 
         <section id="sec-sistema" class="{s_sys}">
           <div class="panel-head"><h1>{ico_cpu} Sistema</h1><p>Prestazioni, profili, estensioni e WebApp native.</p></div>
-          <div class="sec-title">Prestazioni &amp; Memoria</div>
+          <div class="sec-title">Prestazioni &amp; Gestione RAM Automatica</div>
           <div class="b-card">
             <div class="b-row">
-              <div><div class="label">Risparmio RAM</div><div class="desc">Sospensione schede inattive, budget memoria e compattazione heap.</div></div>
+              <div><div class="label">Profilo memoria</div><div class="desc">Adatta sospensione automatica e consumo RAM alle tue abitudini (le schede con audio o moduli aperti non vengono mai chiuse).</div></div>
+              <select aria-label="Profilo memoria RAM" onchange="applySetting('performance.ram_profile', this.value)">
+                <option value="low_ram" {rp_low}>Risparmio RAM (max 6 schede, 5 min)</option>
+                <option value="balanced" {rp_bal}>Bilanciato — Consigliato (max 12 schede, 15 min)</option>
+                <option value="performance" {rp_perf}>Prestazioni (max 25 schede, 45 min)</option>
+              </select>
+            </div>
+            <div class="b-row">
+              <div><div class="label">Accelerazione Hardware (GPU)</div><div class="desc">Migliora fluidit&agrave; video (YouTube) e animazioni Liquid Glass.</div></div>
+              {sw_hw_accel}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Ottimizzazione Pagine &amp; Rete</div><div class="desc">Lazy-loading, decoding asincrono e filtri AdBlock nativi.</div></div>
               <span class="pill">AUTOMATICO &bull; ATTIVO</span>
             </div>
-            <div class="b-row">
-              <div><div class="label">Ottimizzazione Pagine &amp; Rete</div><div class="desc">DNS prefetch, lazy-loading e filtri AdBlock.</div></div>
-              <span class="pill">AUTOMATICO &bull; ATTIVO</span>
-            </div>
-            <div class="b-row">
-              <div><div class="label">Schede attive massime</div><div class="desc">Oltre questa soglia il browser sospende automaticamente le schede meno recenti.</div></div>
-              <input type="number" min="1" max="100" value="{max_tabs}" onchange="applySetting('performance.max_active_tabs', this.value)" />
-            </div>
-            <div class="b-row">
-              <div><div class="label">Timeout sospensione (minuti)</div><div class="desc">Inattivit&agrave; prima del congelamento schede.</div></div>
-              <input type="number" min="1" max="120" value="{susp_min}" onchange="applySetting('performance.suspension_timeout', this.value)" />
-            </div>
-            <div class="b-row">
-              <div><div class="label">Limite RAM per scheda (MB)</div><div class="desc">Budget massimo per prevenire picchi.</div></div>
-              <input type="number" min="64" max="2048" step="32" value="{max_ram}" onchange="applySetting('performance.max_ram_mb', this.value)" />
-            </div>
+            <details class="adv-details">
+              <summary>Opzioni avanzate memoria</summary>
+              <div class="b-row">
+                <div><div class="label">Schede attive massime</div><div class="desc">Oltre questa soglia sospende le schede meno recenti.</div></div>
+                <input type="number" min="1" max="100" value="{max_tabs}" onchange="applySetting('performance.max_active_tabs', this.value)" />
+              </div>
+              <div class="b-row">
+                <div><div class="label">Timeout sospensione (minuti)</div><div class="desc">Inattivit&agrave; prima del congelamento schede.</div></div>
+                <input type="number" min="1" max="120" value="{susp_min}" onchange="applySetting('performance.suspension_timeout', this.value)" />
+              </div>
+              <div class="b-row">
+                <div><div class="label">Limite RAM per scheda (MB)</div><div class="desc">Budget massimo per prevenire picchi.</div></div>
+                <input type="number" min="64" max="2048" step="32" value="{max_ram}" onchange="applySetting('performance.max_ram_mb', this.value)" />
+              </div>
+            </details>
           </div>
 
           <div class="sec-title">Profili, Estensioni &amp; WebApp</div>
@@ -3339,6 +3445,15 @@ impl InternalPagesRenderer {
             susp_min = config.performance.tab_suspension_timeout_minutes,
             max_ram = config.performance.max_ram_mb_per_tab,
             max_tabs = config.performance.max_active_tabs,
+            rp_low = sel(config.performance.max_active_tabs <= 6),
+            rp_bal =
+                sel(config.performance.max_active_tabs > 6
+                    && config.performance.max_active_tabs <= 18),
+            rp_perf = sel(config.performance.max_active_tabs > 18),
+            sw_hw_accel = Self::toggle_switch(
+                config.performance.hardware_acceleration,
+                "applySetting('performance.hardware_acceleration', this.checked)"
+            ),
             l_it = sel(config.general.language == "it"),
             l_en = sel(config.general.language == "en"),
             sw_news = Self::toggle_switch(

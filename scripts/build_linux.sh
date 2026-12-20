@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DIST_DIR="${SOURCE_DIR}/dist"
-VERSION="1.1.4"
+VERSION="1.1.5"
 PKG_NAME="ilpanda-linux-x86_64-v${VERSION}"
 TARGET_DIR="${DIST_DIR}/${PKG_NAME}"
 

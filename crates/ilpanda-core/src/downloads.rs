@@ -1229,8 +1229,8 @@ impl DownloadManager {
                 });
             }
 
-            if supports_ranges && content_len.unwrap_or(0) >= 1_048_576 {
-                let total = content_len.unwrap();
+            if let (true, Some(total)) = (supports_ranges, content_len.filter(|&n| n >= 1_048_576))
+            {
                 let ranges = plan_byte_ranges(total, conns);
                 mgr.update_item(&id_c, |it| {
                     it.detail_note = format!("Download parallelo ({} segmenti HTTP)", ranges.len());
@@ -1452,7 +1452,10 @@ impl DownloadManager {
             sha256_hex: None,
             mime_type: Some("application/x-bittorrent".to_string()),
         };
-        self.items.write().unwrap().insert(0, item);
+        self.items
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(0, item);
 
         let mgr = self.clone();
         let id_c = id.clone();

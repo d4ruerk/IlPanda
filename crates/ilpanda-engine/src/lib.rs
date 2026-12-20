@@ -59,6 +59,10 @@ pub struct MustTab {
     pub favicon_url: Option<String>,
     pub space_id: String,
     pub is_pinned: bool,
+    #[serde(default)]
+    pub is_playing_audio: bool,
+    #[serde(default)]
+    pub has_unsaved_form: bool,
     pub container_id: String,
     pub tab_group: Option<String>,
     #[serde(skip, default = "default_tab_state")]
@@ -90,11 +94,19 @@ impl MustTab {
             favicon_url: None,
             space_id: space,
             is_pinned: false,
+            is_playing_audio: false,
+            has_unsaved_form: false,
             container_id,
             tab_group: None,
             state: TabState::Active,
             estimated_memory_kb: 24 * 1024,
         }
+    }
+
+    /// Returns true if automatic RAM suspension must protect this tab (pinned, playing audio/video,
+    /// or holding unsaved form edits).
+    pub fn is_protected_from_suspension(&self) -> bool {
+        self.is_pinned || self.is_playing_audio || self.has_unsaved_form
     }
 }
 
@@ -981,9 +993,16 @@ impl MustEngine {
 
     /// Automatic Page Accelerator & RAM Minimizer script (runs at document_end on http/https pages).
     /// Non-blocking single idle sweep (zero forced reflows, zero MutationObserver) that sets lazy-loading
-    /// and async decoding, plus lightweight passive DNS prefetch on link hover.
+    /// and async decoding, plus optional passive DNS prefetch on link hover when Zero-Egress is off.
     pub fn generate_page_accelerator_script() -> &'static str {
-        r#"(function() {
+        Self::generate_page_accelerator_script_with_prefetch(false)
+    }
+
+    pub fn generate_page_accelerator_script_with_prefetch(
+        allow_dns_prefetch: bool,
+    ) -> &'static str {
+        if allow_dns_prefetch {
+            r#"(function() {
   if (window.__mustPageAccel) return;
   window.__mustPageAccel = true;
 
@@ -993,12 +1012,8 @@ impl MustEngine {
       var len = Math.min(list.length, 200);
       for (var i = 0; i < len; i++) {
         var el = list[i];
-        if (i >= 3 && !el.hasAttribute('loading')) {
-          el.setAttribute('loading', 'lazy');
-        }
-        if (el.tagName === 'IMG' && !el.hasAttribute('decoding')) {
-          el.setAttribute('decoding', 'async');
-        }
+        if (i >= 3 && !el.hasAttribute('loading')) el.setAttribute('loading', 'lazy');
+        if (el.tagName === 'IMG' && !el.hasAttribute('decoding')) el.setAttribute('decoding', 'async');
       }
     } catch (_) {}
   }
@@ -1035,6 +1050,31 @@ impl MustEngine {
     }, { passive: true });
   } catch (_) {}
 })();"#
+        } else {
+            r#"(function() {
+  if (window.__mustPageAccel) return;
+  window.__mustPageAccel = true;
+
+  function sweepIdle() {
+    try {
+      var list = document.querySelectorAll('img, iframe');
+      var len = Math.min(list.length, 200);
+      for (var i = 0; i < len; i++) {
+        var el = list[i];
+        if (i >= 3 && !el.hasAttribute('loading')) el.setAttribute('loading', 'lazy');
+        if (el.tagName === 'IMG' && !el.hasAttribute('decoding')) el.setAttribute('decoding', 'async');
+      }
+    } catch (_) {}
+  }
+
+  var schedule = window.requestIdleCallback || function(cb) { return setTimeout(cb, 0); };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function() { schedule(sweepIdle); }, { once: true });
+  } else {
+    schedule(sweepIdle);
+  }
+})();"#
+        }
     }
 
     /// Improved Adaptive Night Mode script:
@@ -1141,13 +1181,30 @@ impl MustEngine {
     } catch (_) {}
   }
 
+  function bindThemeObserver() {
+    try {
+      var root = document.documentElement;
+      if (!root || !window.MutationObserver) return;
+      var timer = null;
+      var obs = new MutationObserver(function() {
+        if (timer) return;
+        timer = setTimeout(function() { timer = null; evaluateAndApply(); }, 250);
+      });
+      var opts = { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-mode', 'data-bs-theme', 'dark'] };
+      obs.observe(root, opts);
+      if (document.body) obs.observe(document.body, opts);
+    } catch (_) {}
+  }
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function() {
       evaluateAndApply();
+      bindThemeObserver();
       setTimeout(evaluateAndApply, 900);
     }, { once: true });
   } else {
     evaluateAndApply();
+    bindThemeObserver();
     setTimeout(evaluateAndApply, 900);
   }
 })();"#
@@ -2048,7 +2105,12 @@ impl MustEngine {
     }});
 
     let hoverTimer = null;
+    let posRaf = 0;
     const position = () => {{
+      if (document.fullscreenElement || document.webkitFullscreenElement) {{
+        host.style.opacity = "0";
+        return;
+      }}
       const r = video.getBoundingClientRect();
       if (r.width < 160 || r.height < 90 || r.bottom < 0 || r.top > window.innerHeight) {{
         host.style.opacity = "0";
@@ -2057,9 +2119,17 @@ impl MustEngine {
       host.style.top = Math.max(8, r.top + 8) + "px";
       host.style.left = Math.max(8, Math.min(window.innerWidth - 240, r.right - 220)) + "px";
     }};
+    const schedulePos = () => {{
+      if (posRaf) return;
+      posRaf = requestAnimationFrame(() => {{ posRaf = 0; position(); }});
+    }};
     const show = () => {{
+      if (document.fullscreenElement || document.webkitFullscreenElement) {{
+        host.style.opacity = "0";
+        return;
+      }}
       updateDownloadState();
-      position();
+      schedulePos();
       host.style.opacity = "1";
       clearTimeout(hoverTimer);
       hoverTimer = setTimeout(() => {{
@@ -2070,7 +2140,16 @@ impl MustEngine {
     }};
     video.addEventListener("mousemove", show, {{ passive: true }});
     video.addEventListener("mouseenter", show, {{ passive: true }});
+    video.addEventListener("mouseleave", () => {{
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(() => {{
+        if (!speedPanel.classList.contains("open") && !volPanel.classList.contains("open") && !ccPanel.classList.contains("open")) {{
+          host.style.opacity = "0";
+        }}
+      }}, 900);
+    }}, {{ passive: true }});
     host.addEventListener("mousemove", show, {{ passive: true }});
+    document.addEventListener("fullscreenchange", schedulePos, {{ passive: true }});
     video.addEventListener("keydown", (ev) => {{
       if (ev.key === "[") setRate(globalSpeed - 0.25);
       else if (ev.key === "]") setRate(globalSpeed + 0.25);
@@ -2081,8 +2160,8 @@ impl MustEngine {
     attached.set(video, host);
     setRate(globalSpeed);
     updateDownloadState();
-    window.addEventListener("scroll", position, {{ passive: true }});
-    window.addEventListener("resize", position, {{ passive: true }});
+    window.addEventListener("scroll", schedulePos, {{ passive: true }});
+    window.addEventListener("resize", schedulePos, {{ passive: true }});
   }}
 
   function scan() {{
@@ -2556,7 +2635,7 @@ impl MustMemoryManager {
         let now = Instant::now();
 
         for idx in 0..tabs.len() {
-            if tabs[idx].is_pinned {
+            if tabs[idx].is_protected_from_suspension() {
                 continue;
             }
             if let TabState::Inactive { last_interaction } = tabs[idx].state {
@@ -2570,7 +2649,9 @@ impl MustMemoryManager {
         // Enforce active-tab cap (default 15): keep newest interactions alive, suspend oldest inactive ones
         let mut live_non_pinned: usize = tabs
             .iter()
-            .filter(|t| !t.is_pinned && !matches!(t.state, TabState::Suspended { .. }))
+            .filter(|t| {
+                !t.is_protected_from_suspension() && !matches!(t.state, TabState::Suspended { .. })
+            })
             .count();
 
         if live_non_pinned > self.max_active_tabs {
@@ -2578,7 +2659,7 @@ impl MustMemoryManager {
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, t)| {
-                    if !t.is_pinned {
+                    if !t.is_protected_from_suspension() {
                         if let TabState::Inactive { last_interaction } = t.state {
                             return Some((idx, last_interaction));
                         }
@@ -2598,14 +2679,14 @@ impl MustMemoryManager {
             }
         }
 
-        // Secondary budget enforcement: suspend oldest inactive non-pinned tabs if total RAM exceeds budget
+        // Secondary budget enforcement: suspend oldest inactive non-protected tabs if total RAM exceeds budget
         let mut total_kb: usize = tabs.iter().map(|t| t.estimated_memory_kb).sum();
         if total_kb > self.max_total_ram_kb {
             let mut candidates: Vec<(usize, Instant)> = tabs
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, t)| {
-                    if !t.is_pinned {
+                    if !t.is_protected_from_suspension() {
                         if let TabState::Inactive { last_interaction } = t.state {
                             return Some((idx, last_interaction));
                         }

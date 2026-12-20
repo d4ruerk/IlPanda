@@ -351,6 +351,7 @@ struct InjectionPlan {
     ctx_js: Option<String>,
     smart_dark: bool,
     liquid_glass: bool,
+    allow_dns_prefetch: bool,
     is_store_detail: bool,
     prefetch_host: Option<String>,
     ext_css: Vec<String>,
@@ -1490,7 +1491,7 @@ impl GuiRunner {
         if !g_set_prgname.is_null() {
             let fn_prgname: unsafe extern "C" fn(*const c_char) =
                 std::mem::transmute(g_set_prgname);
-            let c_id = CString::new(APP_ID).unwrap();
+            let c_id = safe_cstr(APP_ID);
             fn_prgname(c_id.as_ptr());
         }
 
@@ -1732,10 +1733,10 @@ impl GuiRunner {
         }
         Self::set_shell_handle(|h| h.window = window);
 
-        let c_title = CString::new(title).unwrap_or_else(|_| CString::new("IlPanda").unwrap());
+        let c_title = safe_cstr(title);
         (gtk.gtk_window_set_title)(window, c_title.as_ptr());
         (gtk.gtk_window_set_default_size)(window, 1340, 860);
-        let c_id = CString::new(APP_ID).unwrap();
+        let c_id = safe_cstr(APP_ID);
         (gtk.gtk_window_set_wmclass)(
             window,
             c_id.as_ptr(),
@@ -2747,7 +2748,7 @@ impl GuiRunner {
         (gtk.gtk_label_set_xalign)(z_lbl, 0.0);
         let btn_z_out = Self::make_sym_btn(&gtk, "zoom-out-symbolic", "Riduci zoom");
         let z_pct_text = format!("{}%", config.appearance.page_zoom_percent);
-        let c_zpct = CString::new(z_pct_text).unwrap();
+        let c_zpct = safe_cstr(&z_pct_text);
         let zoom_val_lbl = (gtk.gtk_label_new)(c_zpct.as_ptr());
         let zv_ctx = (gtk.gtk_widget_get_style_context)(zoom_val_lbl);
         if !zv_ctx.is_null() {
@@ -3439,7 +3440,7 @@ impl GuiRunner {
     }
 
     unsafe fn make_sym_btn(gtk: &GtkSymbols, icon_name: &str, tooltip: &str) -> *mut c_void {
-        let c_ico = CString::new(icon_name).unwrap();
+        let c_ico = safe_cstr(icon_name);
         let btn = (gtk.gtk_button_new_from_icon_name)(c_ico.as_ptr(), 1);
         let ctx = (gtk.gtk_widget_get_style_context)(btn);
         if !ctx.is_null() {
@@ -3456,7 +3457,7 @@ impl GuiRunner {
         icon_name: &str,
         tooltip: &str,
     ) -> *mut c_void {
-        let c_ico = CString::new(icon_name).unwrap();
+        let c_ico = safe_cstr(icon_name);
         let btn = (gtk.gtk_button_new_from_icon_name)(c_ico.as_ptr(), 1);
         let ctx = (gtk.gtk_widget_get_style_context)(btn);
         if !ctx.is_null() {
@@ -3480,9 +3481,9 @@ impl GuiRunner {
     ) -> (*mut c_void, *mut c_void) {
         let btn = (gtk.gtk_button_new)();
         let hbox = (gtk.gtk_box_new)(0, 7);
-        let c_ico = CString::new(icon_name).unwrap();
+        let c_ico = safe_cstr(icon_name);
         let img = (gtk.gtk_image_new_from_icon_name)(c_ico.as_ptr(), 1);
-        let c_lbl = CString::new(label_text).unwrap_or_else(|_| CString::new("Item").unwrap());
+        let c_lbl = safe_cstr(label_text);
         let lbl = (gtk.gtk_label_new)(c_lbl.as_ptr());
         (gtk.gtk_label_set_xalign)(lbl, 0.0);
         (gtk.gtk_box_pack_start)(hbox, img, 0, 0, 0);
@@ -3520,9 +3521,9 @@ impl GuiRunner {
     ) -> *mut c_void {
         let btn = (gtk.gtk_button_new)();
         let hbox = (gtk.gtk_box_new)(0, 9);
-        let c_ico = CString::new(icon_name).unwrap();
+        let c_ico = safe_cstr(icon_name);
         let img = (gtk.gtk_image_new_from_icon_name)(c_ico.as_ptr(), 1);
-        let c_lbl = CString::new(label_text).unwrap_or_else(|_| CString::new("Menu").unwrap());
+        let c_lbl = safe_cstr(label_text);
         let lbl = (gtk.gtk_label_new)(c_lbl.as_ptr());
         (gtk.gtk_label_set_xalign)(lbl, 0.0);
         (gtk.gtk_box_pack_start)(hbox, img, 0, 0, 0);
@@ -3549,7 +3550,7 @@ impl GuiRunner {
     }
 
     unsafe fn make_seg_btn(gtk: &GtkSymbols, label_text: &str, active: bool) -> *mut c_void {
-        let c_lbl = CString::new(label_text).unwrap();
+        let c_lbl = safe_cstr(label_text);
         let btn = (gtk.gtk_button_new_with_label)(c_lbl.as_ptr());
         let ctx = (gtk.gtk_widget_get_style_context)(btn);
         if !ctx.is_null() {
@@ -3594,7 +3595,7 @@ impl GuiRunner {
             guard.as_ref()?.gtk
         };
         let win = Self::shell_handles().window;
-        let c_title = CString::new(title).unwrap_or_else(|_| CString::new("IlPanda").unwrap());
+        let c_title = safe_cstr(title);
         let dlg = (gtk.gtk_dialog_new_with_buttons)(
             c_title.as_ptr(),
             win,
@@ -3644,7 +3645,7 @@ impl GuiRunner {
             }
         };
         let win = Self::shell_handles().window;
-        let c_title = CString::new(title).unwrap_or_else(|_| CString::new("IlPanda").unwrap());
+        let c_title = safe_cstr(title);
         let dlg = (gtk.gtk_dialog_new_with_buttons)(
             c_title.as_ptr(),
             win,
@@ -4273,6 +4274,7 @@ impl GuiRunner {
                 ctx_js: None,
                 smart_dark: false,
                 liquid_glass: false,
+                allow_dns_prefetch: false,
                 is_store_detail: false,
                 prefetch_host: None,
                 ext_css: Vec::new(),
@@ -4412,6 +4414,7 @@ impl GuiRunner {
             ctx_js,
             smart_dark: is_web && smart_dark,
             liquid_glass: is_web && liquid_glass,
+            allow_dns_prefetch: is_web && !session.config.privacy.zero_telemetry,
             is_store_detail: is_web && is_store_detail,
             prefetch_host,
             ext_css: ext_bundle.css,
@@ -4461,7 +4464,7 @@ impl GuiRunner {
             webkit.add_user_script(webview, &perm_js, true, false);
             webkit.add_user_script(
                 webview,
-                MustEngine::generate_page_accelerator_script(),
+                MustEngine::generate_page_accelerator_script_with_prefetch(plan.allow_dns_prefetch),
                 true,
                 true,
             );
@@ -4757,6 +4760,14 @@ document.body&&document.body.appendChild(b);
         js_result: *mut c_void,
         user_data: *mut c_void,
     ) {
+        if !is_webview_live(user_data)
+            && !Self::shell_handles()
+                .webview
+                .map(|w| is_webview_live(w.as_raw()))
+                .unwrap_or(false)
+        {
+            return;
+        }
         let webkit = {
             let guard = lock_session();
             match guard.as_ref().and_then(|s| s.webkit.clone()) {
@@ -4764,8 +4775,11 @@ document.body&&document.body.appendChild(b);
                 None => return,
             }
         };
-        let Some(wv) = WebViewHandle::from_raw(user_data).or_else(|| Self::shell_handles().webview)
-        else {
+        let Some(wv) = (if is_webview_live(user_data) {
+            WebViewHandle::from_raw(user_data)
+        } else {
+            Self::shell_handles().webview
+        }) else {
             return;
         };
         let cur_uri = webkit.current_uri(wv).unwrap_or_default();
@@ -4915,16 +4929,31 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         js_result: *mut c_void,
         user_data: *mut c_void,
     ) {
+        if !is_webview_live(user_data)
+            && !Self::shell_handles()
+                .webview
+                .map(|w| is_webview_live(w.as_raw()))
+                .unwrap_or(false)
+        {
+            return;
+        }
         let (webkit, downloads, dl_dir, dl_enabled) = {
             let guard = lock_session();
             match guard.as_ref() {
                 Some(s) => match s.webkit.clone() {
-                    Some(wk) => (
-                        wk,
-                        s.downloads.clone(),
-                        PathBuf::from(&s.config.general.download_dir),
-                        s.config.media.download_enabled,
-                    ),
+                    Some(wk) => {
+                        let video_dir = if !s.config.downloads.video_dir.trim().is_empty() {
+                            PathBuf::from(s.config.downloads.video_dir.trim())
+                        } else {
+                            PathBuf::from(&s.config.general.download_dir)
+                        };
+                        (
+                            wk,
+                            s.downloads.clone(),
+                            video_dir,
+                            s.config.media.download_enabled,
+                        )
+                    }
                     None => return,
                 },
                 None => return,
@@ -4932,6 +4961,17 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         };
         if !dl_enabled {
             return;
+        }
+        let wv_opt = if is_webview_live(user_data) {
+            WebViewHandle::from_raw(user_data)
+        } else {
+            Self::shell_handles().webview
+        };
+        if let Some(wv) = wv_opt {
+            let cur_uri = webkit.current_uri(wv).unwrap_or_default();
+            if !(cur_uri.starts_with("http://") || cur_uri.starts_with("https://")) {
+                return;
+            }
         }
         let Some(raw_json) = webkit.runtime().extract_js_result_string(js_result) else {
             return;
@@ -4945,10 +4985,36 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         let Some(video_url) = payload["url"].as_str().map(str::trim) else {
             return;
         };
-        if !(video_url.starts_with("http://") || video_url.starts_with("https://"))
-            || is_dangerous_download_url(video_url)
-        {
+        if is_dangerous_download_url(video_url) {
             return;
+        }
+        let Ok(parsed_url) = url::Url::parse(video_url) else {
+            return;
+        };
+        if !matches!(parsed_url.scheme(), "http" | "https") {
+            return;
+        }
+        // SSRF guard: reject loopback, private, and link-local destinations from media IPC
+        if let Some(host) = parsed_url.host_str() {
+            let hl = host.trim_matches(['[', ']']).to_ascii_lowercase();
+            let is_local_name =
+                hl == "localhost" || hl.ends_with(".localhost") || hl.ends_with(".local");
+            let is_private_ip = hl
+                .parse::<std::net::IpAddr>()
+                .map(|ip| match ip {
+                    std::net::IpAddr::V4(v4) => {
+                        v4.is_loopback()
+                            || v4.is_private()
+                            || v4.is_link_local()
+                            || v4.is_unspecified()
+                    }
+                    std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+                })
+                .unwrap_or(false);
+            if is_local_name || is_private_ip {
+                eprintln!("🛡️ Security Block: Blocked private/local media download target");
+                return;
+            }
         }
         let confirmed = Self::confirm_dialog(
             "Scarica Video",
@@ -4960,7 +5026,6 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         if !confirmed {
             return;
         }
-        let wv_opt = WebViewHandle::from_raw(user_data).or_else(|| Self::shell_handles().webview);
         let started_native = wv_opt
             .map(|wv| webkit.download_uri(wv, video_url))
             .unwrap_or(false);
@@ -5499,8 +5564,11 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                     };
                     if session.config.apply_setting(&key, &val) {
                         if key == "appearance.smart_dark_mode"
+                            || key == "appearance.liquid_glass_enabled"
+                            || key == "appearance.chrome_color_mode"
                             || key.starts_with("privacy.")
                             || key.starts_with("media.")
+                            || key.starts_with("performance.")
                         {
                             Self::invalidate_all_injections(session);
                         }
@@ -5669,10 +5737,9 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                     }
                 };
                 unsafe {
-                    let title =
-                        CString::new("Installa estensione Chrome (.crx) o Firefox (.xpi)").unwrap();
-                    let cancel = CString::new("Annulla").unwrap();
-                    let open = CString::new("Installa").unwrap();
+                    let title = safe_cstr("Installa estensione Chrome (.crx) o Firefox (.xpi)");
+                    let cancel = safe_cstr("Annulla");
+                    let open = safe_cstr("Installa");
                     let dialog = (gtk.gtk_file_chooser_dialog_new)(
                         title.as_ptr(),
                         win,
@@ -5684,8 +5751,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                         ptr::null(),
                     );
                     let filter = (gtk.gtk_file_filter_new)();
-                    let f_name =
-                        CString::new("Estensioni Chrome & Firefox (*.crx, *.xpi)").unwrap();
+                    let f_name = safe_cstr("Estensioni Chrome & Firefox (*.crx, *.xpi)");
                     (gtk.gtk_file_filter_set_name)(filter, f_name.as_ptr());
                     (gtk.gtk_file_filter_add_pattern)(filter, b"*.crx\0".as_ptr() as *const c_char);
                     (gtk.gtk_file_filter_add_pattern)(filter, b"*.xpi\0".as_ptr() as *const c_char);
@@ -6510,9 +6576,9 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                     }
                 };
                 unsafe {
-                    let title = CString::new("Apri file Torrent (.torrent)").unwrap();
-                    let cancel = CString::new("Annulla").unwrap();
-                    let open = CString::new("Avvia download").unwrap();
+                    let title = safe_cstr("Apri file Torrent (.torrent)");
+                    let cancel = safe_cstr("Annulla");
+                    let open = safe_cstr("Avvia download");
                     let dialog = (gtk.gtk_file_chooser_dialog_new)(
                         title.as_ptr(),
                         win,
@@ -6524,7 +6590,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                         ptr::null(),
                     );
                     let filter = (gtk.gtk_file_filter_new)();
-                    let f_name = CString::new("File BitTorrent (*.torrent)").unwrap();
+                    let f_name = safe_cstr("File BitTorrent (*.torrent)");
                     (gtk.gtk_file_filter_set_name)(filter, f_name.as_ptr());
                     (gtk.gtk_file_filter_add_pattern)(
                         filter,
@@ -8649,8 +8715,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
 
         // Header Row (Domain + Close X)
         let hdr = (gtk.gtk_box_new)(0, 6);
-        let c_host =
-            CString::new(host_label.as_str()).unwrap_or_else(|_| CString::new("Sito").unwrap());
+        let c_host = CString::new(host_label.as_str()).unwrap_or_else(|_| safe_cstr("Sito"));
         let title_lbl = (gtk.gtk_label_new)(c_host.as_ptr());
         (gtk.gtk_label_set_xalign)(title_lbl, 0.0);
         let t_ctx = (gtk.gtk_widget_get_style_context)(title_lbl);
@@ -8725,11 +8790,11 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             };
 
             let prow = (gtk.gtk_box_new)(0, 8);
-            let p_ico = (gtk.gtk_image_new_from_icon_name)(CString::new(ico).unwrap().as_ptr(), 1);
+            let p_ico = (gtk.gtk_image_new_from_icon_name)(safe_cstr(ico).as_ptr(), 1);
             let txt_col = (gtk.gtk_box_new)(1, 1);
-            let l1 = (gtk.gtk_label_new)(CString::new(lbl_txt).unwrap().as_ptr());
+            let l1 = (gtk.gtk_label_new)(safe_cstr(lbl_txt).as_ptr());
             (gtk.gtk_label_set_xalign)(l1, 0.0);
-            let l2 = (gtk.gtk_label_new)(CString::new(sub_txt).unwrap().as_ptr());
+            let l2 = (gtk.gtk_label_new)(safe_cstr(sub_txt).as_ptr());
             (gtk.gtk_label_set_xalign)(l2, 0.0);
             let l2_ctx = (gtk.gtk_widget_get_style_context)(l2);
             if !l2_ctx.is_null() {
@@ -8868,12 +8933,11 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             "Pagina interna generata localmente da IlPanda (Zero-Egress)."
         };
         let sec_body = (gtk.gtk_box_new)(0, 8);
-        let lock_big =
-            (gtk.gtk_image_new_from_icon_name)(CString::new(sec_icon).unwrap().as_ptr(), 1);
+        let lock_big = (gtk.gtk_image_new_from_icon_name)(safe_cstr(sec_icon).as_ptr(), 1);
         let sec_txt_col = (gtk.gtk_box_new)(1, 4);
-        let st_head = (gtk.gtk_label_new)(CString::new(sec_label).unwrap().as_ptr());
+        let st_head = (gtk.gtk_label_new)(safe_cstr(sec_label).as_ptr());
         (gtk.gtk_label_set_xalign)(st_head, 0.0);
-        let st_desc = (gtk.gtk_label_new)(CString::new(desc_msg).unwrap().as_ptr());
+        let st_desc = (gtk.gtk_label_new)(safe_cstr(desc_msg).as_ptr());
         (gtk.gtk_label_set_xalign)(st_desc, 0.0);
         let td_ctx = (gtk.gtk_widget_get_style_context)(st_desc);
         if !td_ctx.is_null() {
@@ -8898,7 +8962,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         );
         let cert_lbl = (gtk.gtk_label_new)(
             CString::new(cert_detail)
-                .unwrap_or_else(|_| CString::new("TLS attivo").unwrap())
+                .unwrap_or_else(|_| safe_cstr("TLS attivo"))
                 .as_ptr(),
         );
         (gtk.gtk_label_set_xalign)(cert_lbl, 0.0);

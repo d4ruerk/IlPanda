@@ -16,5 +16,5 @@ cargo test --workspace
 echo "🔍 [2/3] Running IlPanda Master Verification Suite..."
 cargo run --bin ilpanda -- --test-suite
 
-echo "📦 [3/3] Rebuilding Flatpak bundle (IlPanda 1.1.4.flatpak)..."
+echo "📦 [3/3] Rebuilding Flatpak bundle (IlPanda 1.1.5.flatpak)..."
 "${SCRIPT_DIR}/build_flatpak.sh"

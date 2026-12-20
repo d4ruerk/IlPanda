@@ -685,6 +685,8 @@ async fn test_gdpr_shredding_and_resource_optimization() -> anyhow::Result<()> {
             favicon_url: None,
             space_id: "Personal".to_string(),
             is_pinned: false,
+            is_playing_audio: false,
+            has_unsaved_form: false,
             container_id: OriginSiteIsolator::container_id_for("Personal", "https://example.com"),
             tab_group: None,
             state: TabState::Inactive {

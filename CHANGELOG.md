@@ -2,6 +2,14 @@
 
 All notable changes to **IlPanda** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/lang/en/).
 
+## [1.1.5] - 2026-12-20
+
+### New Features & Improvements
+- **Must Engine Efficiency & Memory Hardening:** Bounded `SiteMemory` at 1024 entries (`crates/must-render-api/src/compat.rs`), gated hover `dns-prefetch` strictly behind `!zero_telemetry` (`generate_page_accelerator_script_with_prefetch`), and added `is_playing_audio` / `has_unsaved_form` protection to `MustTab` so `MustMemoryManager` never suspends tabs playing audio/video or holding unsaved form data (`crates/ilpanda-engine/src/lib.rs`, `crates/ilpanda-mcp/src/lib.rs`, `crates/ilpanda-app/src/main.rs`).
+- **Automatic Features Optimization:** Added lightweight attribute-only `MutationObserver` to **Adaptive Night Mode** so SPA theme switches update automatically without reload, switched the **Video Player** overlay positioning to `requestAnimationFrame` with fullscreen auto-hide and `mouseleave` fade-out, and added 1-click **RAM Profiles** (`low_ram` / `balanced` / `performance`) (`crates/ilpanda-engine/src/lib.rs`, `crates/ilpanda-core/src/config.rs`).
+- **Security & Crash Hardening:** Added `is_webview_live(user_data)` guards to `on_vault_script_message` and `on_media_script_message`, enforced `http(s)` origin verification + SSRF private/loopback/link-local IP blocking + `video_dir` category routing on video layer downloads, eliminated production `.unwrap()` calls in `crates/ilpanda-core/src/downloads.rs` and all remaining dynamic `CString::new().unwrap()` calls in `crates/ilpanda-app/src/gui.rs`, and invalidated injections when `liquid_glass_enabled`, `chrome_color_mode`, or `performance.*` change.
+- **Unified Liquid Glass Screens & One UI Settings:** Unified `base_styles` and `panda://settings` with cohesive Liquid Glass tokens across Dark, Light (`MustCoral`), OLED, and Bamboo themes (and opaque fallback when Liquid Glass is disabled). Streamlined `panda://settings` with Samsung One UI progressive disclosure (`<details class="adv-details">` for advanced RAM, download category folders, and anti-fingerprinting options), 1-click RAM Profile selector, and Hardware Acceleration (GPU) toggle (`crates/ilpanda-ui/src/lib.rs`).
+
 ## [1.1.4] - 2026-12-20
 
 ### New Features & Improvements

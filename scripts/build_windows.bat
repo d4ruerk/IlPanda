@@ -2,7 +2,7 @@
 setlocal enabledelayedexpansion
 
 echo =========================================================
-echo  Building IlPanda Browser v1.1.4 for Windows 11 / 10
+echo  Building IlPanda Browser v1.1.5 for Windows 11 / 10
 echo =========================================================
 
 cd /d "%~dp0\.."
@@ -15,15 +15,15 @@ if %ERRORLEVEL% neq 0 (
 )
 
 if not exist "dist" mkdir dist
-if not exist "dist\ilpanda-windows-x64-1.1.4" mkdir "dist\ilpanda-windows-x64-1.1.4"
+if not exist "dist\ilpanda-windows-x64-1.1.5" mkdir "dist\ilpanda-windows-x64-1.1.5"
 
-copy /Y "target\release\ilpanda.exe" "dist\ilpanda-windows-x64-1.1.4\"
-copy /Y "target\release\ilpanda-mcp.exe" "dist\ilpanda-windows-x64-1.1.4\"
-copy /Y "assets\icons\ilpanda.ico" "dist\ilpanda-windows-x64-1.1.4\"
-copy /Y "README.md" "dist\ilpanda-windows-x64-1.1.4\"
-copy /Y "LICENSE" "dist\ilpanda-windows-x64-1.1.4\"
+copy /Y "target\release\ilpanda.exe" "dist\ilpanda-windows-x64-1.1.5\"
+copy /Y "target\release\ilpanda-mcp.exe" "dist\ilpanda-windows-x64-1.1.5\"
+copy /Y "assets\icons\ilpanda.ico" "dist\ilpanda-windows-x64-1.1.5\"
+copy /Y "README.md" "dist\ilpanda-windows-x64-1.1.5\"
+copy /Y "LICENSE" "dist\ilpanda-windows-x64-1.1.5\"
 
-powershell -Command "Compress-Archive -Path 'dist\ilpanda-windows-x64-1.1.4\*' -DestinationPath 'dist\ilpanda-windows-x86_64-v1.1.4.zip' -Force"
+powershell -Command "Compress-Archive -Path 'dist\ilpanda-windows-x64-1.1.5\*' -DestinationPath 'dist\ilpanda-windows-x86_64-v1.1.5.zip' -Force"
 
 echo =========================================================
 echo [OK] Windows build complete! Files in source\dist

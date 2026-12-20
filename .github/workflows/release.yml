@@ -58,7 +58,7 @@ jobs:
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          if (-not $tag -or $tag -eq "main") { $tag = "v1.1.4" }
+          if (-not $tag -or $tag -eq "main") { $tag = "v1.1.5" }
           $ver = $tag.TrimStart('v')
           $stage = "IlPanda-$ver-windows-x86_64-portable"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -96,7 +96,7 @@ jobs:
 
       - name: Package macOS app bundle archive
         run: |
-          TAG="${GITHUB_REF_NAME:-v1.1.4}"
+          TAG="${GITHUB_REF_NAME:-v1.1.5}"
           VER="${TAG#v}"
           APP_DIR="IlPanda.app/Contents/MacOS"
           mkdir -p "${APP_DIR}" "IlPanda.app/Contents/Resources"
@@ -140,7 +140,7 @@ jobs:
         run: |
           chmod +x scripts/build_flatpak.sh scripts/generate_icons.sh
           ./scripts/build_flatpak.sh
-          TAG="${GITHUB_REF_NAME:-v1.1.4}"
+          TAG="${GITHUB_REF_NAME:-v1.1.5}"
           VER="${TAG#v}"
           mv ../IlPanda-*.flatpak "IlPanda-${VER}-linux-x86_64.flatpak"
 

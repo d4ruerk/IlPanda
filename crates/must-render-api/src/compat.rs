@@ -33,6 +33,8 @@ pub struct ResponseHead {
     pub content_type: Option<String>,
 }
 
+const MAX_LEGACY_SITE_ENTRIES: usize = 1024;
+
 #[derive(Debug, Clone, Default)]
 pub struct SiteMemory {
     legacy_sites: HashMap<String, String>,
@@ -40,11 +42,24 @@ pub struct SiteMemory {
 
 impl SiteMemory {
     pub fn remember_legacy(&mut self, site_key: impl Into<String>, reason: impl Into<String>) {
+        if self.legacy_sites.len() >= MAX_LEGACY_SITE_ENTRIES {
+            if let Some(evict_key) = self.legacy_sites.keys().next().cloned() {
+                self.legacy_sites.remove(&evict_key);
+            }
+        }
         self.legacy_sites.insert(site_key.into(), reason.into());
     }
 
     pub fn requires_legacy(&self, site_key: &str) -> bool {
         self.legacy_sites.contains_key(site_key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.legacy_sites.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.legacy_sites.is_empty()
     }
 }
 
