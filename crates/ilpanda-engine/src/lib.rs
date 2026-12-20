@@ -174,9 +174,10 @@ impl OriginSiteIsolator {
 pub struct MustAntiFingerprintEngine;
 
 impl MustAntiFingerprintEngine {
-    /// Standardized desktop User-Agent preventing OS/GPU/distro tagging while keeping full site compatibility
+    /// Standardized modern desktop User-Agent preventing OS/GPU/distro tagging while keeping
+    /// full compatibility with YouTube, Netflix, and modern web applications.
     pub const NORMALIZED_USER_AGENT: &'static str =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
     pub fn build_protection_script(anti_fingerprint: bool, block_webrtc_leak: bool) -> String {
         Self::build_fortress_script(anti_fingerprint, block_webrtc_leak, true, true)
@@ -199,24 +200,26 @@ impl MustAntiFingerprintEngine {
     Object.defineProperty(navigator, 'userAgent', {{ get: () => ua, configurable: true }});
     Object.defineProperty(navigator, 'appVersion', {{ get: () => ua.replace('Mozilla/', ''), configurable: true }});
     Object.defineProperty(navigator, 'platform', {{ get: () => 'Linux x86_64', configurable: true }});
-    Object.defineProperty(navigator, 'vendor', {{ get: () => 'Apple Computer, Inc.', configurable: true }});
+    Object.defineProperty(navigator, 'vendor', {{ get: () => 'Google Inc.', configurable: true }});
     Object.defineProperty(navigator, 'webdriver', {{ get: () => false, configurable: true }});
-    if ('userAgentData' in navigator) {{
+    if ('userAgentData' in navigator || true) {{
       const fakeUAData = {{
-        brands: [{{ brand: 'Not(A:Brand', version: '99' }}, {{ brand: 'Safari', version: '17' }}],
+        brands: [{{ brand: 'Not:A-Brand', version: '24' }}, {{ brand: 'Chromium', version: '134' }}, {{ brand: 'Google Chrome', version: '134' }}],
         mobile: false,
         platform: 'Linux',
         getHighEntropyValues: async (hints) => ({{
-          brands: [{{ brand: 'Safari', version: '17' }}],
+          brands: [{{ brand: 'Not:A-Brand', version: '24' }}, {{ brand: 'Chromium', version: '134' }}, {{ brand: 'Google Chrome', version: '134' }}],
           mobile: false,
           platform: 'Linux',
           architecture: 'x86',
           bitness: '64',
           platformVersion: '6.0.0',
-          uaFullVersion: '17.0'
+          uaFullVersion: '134.0.0.0'
         }})
       }};
-      Object.defineProperty(navigator, 'userAgentData', {{ get: () => fakeUAData, configurable: true }});
+      try {{
+        Object.defineProperty(navigator, 'userAgentData', {{ get: () => fakeUAData, configurable: true }});
+      }} catch(_) {{}}
     }}
   }} catch(e) {{}}
 }})();
@@ -1034,18 +1037,24 @@ impl MustEngine {
 })();"#
     }
 
-    /// Artifact-free Smart Dark Mode script: skips natively dark pages (luminance < 0.35 or dark color-scheme)
-    /// and applies clean luminance inversion with double-inversion media protection on light sites.
+    /// Improved Adaptive Night Mode script:
+    /// - Multi-point surface luminance check (html, body, main, viewport center elementsFromPoint)
+    /// - Respects native dark themes (`meta[name="color-scheme"]`, `colorScheme`, `data-theme`, `.dark`)
+    /// - Injects `color-scheme: dark` first and re-checks post-hydration for SPAs (YouTube, GitHub, Reddit)
+    /// - Double-inversion protects media, video, canvas, iframe, SVG icons, emojis, background images,
+    ///   `:fullscreen`, and IlPanda overlays without breaking `position: fixed` or `backdrop-filter`.
     pub fn generate_smart_dark_mode_script() -> &'static str {
         r#"(function() {
   if (window.__mustSmartDarkApplied) return;
   window.__mustSmartDarkApplied = true;
 
+  var STYLE_ID = '__must_smart_dark_css';
+
   function parseRgb(str) {
     if (!str || str === 'transparent') return null;
     var m = str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
     if (!m) return null;
-    if (m[4] !== undefined && parseFloat(m[4]) < 0.1) return null;
+    if (m[4] !== undefined && parseFloat(m[4]) < 0.25) return null;
     return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)];
   }
 
@@ -1053,41 +1062,401 @@ impl MustEngine {
     return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255.0;
   }
 
-  function applyIfLight() {
+  function hasDarkHints() {
+    var root = document.documentElement;
+    var body = document.body;
+    var meta = document.querySelector('meta[name="color-scheme"]');
+    var metaVal = meta ? (meta.getAttribute('content') || '').toLowerCase() : '';
+    if (metaVal.indexOf('dark') === 0 || (metaVal.indexOf('dark') !== -1 && metaVal.indexOf('light') === -1)) return true;
+    var csRoot = root ? getComputedStyle(root) : null;
+    if (csRoot && csRoot.colorScheme && csRoot.colorScheme.trim() === 'dark') return true;
+    var darkAttr = function(el) {
+      if (!el) return false;
+      var t = (el.getAttribute('data-theme') || el.getAttribute('data-color-mode') || el.getAttribute('data-bs-theme') || '').toLowerCase();
+      if (t.indexOf('dark') !== -1 || t.indexOf('night') !== -1 || t.indexOf('midnight') !== -1) return true;
+      if (el.hasAttribute('dark')) return true;
+      var cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+      return /(?:^|\s)(?:dark|dark-theme|theme-dark|dark-mode|night-mode)(?:\s|$)/.test(cls);
+    };
+    if (darkAttr(root) || darkAttr(body)) return true;
+    return false;
+  }
+
+  function samplePageLuminance() {
+    var samples = [];
+    var pushEl = function(el) {
+      if (!el || el.nodeType !== 1) return;
+      try {
+        var rgb = parseRgb(getComputedStyle(el).backgroundColor);
+        if (rgb) samples.push(luminance(rgb));
+      } catch (_) {}
+    };
+    pushEl(document.body);
+    pushEl(document.documentElement);
+    pushEl(document.querySelector('main, [role="main"], #content, #app'));
     try {
-      var meta = document.querySelector('meta[name="color-scheme"]');
-      var metaVal = meta ? (meta.getAttribute('content') || '').toLowerCase() : '';
+      var cx = Math.floor(window.innerWidth * 0.5);
+      var cy = Math.floor(window.innerHeight * 0.4);
+      var stack = document.elementsFromPoint ? document.elementsFromPoint(cx, cy) : [];
+      for (var i = 0; i < Math.min(stack.length, 4); i++) {
+        pushEl(stack[i]);
+      }
+    } catch (_) {}
+    if (samples.length === 0) return null;
+    var sum = 0;
+    for (var j = 0; j < samples.length; j++) sum += samples[j];
+    return sum / samples.length;
+  }
+
+  function removeFilter() {
+    var root = document.documentElement;
+    if (root) root.classList.remove('__must_dark_root');
+    var el = document.getElementById(STYLE_ID);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  }
+
+  function evaluateAndApply() {
+    try {
       var root = document.documentElement;
-      var body = document.body;
-      var csRoot = root ? getComputedStyle(root) : null;
-      if (metaVal.indexOf('dark') === 0 || (csRoot && csRoot.colorScheme && csRoot.colorScheme.indexOf('dark') === 0)) {
-        return;
-      }
-      var rgb = (body && parseRgb(getComputedStyle(body).backgroundColor))
-             || (csRoot && parseRgb(csRoot.backgroundColor));
-      if (rgb && luminance(rgb) < 0.35) {
-        return;
-      }
-      if (document.getElementById('__must_smart_dark_css')) return;
+      if (!root) return;
+      if (hasDarkHints()) { removeFilter(); return; }
+      var lum = samplePageLuminance();
+      if (lum !== null && lum < 0.36) { removeFilter(); return; }
+      if (document.getElementById(STYLE_ID)) return;
       root.classList.add('__must_dark_root');
       var st = document.createElement('style');
-      st.id = '__must_smart_dark_css';
+      st.id = STYLE_ID;
       st.textContent =
-        'html.__must_dark_root { filter: invert(0.92) hue-rotate(180deg) contrast(0.96); background: #141519 !important; }\n' +
+        ':root { color-scheme: dark; }\n' +
+        'html.__must_dark_root { filter: invert(0.91) hue-rotate(180deg) brightness(0.97) contrast(0.95); background: #111318 !important; }\n' +
         'html.__must_dark_root img, html.__must_dark_root picture, html.__must_dark_root video, ' +
-        'html.__must_dark_root canvas, html.__must_dark_root iframe, html.__must_dark_root svg[class*="logo"], ' +
-        'html.__must_dark_root [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }\n' +
-        'html.__must_dark_root video:fullscreen, html.__must_dark_root :fullscreen { filter: none !important; }\n';
+        'html.__must_dark_root canvas, html.__must_dark_root iframe, html.__must_dark_root embed, ' +
+        'html.__must_dark_root object, html.__must_dark_root svg[class*="logo"], html.__must_dark_root svg.emoji, ' +
+        'html.__must_dark_root [style*="background-image"], html.__must_dark_root #__ilpanda_reader_host, ' +
+        'html.__must_dark_root #__ilpanda_glass_band, html.__must_dark_root #__ilpanda_translate_bar, ' +
+        'html.__must_dark_root #__ilpanda_drm_notice { filter: invert(1) hue-rotate(180deg) !important; }\n' +
+        'html.__must_dark_root video:fullscreen, html.__must_dark_root :fullscreen { filter: none !important; }\n' +
+        'html.__must_dark_root img[src$=".svg"] { filter: invert(1) hue-rotate(180deg) brightness(1.05) !important; }\n';
       (document.head || root).appendChild(st);
     } catch (_) {}
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', applyIfLight, { once: true });
+    document.addEventListener('DOMContentLoaded', function() {
+      evaluateAndApply();
+      setTimeout(evaluateAndApply, 900);
+    }, { once: true });
   } else {
-    applyIfLight();
+    evaluateAndApply();
+    setTimeout(evaluateAndApply, 900);
   }
 })();"#
+    }
+
+    /// Lightweight Liquid Glass frosted backdrop band rendered along the top edge behind the
+    /// translucent GTK3 floating chrome, blurring live web page content in real time.
+    pub fn generate_liquid_glass_band_script(height_px: u16) -> String {
+        let h = height_px.clamp(56, 160);
+        format!(
+            r#"(function() {{
+  try {{
+    var ID = '__ilpanda_glass_band';
+    var existing = document.getElementById(ID);
+    if (existing) {{
+      existing.style.height = '{h}px';
+      return;
+    }}
+    var el = document.createElement('div');
+    el.id = ID;
+    el.setAttribute('aria-hidden', 'true');
+    el.style.cssText = 'position:fixed;top:0;left:0;right:0;height:{h}px;pointer-events:none;z-index:2147483640;' +
+      'backdrop-filter:blur(22px) saturate(175%);-webkit-backdrop-filter:blur(22px) saturate(175%);' +
+      'background:linear-gradient(180deg, rgba(16,18,26,0.34) 0%, rgba(16,18,26,0.16) 72%, rgba(16,18,26,0.0) 100%);' +
+      'border-bottom:1px solid rgba(255,255,255,0.08);transition:opacity 180ms ease;';
+    (document.documentElement || document.body).appendChild(el);
+  }} catch (_) {{}}
+}})();"#,
+            h = h
+        )
+    }
+
+    /// Removes the injected Liquid Glass top band when the user disables Liquid Glass.
+    pub fn generate_remove_liquid_glass_band_script() -> &'static str {
+        "(function(){try{var e=document.getElementById('__ilpanda_glass_band');if(e&&e.parentNode)e.parentNode.removeChild(e);}catch(_){}})();"
+    }
+
+    /// Extracts the active website's dominant theme color (`<meta name="theme-color">` or header/body bg)
+    /// and posts it back to Rust via `ilpandaTheme` IPC for Dynamic Site Color chrome tinting.
+    pub fn generate_theme_color_extractor_script() -> &'static str {
+        r#"(function() {
+  try {
+    function rgbToHex(str) {
+      if (!str || str === 'transparent') return '';
+      var m = str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+      if (!m) return '';
+      if (m[4] !== undefined && parseFloat(m[4]) < 0.3) return '';
+      var h = function(n) { return ('0' + Math.max(0, Math.min(255, parseInt(n, 10))).toString(16)).slice(-2); };
+      return '#' + h(m[1]) + h(m[2]) + h(m[3]);
+    }
+    function sendColor() {
+      var color = '';
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta && meta.content && /^#[0-9a-fA-F]{3,8}$/.test(meta.content.trim())) {
+        color = meta.content.trim();
+      }
+      if (!color) {
+        var header = document.querySelector('header, nav, [role="banner"]');
+        if (header) color = rgbToHex(getComputedStyle(header).backgroundColor);
+      }
+      if (!color && document.body) color = rgbToHex(getComputedStyle(document.body).backgroundColor);
+      if (!color && document.documentElement) color = rgbToHex(getComputedStyle(document.documentElement).backgroundColor);
+      if (color && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ilpandaTheme) {
+        window.webkit.messageHandlers.ilpandaTheme.postMessage(JSON.stringify({ color: color }));
+      }
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', function() { setTimeout(sendColor, 180); }, { once: true });
+    } else {
+      setTimeout(sendColor, 180);
+    }
+  } catch (_) {}
+})();"#
+    }
+
+    /// Detects Widevine EME CDM support on DRM streaming sites (e.g. Netflix) and surfaces a clear,
+    /// non-blocking Liquid Glass notice if the Linux WebKit2GTK runtime lacks a Widevine CDM.
+    pub fn generate_drm_probe_script() -> &'static str {
+        r#"(function() {
+  try {
+    var h = (location.hostname || '').toLowerCase();
+    if (!(h.indexOf('netflix.') !== -1 || h.indexOf('primevideo.') !== -1 || h.indexOf('disneyplus.') !== -1 || h.indexOf('max.com') !== -1)) return;
+    if (window.__ilpandaDrmChecked) return;
+    window.__ilpandaDrmChecked = true;
+    var showNotice = function() {
+      if (document.getElementById('__ilpanda_drm_notice')) return;
+      var box = document.createElement('div');
+      box.id = '__ilpanda_drm_notice';
+      box.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483646;' +
+        'max-width:540px;padding:12px 16px;border-radius:16px;font:13px/1.45 system-ui,-apple-system,sans-serif;' +
+        'color:#f4f6fb;background:rgba(18,20,28,0.86);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);' +
+        'border:1px solid rgba(255,255,255,0.18);box-shadow:0 12px 32px rgba(0,0,0,0.45);display:flex;gap:12px;align-items:center;';
+      var msg = document.createElement('div');
+      msg.textContent = 'Questo sito richiede DRM Widevine. Il runtime WebKit2GTK su Linux non include ancora il modulo Widevine proprietario: alcuni contenuti protetti potrebbero non riprodursi.';
+      var btn = document.createElement('button');
+      btn.textContent = 'OK';
+      btn.style.cssText = 'border:0;border-radius:10px;padding:6px 12px;background:#7B8CFF;color:#fff;font-weight:600;cursor:pointer;flex-shrink:0;';
+      btn.onclick = function() { if (box.parentNode) box.parentNode.removeChild(box); };
+      box.appendChild(msg);
+      box.appendChild(btn);
+      (document.body || document.documentElement).appendChild(box);
+    };
+    if (!navigator.requestMediaKeySystemAccess) { showNotice(); return; }
+    navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+      initDataTypes: ['cenc'],
+      videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }]
+    }]).catch(showNotice);
+  } catch (_) {}
+})();"#
+    }
+
+    /// Non-destructive Readability-style Reader Mode overlay in isolated Shadow DOM (`#__ilpanda_reader_host`).
+    /// Toggling a second time instantly removes the overlay and restores the exact original page.
+    pub fn generate_reader_mode_toggle_script() -> &'static str {
+        r##"(function() {
+  var HOST_ID = '__ilpanda_reader_host';
+  var existing = document.getElementById(HOST_ID);
+  if (existing) {
+    if (existing.parentNode) existing.parentNode.removeChild(existing);
+    document.documentElement.style.overflow = existing.dataset.prevOverflow || '';
+    if (existing.__ilpandaEsc) window.removeEventListener('keydown', existing.__ilpandaEsc, true);
+    return;
+  }
+
+  function scoreNode(el) {
+    var txt = (el.innerText || '').trim();
+    if (txt.length < 180) return 0;
+    var pCount = el.querySelectorAll('p').length;
+    var linkLen = 0;
+    var links = el.querySelectorAll('a');
+    for (var i = 0; i < links.length; i++) linkLen += (links[i].innerText || '').length;
+    var linkDensity = txt.length > 0 ? linkLen / txt.length : 1;
+    var tagBonus = el.tagName === 'ARTICLE' ? 120 : (el.tagName === 'MAIN' ? 90 : 0);
+    var cls = (el.className && typeof el.className === 'string' ? el.className : '').toLowerCase();
+    var neg = /(nav|menu|sidebar|footer|header|comment|cookie|modal|popup|banner|related)/.test(cls) ? -200 : 0;
+    return tagBonus + neg + (pCount * 35) + Math.min(txt.length, 4000) * (1 - Math.min(0.9, linkDensity));
+  }
+
+  var root = document.querySelector('article') || document.querySelector('main') || document.querySelector('[role="main"]');
+  if (!root || (root.innerText || '').trim().length < 220) {
+    var best = null, bestScore = 0;
+    var cands = document.querySelectorAll('article, main, section, div');
+    for (var i = 0; i < Math.min(cands.length, 400); i++) {
+      var s = scoreNode(cands[i]);
+      if (s > bestScore) { bestScore = s; best = cands[i]; }
+    }
+    root = best || document.body;
+  }
+
+  var title = (document.querySelector('h1') && document.querySelector('h1').innerText.trim())
+    || document.title || 'Articolo';
+  var metaAuthor = document.querySelector('meta[name="author"], [rel="author"]');
+  var byline = metaAuthor ? (metaAuthor.content || metaAuthor.innerText || '').trim() : '';
+
+  var clone = root.cloneNode(true);
+  var junk = clone.querySelectorAll('script,style,noscript,iframe,svg,form,button,nav,aside,footer,header,.ad,.ads,.advertisement,[role="banner"],[role="navigation"],[aria-hidden="true"]');
+  for (var j = 0; j < junk.length; j++) {
+    if (junk[j].parentNode) junk[j].parentNode.removeChild(junk[j]);
+  }
+  var words = ((clone.innerText || '').trim().match(/\S+/g) || []).length;
+  var readMins = Math.max(1, Math.round(words / 220));
+
+  var host = document.createElement('div');
+  host.id = HOST_ID;
+  host.dataset.prevOverflow = document.documentElement.style.overflow || '';
+  host.style.cssText = 'position:fixed;inset:0;z-index:2147483645;display:block;';
+  document.documentElement.style.overflow = 'hidden';
+
+  var shadow = host.attachShadow({ mode: 'open' });
+  var state = { font: 'serif', size: 19, width: 720, theme: 'glass' };
+
+  var style = document.createElement('style');
+  var wrap = document.createElement('div');
+  wrap.className = 'r-wrap theme-glass';
+
+  var bar = document.createElement('div');
+  bar.className = 'r-bar';
+  bar.innerHTML =
+    '<div class="r-brand">📖 Modalità Lettura</div>' +
+    '<div class="r-controls">' +
+      '<button data-act="font" title="Cambia font">Aa</button>' +
+      '<button data-act="dec" title="Testo più piccolo">A-</button>' +
+      '<button data-act="inc" title="Testo più grande">A+</button>' +
+      '<button data-act="width" title="Larghezza colonna">↔</button>' +
+      '<button data-act="theme" data-val="glass">Glass</button>' +
+      '<button data-act="theme" data-val="light">Chiaro</button>' +
+      '<button data-act="theme" data-val="sepia">Seppia</button>' +
+      '<button data-act="theme" data-val="dark">Scuro</button>' +
+      '<button data-act="theme" data-val="oled">OLED</button>' +
+      '<button data-act="close" class="r-close" title="Esci (Esc)">✕</button>' +
+    '</div>';
+
+  var paper = document.createElement('article');
+  paper.className = 'r-paper';
+
+  var h1 = document.createElement('h1');
+  h1.textContent = title;
+  paper.appendChild(h1);
+
+  var meta = document.createElement('div');
+  meta.className = 'r-meta';
+  meta.textContent = (byline ? byline + ' · ' : '') + readMins + ' min di lettura · ' + words + ' parole';
+  paper.appendChild(meta);
+
+  var allowedTags = { P:1,H2:1,H3:1,H4:1,H5:1,H6:1,UL:1,OL:1,LI:1,BLOCKQUOTE:1,PRE:1,CODE:1,EM:1,STRONG:1,B:1,I:1,A:1,IMG:1,FIGURE:1,FIGCAPTION:1,TABLE:1,THEAD:1,TBODY:1,TR:1,TH:1,TD:1,HR:1,BR:1,SPAN:1,DIV:1 };
+  function sanitize(node, parent) {
+    if (node.nodeType === 3) {
+      parent.appendChild(document.createTextNode(node.nodeValue));
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    if (!allowedTags[node.tagName]) {
+      for (var k = 0; k < node.childNodes.length; k++) sanitize(node.childNodes[k], parent);
+      return;
+    }
+    var el = document.createElement(node.tagName.toLowerCase());
+    if (node.tagName === 'A' && /^https?:\/\//i.test(node.getAttribute('href') || '')) {
+      el.setAttribute('href', node.getAttribute('href'));
+      el.setAttribute('target', '_blank');
+      el.setAttribute('rel', 'noopener noreferrer');
+    } else if (node.tagName === 'IMG') {
+      var src = node.getAttribute('src') || '';
+      if (/^https?:\/\//i.test(src)) {
+        el.setAttribute('src', src);
+        el.setAttribute('alt', node.getAttribute('alt') || '');
+        el.setAttribute('loading', 'lazy');
+      } else {
+        return;
+      }
+    }
+    for (var m = 0; m < node.childNodes.length; m++) sanitize(node.childNodes[m], el);
+    parent.appendChild(el);
+  }
+  var bodyDiv = document.createElement('div');
+  bodyDiv.className = 'r-body';
+  sanitize(clone, bodyDiv);
+  paper.appendChild(bodyDiv);
+
+  wrap.appendChild(bar);
+  wrap.appendChild(paper);
+  shadow.appendChild(style);
+  shadow.appendChild(wrap);
+
+  function renderCss() {
+    var fontStack = state.font === 'serif'
+      ? 'Georgia, "Liberation Serif", "Times New Roman", serif'
+      : (state.font === 'mono' ? '"JetBrains Mono", ui-monospace, monospace' : 'system-ui, -apple-system, "Segoe UI", sans-serif');
+    var palette = {
+      glass: { bg: 'rgba(13,16,24,0.78)', blur: 'blur(28px) saturate(165%)', card: 'rgba(24,28,40,0.72)', fg: '#EEF1F8', muted: '#9BA5BE', border: 'rgba(255,255,255,0.14)', accent: '#8FA0FF' },
+      light: { bg: '#F7F8FC', blur: 'none', card: '#FFFFFF', fg: '#1A1D26', muted: '#5A6275', border: 'rgba(0,0,0,0.08)', accent: '#4C5FD5' },
+      sepia: { bg: '#F4ECDD', blur: 'none', card: '#FBF5E8', fg: '#3A2E20', muted: '#6F5D47', border: 'rgba(70,50,20,0.12)', accent: '#8C5A2B' },
+      dark:  { bg: '#12151C', blur: 'none', card: '#1A1E28', fg: '#E6EAF2', muted: '#8E98B0', border: 'rgba(255,255,255,0.09)', accent: '#8FA0FF' },
+      oled:  { bg: '#000000', blur: 'none', card: '#07080B', fg: '#E8ECF4', muted: '#8A93A8', border: 'rgba(255,255,255,0.10)', accent: '#98A8FF' }
+    }[state.theme];
+    wrap.style.background = palette.bg;
+    wrap.style.backdropFilter = palette.blur;
+    wrap.style.webkitBackdropFilter = palette.blur;
+    wrap.style.color = palette.fg;
+    style.textContent =
+      '.r-wrap{position:fixed;inset:0;overflow-y:auto;padding:74px 20px 64px;font-family:' + fontStack + ';transition:background 180ms ease,color 180ms ease;}' +
+      '.r-bar{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2;display:flex;align-items:center;gap:14px;padding:8px 14px;border-radius:999px;background:' + palette.card + ';backdrop-filter:blur(22px);border:1px solid ' + palette.border + ';box-shadow:0 12px 32px rgba(0,0,0,0.32);font-family:system-ui,-apple-system,sans-serif;font-size:13px;max-width:96vw;overflow-x:auto;}' +
+      '.r-brand{font-weight:700;white-space:nowrap;color:' + palette.fg + ';}' +
+      '.r-controls{display:flex;gap:6px;align-items:center;}' +
+      '.r-controls button{border:1px solid ' + palette.border + ';background:rgba(255,255,255,0.06);color:' + palette.fg + ';border-radius:999px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;}' +
+      '.r-controls button:hover{border-color:' + palette.accent + ';color:' + palette.accent + ';}' +
+      '.r-controls .r-close{background:rgba(235,87,87,0.22);border-color:rgba(235,87,87,0.45);color:#ffd5d5;}' +
+      '.r-paper{max-width:' + state.width + 'px;margin:0 auto;padding:40px 44px;border-radius:24px;background:' + palette.card + ';border:1px solid ' + palette.border + ';box-shadow:0 20px 56px rgba(0,0,0,0.26);font-size:' + state.size + 'px;line-height:1.72;}' +
+      '.r-paper h1{font-size:1.9em;line-height:1.22;margin:0 0 12px;letter-spacing:-0.02em;}' +
+      '.r-meta{font-family:system-ui,sans-serif;font-size:13px;color:' + palette.muted + ';margin-bottom:28px;padding-bottom:18px;border-bottom:1px solid ' + palette.border + ';}' +
+      '.r-body p{margin:0 0 1.15em;}' +
+      '.r-body h2,.r-body h3{margin:1.5em 0 0.5em;line-height:1.3;}' +
+      '.r-body a{color:' + palette.accent + ';text-decoration:underline;text-underline-offset:3px;}' +
+      '.r-body img{max-width:100%;height:auto;border-radius:14px;margin:18px 0;display:block;}' +
+      '.r-body blockquote{margin:1.2em 0;padding:12px 18px;border-left:3px solid ' + palette.accent + ';background:rgba(127,140,255,0.08);border-radius:0 12px 12px 0;}' +
+      '.r-body pre,.r-body code{font-family:ui-monospace,monospace;font-size:0.88em;background:rgba(127,127,127,0.14);border-radius:6px;padding:2px 5px;}' +
+      '.r-body pre{padding:14px;overflow-x:auto;}' +
+      '@media(max-width:640px){.r-paper{padding:24px 20px;}}';
+  }
+
+  function closeReader() {
+    if (host.parentNode) host.parentNode.removeChild(host);
+    document.documentElement.style.overflow = host.dataset.prevOverflow || '';
+    window.removeEventListener('keydown', onEsc, true);
+  }
+  function onEsc(e) {
+    if (e.key === 'Escape') { e.preventDefault(); closeReader(); }
+  }
+  host.__ilpandaEsc = onEsc;
+  window.addEventListener('keydown', onEsc, true);
+
+  bar.addEventListener('click', function(ev) {
+    var btn = ev.target && ev.target.closest('button');
+    if (!btn) return;
+    var act = btn.getAttribute('data-act');
+    if (act === 'close') closeReader();
+    else if (act === 'font') {
+      state.font = state.font === 'serif' ? 'sans' : (state.font === 'sans' ? 'mono' : 'serif');
+      renderCss();
+    } else if (act === 'dec') { state.size = Math.max(14, state.size - 2); renderCss(); }
+    else if (act === 'inc') { state.size = Math.min(30, state.size + 2); renderCss(); }
+    else if (act === 'width') {
+      state.width = state.width === 720 ? 900 : (state.width === 900 ? 600 : 720);
+      renderCss();
+    } else if (act === 'theme') { state.theme = btn.getAttribute('data-val') || 'glass'; renderCss(); }
+  });
+
+  renderCss();
+  document.documentElement.appendChild(host);
+})();"##
     }
 
     /// Picture-in-Picture + OS Taskbar MPRIS2 media controller script.
@@ -1725,12 +2094,22 @@ impl MustEngine {
   }} else {{
     scan();
   }}
-  let moPending = false;
-  const mo = new MutationObserver(() => {{
-    if (moPending) return;
-    moPending = true;
-    const sched = window.requestIdleCallback || ((cb) => setTimeout(cb, 250));
-    sched(() => {{ moPending = false; scan(); }});
+  let moTimer = null;
+  const mo = new MutationObserver((mutations) => {{
+    let foundVideo = false;
+    for (let i = 0; i < mutations.length; i++) {{
+      const added = mutations[i].addedNodes;
+      for (let j = 0; j < added.length; j++) {{
+        const n = added[j];
+        if (n && n.nodeType === 1 && (n.tagName === "VIDEO" || (n.querySelector && n.querySelector("video")))) {{
+          foundVideo = true;
+          break;
+        }}
+      }}
+      if (foundVideo) break;
+    }}
+    if (!foundVideo || moTimer) return;
+    moTimer = setTimeout(() => {{ moTimer = null; scan(); }}, 400);
   }});
   if (document.documentElement) mo.observe(document.documentElement, {{ childList: true, subtree: true }});
 }})();"##,
@@ -1890,12 +2269,31 @@ impl MustShieldEngine {
             rules.push(serde_json::json!({
                 "trigger": {
                     "url-filter": format!("^https?://[^/]+.*{}", esc),
-                    "resource-type": ["script", "image", "xmlhttprequest", "ping", "raw", "media"],
-                    "load-type": ["third-party"]
+                    "resource-type": ["script", "image", "xmlhttprequest", "ping", "raw"],
+                    "load-type": ["third-party"],
+                    "unless-domain": [
+                        "*youtube.com",
+                        "*googlevideo.com",
+                        "*ytimg.com",
+                        "*netflix.com",
+                        "*nflxvideo.net",
+                        "*nflxso.net",
+                        "*nflximg.net",
+                        "*primevideo.com",
+                        "*disneyplus.com"
+                    ]
                 },
                 "action": { "type": "block" }
             }));
         }
+        // Explicitly allow media/manifest/DRM endpoints on major streaming services
+        rules.push(serde_json::json!({
+            "trigger": {
+                "url-filter": "^https?://([a-z0-9-]+\\.)*(googlevideo\\.com|ytimg\\.com|nflxvideo\\.net|nflxso\\.net|nflximg\\.net)[:/]",
+                "load-type": ["first-party", "third-party"]
+            },
+            "action": { "type": "ignore-previous-rules" }
+        }));
         rules.extend(extra_rules.iter().cloned());
         serde_json::to_string(&rules).unwrap_or_else(|_| "[]".to_string())
     }

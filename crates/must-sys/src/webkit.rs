@@ -125,8 +125,9 @@ struct WebKitFnTable {
     web_context_clear_cache: Option<unsafe extern "C" fn(*mut c_void)>,
     settings_set_user_agent: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
     settings_set_hardware_acceleration_policy: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
-    settings_set_enable_hyperlink_auditing: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
     settings_set_enable_accelerated_2d_canvas: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+    settings_set_media_playback_requires_user_gesture:
+        Option<unsafe extern "C" fn(*mut c_void, c_int)>,
     settings_set_enable_offline_web_application_cache:
         Option<unsafe extern "C" fn(*mut c_void, c_int)>,
     settings_set_enable_back_forward_navigation_gestures:
@@ -342,6 +343,7 @@ pub struct WebViewSettingsConfig {
     pub lockdown_mode: bool,
     pub block_webrtc: bool,
     pub zero_telemetry: bool,
+    pub hardware_acceleration: bool,
 }
 
 struct ContentFilterSaveState {
@@ -749,12 +751,12 @@ impl WebKitRuntime {
                     c"webkit_settings_set_hardware_acceleration_policy",
                     unsafe extern "C" fn(*mut c_void, c_int)
                 ),
-                settings_set_enable_hyperlink_auditing: opt_fn!(
-                    c"webkit_settings_set_enable_hyperlink_auditing",
-                    unsafe extern "C" fn(*mut c_void, c_int)
-                ),
                 settings_set_enable_accelerated_2d_canvas: opt_fn!(
                     c"webkit_settings_set_enable_accelerated_2d_canvas",
+                    unsafe extern "C" fn(*mut c_void, c_int)
+                ),
+                settings_set_media_playback_requires_user_gesture: opt_fn!(
+                    c"webkit_settings_set_media_playback_requires_user_gesture",
                     unsafe extern "C" fn(*mut c_void, c_int)
                 ),
                 settings_set_enable_offline_web_application_cache: opt_fn!(
@@ -1053,9 +1055,10 @@ impl WebKitRuntime {
                 let mps = new_mps();
                 if !mps.is_null() {
                     set_limit(mps, limit_mb);
-                    set_cons(mps, 0.25);
-                    set_strict(mps, 0.45);
-                    set_poll(mps, 2.0);
+                    // Must set strict threshold BEFORE conservative (WebKit asserts conservative < strict)
+                    set_strict(mps, 0.78);
+                    set_cons(mps, 0.55);
+                    set_poll(mps, 5.0);
                     set_dm_mps(mps);
                     if let Some(free_fn) = self.fns.memory_pressure_settings_free {
                         free_fn(mps);
@@ -1262,8 +1265,10 @@ impl WebKitRuntime {
                     },
                 );
                 (self.fns.settings_set_enable_smooth_scrolling)(settings, 1);
-                if let Some(set_audit) = self.fns.settings_set_enable_hyperlink_auditing {
-                    set_audit(settings, 0);
+                if let Some(set_gesture) =
+                    self.fns.settings_set_media_playback_requires_user_gesture
+                {
+                    set_gesture(settings, 0);
                 }
                 if let Some(set_rtc) = self.fns.settings_set_enable_webrtc {
                     set_rtc(
@@ -1318,8 +1323,9 @@ impl WebKitRuntime {
                         set_ua(settings, c_ua.as_ptr());
                     }
                 }
+                let use_hw = cfg.hardware_acceleration && !cfg.force_software_compositing;
                 if let Some(set_2d) = self.fns.settings_set_enable_accelerated_2d_canvas {
-                    set_2d(settings, 0);
+                    set_2d(settings, if use_hw { 1 } else { 0 });
                 }
                 if let Some(set_appcache) =
                     self.fns.settings_set_enable_offline_web_application_cache
@@ -1339,7 +1345,9 @@ impl WebKitRuntime {
                     set_con(settings, 0);
                 }
                 if let Some(set_hw) = self.fns.settings_set_hardware_acceleration_policy {
-                    set_hw(settings, if cfg.force_software_compositing { 2 } else { 0 });
+                    // WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS = 1, NEVER = 2
+                    // (ON_DEMAND = 0 is deprecated in WebKit2GTK 2.54+ and equivalent to ALWAYS)
+                    set_hw(settings, if use_hw { 1 } else { 2 });
                 }
             }
             (self.fns.web_view_set_zoom_level)(view.as_raw(), (cfg.zoom_percent as f64) / 100.0);

@@ -17,8 +17,8 @@
 
 use ilpanda_core::audio_ui;
 use ilpanda_core::config::{
-    MasterConfig, SearchEngine, SidebarPosition, StartupBehavior, TabLayout, ThemeMode,
-    VaultUnlockMode, WebSecurityProfile,
+    ChromeColorMode, MasterConfig, SearchEngine, SidebarPosition, StartupBehavior, TabLayout,
+    ThemeMode, TranslationMode, VaultUnlockMode, WebSecurityProfile,
 };
 use ilpanda_core::crypto::{
     open_vault_v2_returning_key, seal_vault_v2_with_key, try_generate_random_bytes, SecureKey,
@@ -43,9 +43,10 @@ use ilpanda_engine::{
     MustMemoryManager, MustShieldEngine, MustTab, NetworkDecision, TabState,
 };
 use ilpanda_ui::{
-    AdaptiveChromaticEngine, InternalPagesRenderer, RuntimeStatusSnapshot, VaultEntryView,
-    WebAppView,
+    AdaptiveChromaticEngine, InternalPagesRenderer, RgbColor, RuntimeStatusSnapshot,
+    VaultEntryView, WebAppView,
 };
+use ilpanda_updater::{PandaUpdater, UpdateStatus};
 use ilpanda_webapp::{WebAppIsolationMode, WebAppManager};
 use must_backend_webkit::{WebKitAdapter, WebKitSandboxReport};
 use must_extensions::MustExtensionManager;
@@ -96,6 +97,7 @@ struct UiShellHandles {
     profile_top_btn: *mut c_void,
     profile_top_lbl: *mut c_void,
     webapp_install_btn: *mut c_void,
+    reader_btn: *mut c_void,
     translate_btn: *mut c_void,
     workspaces_box: *mut c_void,
     bookmarks_box: *mut c_void,
@@ -108,6 +110,8 @@ struct UiShellHandles {
     card_box: *mut c_void,
     ctx_banner: *mut c_void,
     ctx_banner_lbl: *mut c_void,
+    update_banner: *mut c_void,
+    update_banner_lbl: *mut c_void,
     current_context: Option<WebContextHandle>,
     webapp_mode: bool,
 }
@@ -140,6 +144,7 @@ impl UiShellHandles {
             profile_top_btn: ptr::null_mut(),
             profile_top_lbl: ptr::null_mut(),
             webapp_install_btn: ptr::null_mut(),
+            reader_btn: ptr::null_mut(),
             translate_btn: ptr::null_mut(),
             workspaces_box: ptr::null_mut(),
             bookmarks_box: ptr::null_mut(),
@@ -152,6 +157,8 @@ impl UiShellHandles {
             card_box: ptr::null_mut(),
             ctx_banner: ptr::null_mut(),
             ctx_banner_lbl: ptr::null_mut(),
+            update_banner: ptr::null_mut(),
+            update_banner_lbl: ptr::null_mut(),
             current_context: None,
             webapp_mode: false,
         }
@@ -169,6 +176,48 @@ static INTERNAL_PAGE_LOADING: AtomicBool = AtomicBool::new(false);
 static SESSION: Mutex<Option<BrowserSession>> = Mutex::new(None);
 static LAST_GTK_CSS: Mutex<String> = Mutex::new(String::new());
 static LAST_PERM_PROMPT: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// Thread-safe queue of `(webview_raw_ptr, js_code)` produced by background workers (e.g. online translator)
+/// and drained safely on the GTK main loop.
+static PENDING_JS_QUEUE: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+/// Pending GitHub update notification produced by the background updater thread.
+static PENDING_UPDATE_INFO: Mutex<Option<(String, String, String, bool)>> = Mutex::new(None);
+static LIVE_WEBVIEWS: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+
+fn mark_webview_live(ptr: *mut c_void) {
+    if ptr.is_null() {
+        return;
+    }
+    let mut guard = LIVE_WEBVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get_or_insert_with(HashSet::new).insert(ptr as usize);
+}
+
+fn unmark_webview_live(ptr: *mut c_void) {
+    if ptr.is_null() {
+        return;
+    }
+    let mut guard = LIVE_WEBVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(set) = guard.as_mut() {
+        set.remove(&(ptr as usize));
+    }
+}
+
+fn is_webview_live(ptr: *mut c_void) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    let guard = LIVE_WEBVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .map(|s| s.contains(&(ptr as usize)))
+        .unwrap_or(false)
+}
+
+fn safe_cstr(s: &str) -> CString {
+    CString::new(s).unwrap_or_else(|_| {
+        let cleaned: String = s.chars().filter(|c| *c != '\0').collect();
+        CString::new(cleaned).unwrap_or_default()
+    })
+}
 
 fn lock_session() -> std::sync::MutexGuard<'static, Option<BrowserSession>> {
     SESSION.lock().unwrap_or_else(|e| e.into_inner())
@@ -301,6 +350,7 @@ struct InjectionPlan {
     vp_js: Option<String>,
     ctx_js: Option<String>,
     smart_dark: bool,
+    liquid_glass: bool,
     is_store_detail: bool,
     prefetch_host: Option<String>,
     ext_css: Vec<String>,
@@ -358,6 +408,9 @@ struct BrowserSession {
     action_token: String,
     last_vault_activity: Instant,
     is_private: bool,
+    live_site_color: Option<RgbColor>,
+    pending_update_version: Option<String>,
+    pending_update_url: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -1537,7 +1590,7 @@ impl GuiRunner {
             webkit.apply_security_profile(
                 config.privacy.security_profile == WebSecurityProfile::Lockdown,
             );
-            webkit.apply_memory_pressure_settings(96);
+            webkit.apply_memory_pressure_settings(256);
             // CR-02: Create an ephemeral context in --private/temporary mode (fail-closed if unavailable),
             // or a per-profile isolated WebContext for persistent profiles.
             let ctx_opt = if initial_is_temp {
@@ -1639,6 +1692,9 @@ impl GuiRunner {
                 action_token,
                 last_vault_activity: Instant::now(),
                 is_private: is_private_mode,
+                live_site_color: None,
+                pending_update_version: None,
+                pending_update_url: None,
             });
         }
 
@@ -1646,7 +1702,10 @@ impl GuiRunner {
         let site_color = AdaptiveChromaticEngine::extract_site_color_from_url(effective_target);
         let palette =
             AdaptiveChromaticEngine::resolve_theme(&config.appearance.theme_mode, site_color);
-        let css = palette.generate_gtk_css_with_radius(config.appearance.viewport_border_radius_px);
+        let css = palette.generate_gtk_css_with_options(
+            config.appearance.viewport_border_radius_px,
+            config.appearance.liquid_glass_enabled,
+        );
 
         let provider = (gtk.gtk_css_provider_new)();
         let screen = (gtk.gdk_screen_get_default)();
@@ -1845,11 +1904,22 @@ impl GuiRunner {
         }
         Self::set_shell_handle(|h| h.entry = url_entry);
 
-        let btn_translate = Self::make_sym_btn(
-            &gtk,
-            "accessories-dictionary-symbolic",
-            "Traduci pagina (Locale)",
-        );
+        let btn_reader = Self::make_sym_btn(&gtk, "view-paged-symbolic", "Modalità lettura (F9)");
+        let brd_ctx = (gtk.gtk_widget_get_style_context)(btn_reader);
+        if !brd_ctx.is_null() {
+            (gtk.gtk_style_context_remove_class)(
+                brd_ctx,
+                b"must-icon-btn\0".as_ptr() as *const c_char,
+            );
+            (gtk.gtk_style_context_add_class)(
+                brd_ctx,
+                b"must-url-action-btn\0".as_ptr() as *const c_char,
+            );
+        }
+        Self::set_shell_handle(|h| h.reader_btn = btn_reader);
+
+        let btn_translate =
+            Self::make_sym_btn(&gtk, "accessories-dictionary-symbolic", "Traduci pagina");
         let btx_ctx = (gtk.gtk_widget_get_style_context)(btn_translate);
         if !btx_ctx.is_null() {
             (gtk.gtk_style_context_remove_class)(
@@ -1882,6 +1952,7 @@ impl GuiRunner {
         (gtk.gtk_box_pack_start)(url_bar_box, url_entry, 1, 1, 0);
         (gtk.gtk_box_pack_end)(url_bar_box, btn_webapp_install, 0, 0, 0);
         (gtk.gtk_box_pack_end)(url_bar_box, btn_translate, 0, 0, 0);
+        (gtk.gtk_box_pack_end)(url_bar_box, btn_reader, 0, 0, 0);
         (gtk.gtk_box_pack_start)(topbar, url_bar_box, 1, 1, 8);
 
         let btn_shield = Self::make_sym_btn(&gtk, "security-high-symbolic", "AdBlock");
@@ -1963,6 +2034,59 @@ impl GuiRunner {
             h.ctx_banner_lbl = ctx_lbl;
         });
 
+        // Non-blocking Liquid Glass Update Banner (GitHub Releases)
+        let update_banner = (gtk.gtk_box_new)(0, 8);
+        let upd_b_ctx = (gtk.gtk_widget_get_style_context)(update_banner);
+        if !upd_b_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                upd_b_ctx,
+                b"must-update-banner\0".as_ptr() as *const c_char,
+            );
+        }
+        let upd_lbl = (gtk.gtk_label_new)(
+            b"Nuova versione di IlPanda disponibile su GitHub.\0".as_ptr() as *const c_char,
+        );
+        (gtk.gtk_label_set_xalign)(upd_lbl, 0.0);
+        let btn_upd_now =
+            (gtk.gtk_button_new_with_label)(b"Aggiorna ora\0".as_ptr() as *const c_char);
+        let btn_upd_later =
+            (gtk.gtk_button_new_with_label)(b"Pi\xC3\xB9 tardi\0".as_ptr() as *const c_char);
+        let btn_upd_skip =
+            (gtk.gtk_button_new_with_label)(b"Ignora versione\0".as_ptr() as *const c_char);
+        (gtk.gtk_box_pack_start)(update_banner, upd_lbl, 1, 1, 8);
+        (gtk.gtk_box_pack_end)(update_banner, btn_upd_skip, 0, 0, 4);
+        (gtk.gtk_box_pack_end)(update_banner, btn_upd_later, 0, 0, 4);
+        (gtk.gtk_box_pack_end)(update_banner, btn_upd_now, 0, 0, 4);
+        (gtk.gtk_box_pack_start)(root_vbox, update_banner, 0, 0, 0);
+        (gtk.g_signal_connect_data)(
+            btn_upd_now,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_update_now_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            btn_upd_later,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_update_later_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            btn_upd_skip,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_update_skip_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        Self::set_shell_handle(|h| {
+            h.update_banner = update_banner;
+            h.update_banner_lbl = upd_lbl;
+        });
+
         (gtk.g_signal_connect_data)(
             btn_pin,
             b"clicked\0".as_ptr() as *const c_char,
@@ -2039,6 +2163,14 @@ impl GuiRunner {
             btn_perms,
             b"clicked\0".as_ptr() as *const c_char,
             Self::on_site_info_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            btn_reader,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_reader_mode_clicked,
             ptr::null_mut(),
             ptr::null_mut(),
             0,
@@ -2767,9 +2899,43 @@ impl GuiRunner {
         if !ctx_b.is_null() {
             (gtk.gtk_widget_set_visible)(ctx_b, 0);
         }
+        let upd_b = Self::shell_handles().update_banner;
+        if !upd_b.is_null() {
+            (gtk.gtk_widget_set_visible)(upd_b, 0);
+        }
         Self::sync_tab_layout_ui();
         Self::set_browser_chrome_visible(!is_chromeless);
 
+        if config.general.auto_check_updates && !is_private_mode && !is_webapp {
+            let cur_ver = ilpanda_core::version().to_string();
+            let dismissed = config.general.dismissed_update_version.clone();
+            std::thread::spawn(move || {
+                let updater = PandaUpdater::new(&cur_ver);
+                let (status, release_opt) = updater.check_latest_update();
+                if let UpdateStatus::UpdateAvailable {
+                    latest_version,
+                    release_url,
+                    is_flatpak,
+                    instruction_message,
+                    ..
+                } = status
+                {
+                    if latest_version != dismissed {
+                        let target_url = release_opt
+                            .as_ref()
+                            .and_then(PandaUpdater::pick_platform_asset)
+                            .map(|a| a.browser_download_url.clone())
+                            .unwrap_or(release_url);
+                        if let Ok(mut slot) = PENDING_UPDATE_INFO.lock() {
+                            *slot =
+                                Some((latest_version, target_url, instruction_message, is_flatpak));
+                        }
+                    }
+                }
+            });
+        }
+
+        (gtk.g_timeout_add_seconds)(1, Self::on_background_pump_tick, ptr::null_mut());
         (gtk.g_timeout_add_seconds)(30, Self::on_auto_optimize_tick, ptr::null_mut());
         (gtk.gtk_main)();
         true
@@ -2786,14 +2952,16 @@ impl GuiRunner {
         } else {
             None
         };
-        webkit.apply_view_settings_full(
+        webkit.apply_view_settings_with_hw(
             webview,
             ua,
             config.appearance.page_zoom_percent,
             config.privacy.security_profile == WebSecurityProfile::Lockdown,
             config.privacy.webrtc_ip_leak_protection,
             config.privacy.zero_telemetry,
+            config.performance.hardware_acceleration,
         );
+        mark_webview_live(webview.as_raw());
         // Register native IPC message handlers for Vault (H-03) and isolated Video Player (§10)
         if webkit.register_script_message_handler(webview, "ilpandaVault", None) {
             let cm = webkit.user_content_manager_raw(webview);
@@ -2837,6 +3005,38 @@ impl GuiRunner {
                         unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
                         unsafe extern "C" fn(*mut c_void, *mut c_void),
                     >(Self::on_ctx_script_message),
+                    webview.as_raw(),
+                    ptr::null_mut(),
+                    0,
+                );
+            }
+        }
+        if webkit.register_script_message_handler(webview, "ilpandaTheme", None) {
+            let cm = webkit.user_content_manager_raw(webview);
+            if !cm.is_null() {
+                (gtk.g_signal_connect_data)(
+                    cm,
+                    b"script-message-received::ilpandaTheme\0".as_ptr() as *const c_char,
+                    std::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+                        unsafe extern "C" fn(*mut c_void, *mut c_void),
+                    >(Self::on_theme_script_message),
+                    webview.as_raw(),
+                    ptr::null_mut(),
+                    0,
+                );
+            }
+        }
+        if webkit.register_script_message_handler(webview, "ilpandaTranslate", None) {
+            let cm = webkit.user_content_manager_raw(webview);
+            if !cm.is_null() {
+                (gtk.g_signal_connect_data)(
+                    cm,
+                    b"script-message-received::ilpandaTranslate\0".as_ptr() as *const c_char,
+                    std::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+                        unsafe extern "C" fn(*mut c_void, *mut c_void),
+                    >(Self::on_translate_script_message),
                     webview.as_raw(),
                     ptr::null_mut(),
                     0,
@@ -3067,6 +3267,7 @@ impl GuiRunner {
             // Destroy all previous profile tab WebViews unlocked before mounting the new isolated view
             unsafe {
                 for old_wv in old_tab_wvs {
+                    unmark_webview_live(old_wv.as_raw());
                     (gtk.gtk_container_remove)(card_box, old_wv.as_raw());
                     (gtk.gtk_widget_destroy)(old_wv.as_raw());
                 }
@@ -3185,6 +3386,7 @@ impl GuiRunner {
         }
         let active_raw = Self::shell_handles().webview.map(|w| w.as_raw());
         for wv in views {
+            unmark_webview_live(wv.as_raw());
             if Some(wv.as_raw()) == active_raw {
                 Self::set_shell_handle(|h| h.webview = None);
             }
@@ -3942,10 +4144,31 @@ impl GuiRunner {
         if css_provider.is_null() {
             return;
         }
-        let site_color = AdaptiveChromaticEngine::extract_site_color_from_url(url);
-        let palette =
-            AdaptiveChromaticEngine::resolve_theme(&config.appearance.theme_mode, site_color);
-        let css = palette.generate_gtk_css_with_radius(config.appearance.viewport_border_radius_px);
+        let (gtk, live_color) = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => (s.gtk, s.live_site_color),
+                None => return,
+            }
+        };
+        let use_dynamic = config.appearance.chrome_color_mode == ChromeColorMode::DynamicSite;
+        let site_color = if use_dynamic {
+            live_color.unwrap_or_else(|| AdaptiveChromaticEngine::extract_site_color_from_url(url))
+        } else {
+            RgbColor::new(0x16, 0x19, 0x24)
+        };
+        let effective_mode = if use_dynamic {
+            &config.appearance.theme_mode
+        } else if matches!(config.appearance.theme_mode, ThemeMode::Adaptive) {
+            &ThemeMode::MustSlate
+        } else {
+            &config.appearance.theme_mode
+        };
+        let palette = AdaptiveChromaticEngine::resolve_theme(effective_mode, site_color);
+        let css = palette.generate_gtk_css_with_options(
+            config.appearance.viewport_border_radius_px,
+            config.appearance.liquid_glass_enabled,
+        );
 
         if let Ok(mut last) = LAST_GTK_CSS.lock() {
             if *last == css {
@@ -3954,18 +4177,15 @@ impl GuiRunner {
             *last = css.clone();
         }
 
-        let guard = lock_session();
-        if let Some(session) = guard.as_ref() {
-            if let Ok(c_css) = CString::new(css) {
-                unsafe {
-                    (session.gtk.gtk_css_provider_load_from_data)(
-                        css_provider,
-                        c_css.as_ptr(),
-                        -1,
-                        ptr::null_mut(),
-                    );
-                }
-            }
+        // Release SESSION mutex BEFORE calling GTK CSS APIs (avoids re-entrancy deadlocks)
+        let c_css = safe_cstr(&css);
+        unsafe {
+            (gtk.gtk_css_provider_load_from_data)(
+                css_provider,
+                c_css.as_ptr(),
+                -1,
+                ptr::null_mut(),
+            );
         }
     }
 
@@ -3980,11 +4200,18 @@ impl GuiRunner {
             || destination.contains("chrome.google.com/webstore/detail/")
             || (destination.contains("addons.mozilla.org/") && destination.contains("/addon/"));
 
-        let smart_dark = session.config.appearance.force_smart_dark_mode;
+        let smart_dark = session.config.appearance.force_smart_dark_mode
+            && !session
+                .config
+                .appearance
+                .night_mode_exclusions
+                .iter()
+                .any(|ex| destination.contains(ex.as_str()));
+        let liquid_glass = session.config.appearance.liquid_glass_enabled;
         let shield_on =
             session.config.privacy.must_shield_enabled && session.config.privacy.adblock_enabled;
         let priv_sig = format!(
-            "sh={}|af={}|wr={}|ua={}|aa={}|dl={}|sl={}|vb={}",
+            "sh={}|af={}|wr={}|ua={}|aa={}|dl={}|sl={}|vb={}|lg={}",
             shield_on,
             session.config.privacy.anti_fingerprinting,
             session.config.privacy.webrtc_ip_leak_protection,
@@ -3993,6 +4220,7 @@ impl GuiRunner {
             session.config.media.download_enabled,
             session.config.media.subtitles_language,
             session.config.media.volume_boost_max,
+            liquid_glass,
         );
         let cache_key = if destination.starts_with("panda://") {
             "panda://".to_string()
@@ -4044,6 +4272,7 @@ impl GuiRunner {
                 vp_js: None,
                 ctx_js: None,
                 smart_dark: false,
+                liquid_glass: false,
                 is_store_detail: false,
                 prefetch_host: None,
                 ext_css: Vec::new(),
@@ -4182,6 +4411,7 @@ impl GuiRunner {
             vp_js,
             ctx_js,
             smart_dark: is_web && smart_dark,
+            liquid_glass: is_web && liquid_glass,
             is_store_detail: is_web && is_store_detail,
             prefetch_host,
             ext_css: ext_bundle.css,
@@ -4265,6 +4495,17 @@ impl GuiRunner {
                 true,
             );
         }
+        if plan.liquid_glass {
+            let band_js = MustEngine::generate_liquid_glass_band_script(84);
+            webkit.add_user_script(webview, &band_js, true, true);
+        }
+        webkit.add_user_script(
+            webview,
+            MustEngine::generate_theme_color_extractor_script(),
+            true,
+            true,
+        );
+        webkit.add_user_script(webview, MustEngine::generate_drm_probe_script(), true, true);
         if plan.is_store_detail {
             let store_banner_js = r##"(function(){
 if(document.getElementById('__ilpanda_store_bar'))return;
@@ -4349,6 +4590,14 @@ document.body&&document.body.appendChild(b);
         js_result: *mut c_void,
         user_data: *mut c_void,
     ) {
+        if !is_webview_live(user_data)
+            && !Self::shell_handles()
+                .webview
+                .map(|w| is_webview_live(w.as_raw()))
+                .unwrap_or(false)
+        {
+            return;
+        }
         let webkit = {
             let guard = lock_session();
             match guard.as_ref().and_then(|s| s.webkit.clone()) {
@@ -4356,8 +4605,11 @@ document.body&&document.body.appendChild(b);
                 None => return,
             }
         };
-        let Some(wv) = WebViewHandle::from_raw(user_data).or_else(|| Self::shell_handles().webview)
-        else {
+        let Some(wv) = (if is_webview_live(user_data) {
+            WebViewHandle::from_raw(user_data)
+        } else {
+            Self::shell_handles().webview
+        }) else {
             return;
         };
         let cur_uri = webkit.current_uri(wv).unwrap_or_default();
@@ -4954,6 +5206,10 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         if !wa_btn.is_null() {
             unsafe { (gtk.gtk_widget_set_visible)(wa_btn, if show_web_actions { 1 } else { 0 }) };
         }
+        let rd_btn = handles.reader_btn;
+        if !rd_btn.is_null() {
+            unsafe { (gtk.gtk_widget_set_visible)(rd_btn, if show_web_actions { 1 } else { 0 }) };
+        }
         let tx_btn = handles.translate_btn;
         if !tx_btn.is_null() {
             unsafe { (gtk.gtk_widget_set_visible)(tx_btn, if show_web_actions { 1 } else { 0 }) };
@@ -4961,11 +5217,11 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
 
         if let (Some(webview), Some(webkit)) = (active_wv, wk_opt.as_ref()) {
             if destination.starts_with("http://") || destination.starts_with("https://") {
+                INTERNAL_PAGE_LOADING.store(false, Ordering::Release);
                 webkit.load_uri(webview, destination);
             } else if let Some(html) = html_to_load {
                 INTERNAL_PAGE_LOADING.store(true, Ordering::Release);
                 webkit.load_html(webview, &html, Some("panda://internal/"));
-                INTERNAL_PAGE_LOADING.store(false, Ordering::Release);
             }
         } else {
             let buffer = handles.text_buffer;
@@ -6418,6 +6674,32 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                 }
                 Self::load_url_into_active_viewport("panda://settings?tab=generale", None);
             }
+            "check-updates" => {
+                let cur_ver = ilpanda_core::version().to_string();
+                std::thread::spawn(move || {
+                    let updater = PandaUpdater::new(&cur_ver);
+                    let (status, release_opt) = updater.check_latest_update();
+                    if let UpdateStatus::UpdateAvailable {
+                        latest_version,
+                        release_url,
+                        is_flatpak,
+                        instruction_message,
+                        ..
+                    } = status
+                    {
+                        let target_url = release_opt
+                            .as_ref()
+                            .and_then(PandaUpdater::pick_platform_asset)
+                            .map(|a| a.browser_download_url.clone())
+                            .unwrap_or(release_url);
+                        if let Ok(mut slot) = PENDING_UPDATE_INFO.lock() {
+                            *slot =
+                                Some((latest_version, target_url, instruction_message, is_flatpak));
+                        }
+                    }
+                });
+                Self::load_url_into_active_viewport("panda://about", None);
+            }
             "langpack-remove" => {
                 let lang = parsed
                     .query_pairs()
@@ -6926,6 +7208,11 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             return 1;
         }
 
+        // Allow internal base URI emitted asynchronously by load_html
+        if uri == "panda://internal/" || uri == "about:blank" {
+            webkit.decision_use(decision_handle);
+            return 0;
+        }
         if uri.starts_with("panda://") {
             webkit.decision_ignore(decision_handle);
             Self::navigate_to(&uri);
@@ -7386,11 +7673,15 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             return 0;
         }
         let rev = Self::shell_handles().revealer;
-        let guard = lock_session();
-        if let Some(session) = guard.as_ref() {
-            if !rev.is_null() {
-                (session.gtk.gtk_revealer_set_reveal_child)(rev, 1);
+        let gtk = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return 0,
             }
+        };
+        if !rev.is_null() {
+            (gtk.gtk_revealer_set_reveal_child)(rev, 1);
         }
         0
     }
@@ -7412,11 +7703,15 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             return 0;
         }
         let rev = Self::shell_handles().revealer;
-        let guard = lock_session();
-        if let Some(session) = guard.as_ref() {
-            if !rev.is_null() {
-                (session.gtk.gtk_revealer_set_reveal_child)(rev, 0);
+        let gtk = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return 0,
             }
+        };
+        if !rev.is_null() {
+            (gtk.gtk_revealer_set_reveal_child)(rev, 0);
         }
         0
     }
@@ -7454,10 +7749,14 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         if pop.is_null() {
             return;
         }
-        let guard = lock_session();
-        if let Some(session) = guard.as_ref() {
-            (session.gtk.gtk_popover_popup)(pop);
-        }
+        let gtk = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return,
+            }
+        };
+        (gtk.gtk_popover_popup)(pop);
     }
 
     unsafe extern "C" fn on_sidebar_mode_pinned(_w: *mut c_void, _d: *mut c_void) {
@@ -8144,7 +8443,10 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         if Some(webview) != Self::shell_handles().webview.map(|w| w.as_raw()) {
             return;
         }
-        // WEBKIT_LOAD_FINISHED = 3
+        // WEBKIT_LOAD_COMMITTED = 2, WEBKIT_LOAD_FINISHED = 3
+        if load_event == 2 || load_event == 3 {
+            INTERNAL_PAGE_LOADING.store(false, Ordering::Release);
+        }
         if load_event == 3 {
             Self::sync_webview_uri_to_bar(true);
         }
@@ -8634,10 +8936,14 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             Self::navigate_to("panda://permissions");
             return;
         }
-        let guard = lock_session();
-        if let Some(session) = guard.as_ref() {
-            (session.gtk.gtk_popover_popup)(pop);
-        }
+        let gtk = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return,
+            }
+        };
+        (gtk.gtk_popover_popup)(pop);
     }
 
     unsafe extern "C" fn on_site_sec_open_clicked(_w: *mut c_void, _d: *mut c_void) {
@@ -8799,6 +9105,12 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         Self::navigate_to("panda://adblock");
     }
 
+    unsafe extern "C" fn on_reader_mode_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::play_ui_sound();
+        Self::popdown_menu();
+        Self::run_javascript_on_webview(MustEngine::generate_reader_mode_toggle_script());
+    }
+
     unsafe extern "C" fn on_translate_page_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::popdown_menu();
         let script = {
@@ -8806,12 +9118,257 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             let Some(session) = guard.as_ref() else {
                 return;
             };
-            session.translator_mgr.generate_in_place_translator_js(
-                &session.config.general.translation_target_lang,
-                session.config.general.translation_auto_detect,
-            )
+            let allow_online = session.config.general.translation_mode == TranslationMode::Auto;
+            session
+                .translator_mgr
+                .generate_in_place_translator_js_with_mode(
+                    &session.config.general.translation_target_lang,
+                    session.config.general.translation_auto_detect,
+                    allow_online,
+                )
         };
         Self::run_javascript_on_webview(&script);
+    }
+
+    unsafe extern "C" fn on_theme_script_message(
+        _cm: *mut c_void,
+        js_result: *mut c_void,
+        user_data: *mut c_void,
+    ) {
+        if !is_webview_live(user_data) {
+            return;
+        }
+        let webkit = {
+            let guard = lock_session();
+            match guard.as_ref().and_then(|s| s.webkit.clone()) {
+                Some(wk) => wk,
+                None => return,
+            }
+        };
+        let Some(raw_json) = webkit.runtime().extract_js_result_string(js_result) else {
+            return;
+        };
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw_json) else {
+            return;
+        };
+        let Some(hex) = payload.get("color").and_then(|c| c.as_str()) else {
+            return;
+        };
+        let Some(color) = RgbColor::from_hex(hex) else {
+            return;
+        };
+        let (cfg, url) = {
+            let mut guard = lock_session();
+            let Some(s) = guard.as_mut() else {
+                return;
+            };
+            s.live_site_color = Some(color);
+            (s.config.clone(), s.last_loaded_url.clone())
+        };
+        if cfg.appearance.chrome_color_mode == ChromeColorMode::DynamicSite {
+            Self::apply_theme_css(&cfg, &url);
+        }
+    }
+
+    unsafe extern "C" fn on_translate_script_message(
+        _cm: *mut c_void,
+        js_result: *mut c_void,
+        user_data: *mut c_void,
+    ) {
+        if !is_webview_live(user_data) {
+            return;
+        }
+        let (webkit, allow_online) = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => match s.webkit.clone() {
+                    Some(wk) => (
+                        wk,
+                        s.config.general.translation_mode == TranslationMode::Auto,
+                    ),
+                    None => return,
+                },
+                None => return,
+            }
+        };
+        if !allow_online {
+            return;
+        }
+        let Some(raw_json) = webkit.runtime().extract_js_result_string(js_result) else {
+            return;
+        };
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw_json) else {
+            return;
+        };
+        let Some(req_id) = payload
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let source = payload
+            .get("source")
+            .and_then(|v| v.as_str())
+            .unwrap_or("autodetect")
+            .to_string();
+        let target = payload
+            .get("target")
+            .and_then(|v| v.as_str())
+            .unwrap_or("it")
+            .to_string();
+        let texts: Vec<String> = payload
+            .get("texts")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if texts.is_empty() || texts.len() > 32 {
+            return;
+        }
+        let wv_ptr = user_data as usize;
+        std::thread::spawn(move || {
+            let res = LocalTranslatorManager::translate_batch_online(&texts, &source, &target);
+            let (arr_json, ok) = match res {
+                Ok(out) => (
+                    serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string()),
+                    "true",
+                ),
+                Err(_) => ("[]".to_string(), "false"),
+            };
+            let id_json = serde_json::to_string(&req_id).unwrap_or_else(|_| "\"\"".to_string());
+            let js = format!(
+                "if(window.__ilpandaTxApply)window.__ilpandaTxApply({id_json},{arr_json},{ok});"
+            );
+            if let Ok(mut q) = PENDING_JS_QUEUE.lock() {
+                if q.len() < 64 {
+                    q.push((wv_ptr, js));
+                }
+            }
+        });
+    }
+
+    unsafe extern "C" fn on_background_pump_tick(_data: *mut c_void) -> c_int {
+        // 1. Drain queued JS results from background workers (e.g. online translator)
+        let pending_js: Vec<(usize, String)> = {
+            if let Ok(mut q) = PENDING_JS_QUEUE.lock() {
+                std::mem::take(&mut *q)
+            } else {
+                Vec::new()
+            }
+        };
+        if !pending_js.is_empty() {
+            let wk_handle_opt = {
+                let guard = lock_session();
+                guard.as_ref().and_then(|s| s.webkit.clone())
+            };
+            if let Some(wk) = wk_handle_opt {
+                for (wv_ptr, js) in pending_js {
+                    let raw = wv_ptr as *mut c_void;
+                    if is_webview_live(raw) {
+                        if let Some(wv) = WebViewHandle::from_raw(raw) {
+                            wk.run_javascript(wv, &js);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Display GitHub update banner if background check found a newer release
+        let pending_upd = PENDING_UPDATE_INFO.lock().ok().and_then(|mut s| s.take());
+        if let Some((latest_ver, target_url, _msg, is_flatpak)) = pending_upd {
+            let gtk_opt = {
+                let mut guard = lock_session();
+                if let Some(s) = guard.as_mut() {
+                    s.pending_update_version = Some(latest_ver.clone());
+                    s.pending_update_url = Some(target_url);
+                    Some(s.gtk)
+                } else {
+                    None
+                }
+            };
+            if let Some(gtk) = gtk_opt {
+                let handles = Self::shell_handles();
+                if !handles.update_banner_lbl.is_null() {
+                    let text = if is_flatpak {
+                        format!(
+                            "🐼 Nuova versione {} disponibile! Clicca Aggiorna ora per scaricare il pacchetto Flatpak o usa 'flatpak update'.",
+                            latest_ver
+                        )
+                    } else {
+                        format!(
+                            "🐼 Nuova versione {} disponibile su GitHub! Vuoi aggiornare IlPanda?",
+                            latest_ver
+                        )
+                    };
+                    let c_txt = safe_cstr(&text);
+                    (gtk.gtk_label_set_text)(handles.update_banner_lbl, c_txt.as_ptr());
+                }
+                if !handles.update_banner.is_null() {
+                    (gtk.gtk_widget_set_visible)(handles.update_banner, 1);
+                }
+            }
+        }
+        1
+    }
+
+    unsafe extern "C" fn on_update_now_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::play_ui_sound();
+        let (gtk, url_opt) = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => (Some(s.gtk), s.pending_update_url.clone()),
+                None => (None, None),
+            }
+        };
+        if let Some(gtk) = gtk {
+            let b = Self::shell_handles().update_banner;
+            if !b.is_null() {
+                (gtk.gtk_widget_set_visible)(b, 0);
+            }
+        }
+        let target = url_opt
+            .unwrap_or_else(|| "https://github.com/d4ruerk/IlPanda/releases/latest".to_string());
+        Self::open_url_in_new_tab(&target);
+    }
+
+    unsafe extern "C" fn on_update_later_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::play_ui_sound();
+        let gtk = {
+            let guard = lock_session();
+            guard.as_ref().map(|s| s.gtk)
+        };
+        if let Some(gtk) = gtk {
+            let b = Self::shell_handles().update_banner;
+            if !b.is_null() {
+                (gtk.gtk_widget_set_visible)(b, 0);
+            }
+        }
+    }
+
+    unsafe extern "C" fn on_update_skip_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::play_ui_sound();
+        let gtk = {
+            let mut guard = lock_session();
+            if let Some(s) = guard.as_mut() {
+                if let Some(ver) = s.pending_update_version.clone() {
+                    s.config.general.dismissed_update_version = ver;
+                    let _ = s.config.save_to_file(&s.config_path);
+                }
+                Some(s.gtk)
+            } else {
+                None
+            }
+        };
+        if let Some(gtk) = gtk {
+            let b = Self::shell_handles().update_banner;
+            if !b.is_null() {
+                (gtk.gtk_widget_set_visible)(b, 0);
+            }
+        }
     }
 
     unsafe extern "C" fn on_webapps_clicked(_w: *mut c_void, _d: *mut c_void) {
@@ -9218,6 +9775,16 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         let alt = (mods & 0x08) != 0;
         let kv = ev.keyval;
 
+        if !ctrl && !alt && kv == 0xffc6 {
+            // F9 -> Reader Mode
+            Self::on_reader_mode_clicked(ptr::null_mut(), ptr::null_mut());
+            return 1;
+        }
+        if ctrl && alt && (kv == 0x72 || kv == 0x52) {
+            // Ctrl+Alt+R -> Reader Mode
+            Self::on_reader_mode_clicked(ptr::null_mut(), ptr::null_mut());
+            return 1;
+        }
         if !ctrl && !alt && kv == 0xffc8 {
             // F11
             Self::toggle_fullscreen();

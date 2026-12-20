@@ -4,6 +4,20 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub enum ChromeColorMode {
+    #[default]
+    DynamicSite,
+    StaticColor,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub enum TranslationMode {
+    #[default]
+    Auto,
+    LocalOnly,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub enum ThemeMode {
     #[serde(alias = "ZenDark")]
     MustSlate,
@@ -147,6 +161,9 @@ pub struct GeneralConfig {
     pub news_language: String,
     pub translation_auto_detect: bool,
     pub translation_target_lang: String,
+    pub translation_mode: TranslationMode,
+    pub auto_check_updates: bool,
+    pub dismissed_update_version: String,
 }
 
 impl Default for GeneralConfig {
@@ -204,6 +221,9 @@ impl Default for GeneralConfig {
             news_language: "int".to_string(),
             translation_auto_detect: true,
             translation_target_lang: "it".to_string(),
+            translation_mode: TranslationMode::Auto,
+            auto_check_updates: true,
+            dismissed_update_version: String::new(),
         }
     }
 }
@@ -223,6 +243,9 @@ pub struct AppearanceConfig {
     pub page_zoom_percent: u16,
     pub show_kofi_badge_in_newtab: bool,
     pub force_smart_dark_mode: bool,
+    pub night_mode_exclusions: Vec<String>,
+    pub liquid_glass_enabled: bool,
+    pub chrome_color_mode: ChromeColorMode,
     pub compact_mode: bool,
     pub ambient_gradient: bool,
     pub remote_newtab_wallpaper: bool,
@@ -244,6 +267,9 @@ impl Default for AppearanceConfig {
             page_zoom_percent: 100,
             show_kofi_badge_in_newtab: true,
             force_smart_dark_mode: false,
+            night_mode_exclusions: Vec::new(),
+            liquid_glass_enabled: true,
+            chrome_color_mode: ChromeColorMode::DynamicSite,
             compact_mode: false,
             ambient_gradient: true,
             remote_newtab_wallpaper: false,
@@ -560,6 +586,7 @@ pub struct DiscordConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct MasterConfig {
+    pub config_schema_version: u32,
     pub general: GeneralConfig,
     pub appearance: AppearanceConfig,
     pub search: SearchConfig,
@@ -586,10 +613,20 @@ fn is_valid_ascii_hex_color(s: &str) -> bool {
 }
 
 impl MasterConfig {
+    pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+
     pub fn load_or_default(path: &Path) -> Self {
         if path.exists() {
             if let Ok(content) = std::fs::read_to_string(path) {
-                if let Ok(cfg) = toml::from_str(&content) {
+                if let Ok(mut cfg) = toml::from_str::<MasterConfig>(&content) {
+                    if cfg.config_schema_version < Self::CURRENT_SCHEMA_VERSION {
+                        let backup =
+                            path.with_extension(format!("toml.v{}.bak", cfg.config_schema_version));
+                        if !backup.exists() {
+                            let _ = std::fs::copy(path, &backup);
+                        }
+                        cfg.config_schema_version = Self::CURRENT_SCHEMA_VERSION;
+                    }
                     return cfg;
                 }
                 // Preserve corrupted config/salt rather than silently discarding it on next write
@@ -599,7 +636,10 @@ impl MasterConfig {
                 }
             }
         }
-        Self::default()
+        Self {
+            config_schema_version: Self::CURRENT_SCHEMA_VERSION,
+            ..Self::default()
+        }
     }
 
     pub fn save_to_file(&self, path: &Path) -> anyhow::Result<()> {
@@ -745,6 +785,34 @@ impl MasterConfig {
                 } else {
                     false
                 }
+            }
+            "general.translation_mode" => {
+                self.general.translation_mode = if val.trim().eq_ignore_ascii_case("local_only") {
+                    TranslationMode::LocalOnly
+                } else {
+                    TranslationMode::Auto
+                };
+                true
+            }
+            "general.auto_check_updates" => {
+                self.general.auto_check_updates = parse_bool(val);
+                true
+            }
+            "general.dismissed_update_version" => {
+                self.general.dismissed_update_version = val.trim().to_string();
+                true
+            }
+            "appearance.liquid_glass_enabled" => {
+                self.appearance.liquid_glass_enabled = parse_bool(val);
+                true
+            }
+            "appearance.chrome_color_mode" => {
+                self.appearance.chrome_color_mode = if val.trim().eq_ignore_ascii_case("static") {
+                    ChromeColorMode::StaticColor
+                } else {
+                    ChromeColorMode::DynamicSite
+                };
+                true
             }
             "appearance.theme" => match val.trim() {
                 "adaptive" => {

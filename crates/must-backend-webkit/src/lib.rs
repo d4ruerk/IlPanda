@@ -238,6 +238,28 @@ impl WebKitAdapter {
         block_webrtc: bool,
         zero_telemetry: bool,
     ) {
+        self.apply_view_settings_with_hw(
+            view,
+            normalized_user_agent,
+            zoom_percent,
+            lockdown_mode,
+            block_webrtc,
+            zero_telemetry,
+            true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_view_settings_with_hw(
+        &self,
+        view: WebViewHandle,
+        normalized_user_agent: Option<String>,
+        zoom_percent: u16,
+        lockdown_mode: bool,
+        block_webrtc: bool,
+        zero_telemetry: bool,
+        hardware_acceleration: bool,
+    ) {
         self.runtime.apply_view_settings(
             view,
             &WebViewSettingsConfig {
@@ -247,6 +269,7 @@ impl WebKitAdapter {
                 lockdown_mode,
                 block_webrtc,
                 zero_telemetry,
+                hardware_acceleration,
             },
         );
     }

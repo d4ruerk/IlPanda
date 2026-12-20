@@ -482,43 +482,145 @@ impl LocalTranslatorManager {
         serde_json::to_string(&merged_packs).unwrap_or_else(|_| "{}".to_string())
     }
 
-    /// Builds a self-contained, URL-preserving DOM TreeWalker translator script.
-    /// Precompiles phrase regexes once outside the DOM walk (IND-03) and keeps state closure-scoped.
-    pub fn generate_in_place_translator_js(&self, target_lang: &str, auto_detect: bool) -> String {
-        let target = if target_lang.eq_ignore_ascii_case("en") {
-            "en"
-        } else {
-            "it"
+    /// Translates a batch of visible text strings via the free MyMemory HTTPS API (system `curl`,
+    /// no API key, no shell interpolation) for full-page natural translation. Falls back cleanly
+    /// if offline or rate-limited so the caller can use the built-in local dictionary packs.
+    pub fn translate_batch_online(
+        texts: &[String],
+        source_lang: &str,
+        target_lang: &str,
+    ) -> Result<Vec<String>, String> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let target = match target_lang.trim().to_ascii_lowercase().as_str() {
+            "it" | "en" | "es" | "fr" | "de" | "pt" => target_lang.trim().to_ascii_lowercase(),
+            _ => "it".to_string(),
         };
-        let packs_json = self.export_packs_json_for_target(target);
+        let src = match source_lang.trim().to_ascii_lowercase().as_str() {
+            "it" | "en" | "es" | "fr" | "de" | "pt" => source_lang.trim().to_ascii_lowercase(),
+            _ => "autodetect".to_string(),
+        };
+        if src == target {
+            return Ok(texts.to_vec());
+        }
+        // Pack multiple text nodes into one request separated by a unique sentinel
+        let sep = "\n⟦IP⟧\n";
+        let joined = texts.join(sep);
+        let q_encoded: String = joined
+            .bytes()
+            .flat_map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    vec![b as char]
+                }
+                b' ' => vec!['+'],
+                _ => format!("%{:02X}", b).chars().collect(),
+            })
+            .collect();
+        let langpair = format!("{src}|{target}");
+        let url = format!(
+            "https://api.mymemory.translated.net/get?q={q_encoded}&langpair={langpair}&de=ilpanda@noreply.local"
+        );
+        let output = std::process::Command::new("curl")
+            .args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--tlsv1.2",
+                "--max-time",
+                "8",
+                "-H",
+                "User-Agent: IlPanda/1.1.4",
+                &url,
+            ])
+            .output()
+            .map_err(|e| format!("curl unavailable: {e}"))?;
+        if !output.status.success() {
+            return Err(format!("HTTP error: {:?}", output.status.code()));
+        }
+        let val: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|e| format!("invalid JSON: {e}"))?;
+        let translated = val
+            .get("responseData")
+            .and_then(|d| d.get("translatedText"))
+            .and_then(|t| t.as_str())
+            .ok_or_else(|| "missing translatedText".to_string())?;
+        let parts: Vec<String> = translated
+            .split("⟦IP⟧")
+            .map(|s| s.trim().to_string())
+            .collect();
+        if parts.len() != texts.len() {
+            return Err("segment count mismatch".to_string());
+        }
+        Ok(parts)
+    }
+
+    /// Builds a self-contained, URL-preserving DOM TreeWalker translator script.
+    /// Preserves layout & SPA listeners, translates text nodes + placeholder/title/aria-label,
+    /// supports lossless `WeakMap` restore, debounced SPA `MutationObserver`, Liquid Glass status bar,
+    /// and optional IPC full-page batch translation (`ilpandaTranslate`).
+    pub fn generate_in_place_translator_js(&self, target_lang: &str, auto_detect: bool) -> String {
+        self.generate_in_place_translator_js_with_mode(target_lang, auto_detect, false)
+    }
+
+    pub fn generate_in_place_translator_js_with_mode(
+        &self,
+        target_lang: &str,
+        auto_detect: bool,
+        allow_online_ipc: bool,
+    ) -> String {
+        let target = match target_lang.trim().to_ascii_lowercase().as_str() {
+            "it" | "en" | "es" | "fr" | "de" | "pt" => target_lang.trim().to_ascii_lowercase(),
+            _ => "it".to_string(),
+        };
+        let packs_json = self.export_packs_json_for_target(&target);
         let auto_flag = if auto_detect { "true" } else { "false" };
+        let ipc_flag = if allow_online_ipc { "true" } else { "false" };
 
         format!(
             r##"(function(){{
   var TARGET = "{target}";
   var AUTO = {auto_flag};
+  var USE_IPC = {ipc_flag};
   var PACKS = {packs_json};
-  var SKIP = {{SCRIPT:1,STYLE:1,CODE:1,PRE:1,TEXTAREA:1,INPUT:1,SELECT:1,OPTION:1,SVG:1,NOSCRIPT:1}};
+  var SKIP = {{SCRIPT:1,STYLE:1,CODE:1,PRE:1,TEXTAREA:1,INPUT:1,SELECT:1,OPTION:1,SVG:1,NOSCRIPT:1,MATH:1}};
   var STATE_KEY = "__ilpandaTxState";
   var st = (typeof globalThis === "object" ? globalThis : window)[STATE_KEY];
   if (!st) {{
-    st = {{ orig: new WeakMap(), active: false }};
+    st = {{ orig: new WeakMap(), attrs: new WeakMap(), seen: new WeakSet(), pending: {{}}, seq: 0, active: false, mo: null }};
     try {{ Object.defineProperty(globalThis, STATE_KEY, {{ value: st, enumerable: false, configurable: true }}); }} catch (_) {{ window[STATE_KEY] = st; }}
   }}
+
+  window.__ilpandaTxApply = function(reqId, translatedArr, ok) {{
+    var entry = st.pending[reqId];
+    if (!entry) return;
+    delete st.pending[reqId];
+    if (ok && Array.isArray(translatedArr) && translatedArr.length === entry.items.length) {{
+      for (var i = 0; i < entry.items.length; i++) {{
+        var it = entry.items[i];
+        var next = translatedArr[i];
+        if (!next || typeof next !== "string") continue;
+        if (it.kind === "text") it.node.nodeValue = it.lead + next + it.trail;
+        else if (it.kind === "attr") it.node.setAttribute(it.attr, next);
+      }}
+      st.doneCount = (st.doneCount || 0) + entry.items.length;
+      updateBannerText("Tradotto (" + entry.src.toUpperCase() + " \u2192 " + TARGET.toUpperCase() + ", " + st.doneCount + " elementi)");
+    }}
+  }};
 
   function detectLang() {{
     if (AUTO) {{
       var htmlLang = ((document.documentElement && document.documentElement.lang) || "").toLowerCase().slice(0,2);
-      if (htmlLang && PACKS[htmlLang]) return htmlLang;
+      if (htmlLang && /^(it|en|es|fr|de|pt)$/.test(htmlLang)) return htmlLang;
     }}
-    var txt = (" " + ((document.body && document.body.innerText) || "").slice(0, 1200).toLowerCase() + " ");
+    var txt = (" " + ((document.body && document.body.innerText) || "").slice(0, 1600).toLowerCase() + " ");
     var scores = {{
-      en: [" the ", " and ", " with ", " that ", " from ", " this "],
-      it: [" il ", " la ", " che ", " per ", " con ", " della "],
-      es: [" el ", " los ", " las ", " para ", " una "],
-      fr: [" le ", " les ", " des ", " pour ", " avec "],
-      de: [" der ", " die ", " das ", " und ", " mit "],
-      pt: [" os ", " das ", " para ", " com ", " uma "]
+      en: [" the ", " and ", " with ", " that ", " from ", " this ", " for ", " are "],
+      it: [" il ", " la ", " che ", " per ", " con ", " della ", " degli ", " sono "],
+      es: [" el ", " los ", " las ", " para ", " una ", " del ", " que "],
+      fr: [" le ", " les ", " des ", " pour ", " avec ", " dans ", " est "],
+      de: [" der ", " die ", " das ", " und ", " mit ", " ist ", " den "],
+      pt: [" os ", " das ", " para ", " com ", " uma ", " que ", " dos "]
     }};
     var best = "en", bestScore = 0;
     Object.keys(scores).forEach(function(k) {{
@@ -549,36 +651,60 @@ impl LocalTranslatorManager {
   }}
 
   function removeBanner() {{
-    var b = document.getElementById("__ilpanda_tx_bar");
+    var b = document.getElementById("__ilpanda_translate_bar");
     if (b && b.parentNode) b.parentNode.removeChild(b);
   }}
 
+  function updateBannerText(txt) {{
+    var lbl = document.getElementById("__ilpanda_translate_lbl");
+    if (lbl) lbl.textContent = txt;
+  }}
+
   function restoreOriginal() {{
-    if (!document.body) return;
-    var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
-    var n;
-    while ((n = w.nextNode())) {{
-      var orig = st.orig.get(n);
-      if (orig !== undefined) n.nodeValue = orig;
+    if (st.mo) {{ st.mo.disconnect(); st.mo = null; }}
+    if (document.body) {{
+      var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+      var n;
+      while ((n = w.nextNode())) {{
+        var orig = st.orig.get(n);
+        if (orig !== undefined) n.nodeValue = orig;
+      }}
+      var attrEls = document.querySelectorAll("[placeholder],[title],[aria-label]");
+      for (var i = 0; i < attrEls.length; i++) {{
+        var el = attrEls[i];
+        var saved = st.attrs.get(el);
+        if (saved) {{
+          Object.keys(saved).forEach(function(k) {{ el.setAttribute(k, saved[k]); }});
+        }}
+      }}
     }}
+    st.seen = new WeakSet();
+    st.pending = {{}};
+    st.doneCount = 0;
     st.active = false;
     removeBanner();
   }}
 
-  function showBanner(srcLang, count) {{
+  function showBanner(msg) {{
     removeBanner();
     var bar = document.createElement("div");
-    bar.id = "__ilpanda_tx_bar";
-    bar.style.cssText = "position:fixed;top:12px;right:14px;z-index:2147483647;display:flex;align-items:center;gap:10px;background:#191A20;color:#F3F4F6;border:1px solid rgba(123,140,255,0.45);border-radius:10px;padding:7px 12px;font:600 12px/1.3 'Inter',system-ui,sans-serif;";
+    bar.id = "__ilpanda_translate_bar";
+    bar.className = "notranslate";
+    bar.setAttribute("translate", "no");
+    bar.style.cssText = "position:fixed;bottom:18px;right:18px;z-index:2147483647;display:flex;align-items:center;gap:10px;" +
+      "background:rgba(18,20,30,0.82);backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);" +
+      "color:#F3F5FC;border:1px solid rgba(255,255,255,0.18);border-radius:999px;padding:8px 14px;" +
+      "box-shadow:0 12px 32px rgba(0,0,0,0.42);font:600 12px/1.3 system-ui,-apple-system,sans-serif;";
     var lbl = document.createElement("span");
-    lbl.textContent = "Tradotto localmente (" + srcLang.toUpperCase() + " \u2192 " + TARGET.toUpperCase() + ", " + count + ")";
+    lbl.id = "__ilpanda_translate_lbl";
+    lbl.textContent = msg;
     var btnOrig = document.createElement("button");
     btnOrig.textContent = "Originale";
-    btnOrig.style.cssText = "background:#262938;color:#fff;border:1px solid rgba(255,255,255,0.14);border-radius:6px;padding:3px 9px;cursor:pointer;font-size:11px;font-weight:600;";
+    btnOrig.style.cssText = "background:rgba(123,140,255,0.22);color:#E5E9FF;border:1px solid rgba(123,140,255,0.45);border-radius:999px;padding:4px 11px;cursor:pointer;font-size:11px;font-weight:700;";
     btnOrig.onclick = restoreOriginal;
     var btnClose = document.createElement("button");
     btnClose.textContent = "\u00d7";
-    btnClose.style.cssText = "background:transparent;color:#9CA3AF;border:none;cursor:pointer;font-size:15px;line-height:1;padding:0 4px;";
+    btnClose.style.cssText = "background:transparent;color:#A5AEC4;border:none;cursor:pointer;font-size:16px;line-height:1;padding:0 4px;";
     btnClose.onclick = removeBanner;
     bar.appendChild(lbl);
     bar.appendChild(btnOrig);
@@ -593,15 +719,12 @@ impl LocalTranslatorManager {
 
   var srcLang = detectLang();
   if (srcLang === TARGET) {{
-    showBanner(srcLang, 0);
+    showBanner("Pagina gi\u00e0 in " + TARGET.toUpperCase());
     return;
   }}
+
   var dict = PACKS[srcLang] || PACKS["en"] || {{}};
   var phrases = Object.keys(dict).sort(function(a,b) {{ return b.length - a.length; }});
-  if (!document.body || !phrases.length) {{
-    showBanner(srcLang, 0);
-    return;
-  }}
   var compiled = phrases.map(function(p) {{
     return {{
       re: new RegExp("\\b" + p.replace(/[.*+?^${{}}()|[\]\\]/g, "\\$&") + "\\b", "gi"),
@@ -609,32 +732,121 @@ impl LocalTranslatorManager {
     }};
   }});
 
-  var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {{
-    acceptNode: function(node) {{
-      var p = node.parentElement;
-      if (!p || SKIP[p.tagName] || p.closest("#__ilpanda_tx_bar") || p.isContentEditable) return NodeFilter.FILTER_REJECT;
-      if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-      return NodeFilter.FILTER_ACCEPT;
-    }}
-  }});
+  function shouldSkipEl(p) {{
+    if (!p || SKIP[p.tagName] || p.isContentEditable) return true;
+    if (p.closest && p.closest("#__ilpanda_translate_bar,#__ilpanda_reader_host,#__ilpanda_drm_notice,.notranslate,[translate='no']")) return true;
+    return false;
+  }}
 
-  var changed = 0, nodes = [], cur;
-  while ((cur = walker.nextNode())) nodes.push(cur);
-  for (var i = 0; i < nodes.length; i++) {{
-    var n = nodes[i];
-    if (!st.orig.has(n)) st.orig.set(n, n.nodeValue);
-    var orig = st.orig.get(n);
-    var rep = translateSentence(orig, compiled);
-    if (rep !== orig) {{
-      n.nodeValue = rep;
-      changed++;
+  function translatePass() {{
+    if (!document.body) return;
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {{
+      acceptNode: function(node) {{
+        if (st.seen.has(node)) return NodeFilter.FILTER_REJECT;
+        var p = node.parentElement;
+        if (shouldSkipEl(p)) return NodeFilter.FILTER_REJECT;
+        var v = node.nodeValue || "";
+        if (!v.trim() || v.trim().length < 2) return NodeFilter.FILTER_REJECT;
+        if (/^[\d\s.,:/+%$€£-]+$/.test(v.trim())) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }}
+    }});
+
+    var nodes = [], cur;
+    while ((cur = walker.nextNode())) nodes.push(cur);
+
+    var ipcQueue = [];
+    for (var i = 0; i < nodes.length; i++) {{
+      var n = nodes[i];
+      st.seen.add(n);
+      if (!st.orig.has(n)) st.orig.set(n, n.nodeValue);
+      var orig = st.orig.get(n);
+      // Instant local dictionary pass (works 100% offline too)
+      if (compiled.length) {{
+        var rep = translateSentence(orig, compiled);
+        if (rep !== orig) {{
+          n.nodeValue = rep;
+          st.doneCount = (st.doneCount || 0) + 1;
+        }}
+      }}
+      if (USE_IPC && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ilpandaTranslate) {{
+        var lead = (orig.match(/^\s*/) || [""])[0];
+        var trail = (orig.match(/\s*$/) || [""])[0];
+        var core = orig.trim();
+        if (core.length >= 2 && core.length <= 420) {{
+          ipcQueue.push({{ kind: "text", node: n, lead: lead, trail: trail, text: core }});
+        }}
+      }}
+    }}
+
+    var attrEls = document.querySelectorAll("input[placeholder],textarea[placeholder],[title],[aria-label]");
+    for (var a = 0; a < attrEls.length; a++) {{
+      var el = attrEls[a];
+      if (shouldSkipEl(el) || st.attrs.has(el)) continue;
+      var saved = {{}};
+      ["placeholder", "title", "aria-label"].forEach(function(k) {{
+        var val = el.getAttribute(k);
+        if (!val || !val.trim()) return;
+        saved[k] = val;
+        if (compiled.length) {{
+          var rep = translateSentence(val, compiled);
+          if (rep !== val) {{ el.setAttribute(k, rep); st.doneCount = (st.doneCount || 0) + 1; }}
+        }}
+        if (USE_IPC && val.trim().length <= 180) {{
+          ipcQueue.push({{ kind: "attr", node: el, attr: k, text: val.trim() }});
+        }}
+      }});
+      if (Object.keys(saved).length) st.attrs.set(el, saved);
+    }}
+
+    if (USE_IPC && ipcQueue.length && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ilpandaTranslate) {{
+      var chunk = [];
+      var chunkLen = 0;
+      var maxBatches = 10;
+      var sent = 0;
+      var flush = function() {{
+        if (!chunk.length || sent >= maxBatches) return;
+        sent++;
+        var reqId = "tx-" + (++st.seq);
+        st.pending[reqId] = {{ items: chunk, src: srcLang }};
+        var texts = chunk.map(function(it) {{ return it.text; }});
+        try {{
+          window.webkit.messageHandlers.ilpandaTranslate.postMessage(JSON.stringify({{
+            id: reqId,
+            source: srcLang,
+            target: TARGET,
+            texts: texts
+          }}));
+        }} catch (_) {{}}
+        chunk = [];
+        chunkLen = 0;
+      }};
+      for (var q = 0; q < ipcQueue.length; q++) {{
+        var item = ipcQueue[q];
+        if (chunk.length >= 16 || chunkLen + item.text.length > 360) flush();
+        chunk.push(item);
+        chunkLen += item.text.length + 8;
+      }}
+      flush();
     }}
   }}
+
+  st.doneCount = 0;
   st.active = true;
-  showBanner(srcLang, changed);
+  showBanner((USE_IPC ? "Traduzione in corso (" : "Tradotto localmente (") + srcLang.toUpperCase() + " \u2192 " + TARGET.toUpperCase() + ")...");
+  translatePass();
+  updateBannerText("Tradotto (" + srcLang.toUpperCase() + " \u2192 " + TARGET.toUpperCase() + ", " + st.doneCount + " elementi)");
+
+  var moTimer = null;
+  st.mo = new MutationObserver(function() {{
+    if (!st.active || moTimer) return;
+    moTimer = setTimeout(function() {{ moTimer = null; translatePass(); }}, 600);
+  }});
+  if (document.body) st.mo.observe(document.body, {{ childList: true, subtree: true }});
 }})();"##,
             target = target,
             auto_flag = auto_flag,
+            ipc_flag = ipc_flag,
             packs_json = packs_json,
         )
     }

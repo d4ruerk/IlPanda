@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GitHubReleaseAsset {
@@ -97,6 +98,84 @@ impl PandaUpdater {
     /// Check if IlPanda is currently running inside an isolated Flatpak container
     pub fn is_flatpak_environment() -> bool {
         Path::new("/.flatpak-info").exists()
+    }
+
+    /// Returns the preferred platform release asset filename substring for this OS/arch.
+    pub fn preferred_asset_suffix() -> &'static str {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            "-linux-x86_64.flatpak"
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            "-macos-AppleSilicon-arm64.tar.gz"
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            "-windows-x86_64-portable.zip"
+        }
+        #[cfg(not(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(target_os = "windows", target_arch = "x86_64"),
+        )))]
+        {
+            ""
+        }
+    }
+
+    /// Picks the verified GitHub download URL for the matching platform asset, if present.
+    pub fn pick_platform_asset(release: &GitHubRelease) -> Option<&GitHubReleaseAsset> {
+        let suffix = Self::preferred_asset_suffix();
+        if suffix.is_empty() {
+            return None;
+        }
+        release.assets.iter().find(|a| {
+            a.name.ends_with(suffix)
+                && a.browser_download_url
+                    .starts_with("https://github.com/d4ruerk/IlPanda/")
+        })
+    }
+
+    /// Fetches the latest GitHub release metadata over TLS (system `curl`, no shell interpolation).
+    pub fn fetch_latest_release() -> Result<GitHubRelease, String> {
+        let output = Command::new("curl")
+            .args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--tlsv1.2",
+                "--max-time",
+                "8",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                "User-Agent: IlPanda-Updater/1.1.4",
+                "https://api.github.com/repos/d4ruerk/IlPanda/releases/latest",
+            ])
+            .output()
+            .map_err(|e| format!("Impossibile avviare curl per controllo aggiornamenti: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "Controllo aggiornamenti fallito (HTTP/rete): stato {:?}",
+                output.status.code()
+            ));
+        }
+        let body = String::from_utf8(output.stdout)
+            .map_err(|_| "Risposta GitHub non valida (UTF-8)".to_string())?;
+        serde_json::from_str::<GitHubRelease>(&body)
+            .map_err(|e| format!("JSON release GitHub non valido: {e}"))
+    }
+
+    /// Checks GitHub for a newer release compared to the current version.
+    pub fn check_latest_update(&self) -> (UpdateStatus, Option<GitHubRelease>) {
+        match Self::fetch_latest_release() {
+            Ok(release) => {
+                let status = self.evaluate_release(&release);
+                (status, Some(release))
+            }
+            Err(err) => (UpdateStatus::CheckFailed(err), None),
+        }
     }
 
     /// Evaluates a GitHub release payload against the current installed version

@@ -177,54 +177,95 @@ pub struct ResolvedThemePalette {
 
 impl ResolvedThemePalette {
     pub fn generate_gtk_css(&self) -> String {
-        self.generate_gtk_css_with_radius(14)
+        self.generate_gtk_css_with_options(14, true)
     }
 
     pub fn generate_gtk_css_with_radius(&self, radius_px: u8) -> String {
+        self.generate_gtk_css_with_options(radius_px, true)
+    }
+
+    pub fn generate_gtk_css_with_options(&self, radius_px: u8, liquid_glass: bool) -> String {
         let base_rgb =
-            RgbColor::from_hex(&self.toolbar_bg).unwrap_or(RgbColor::new(0x18, 0x1A, 0x22));
-        let deep_slate = RgbColor::new(0x14, 0x15, 0x1B);
-        let soft_a = base_rgb.blend(&deep_slate, 0.78);
+            RgbColor::from_hex(&self.toolbar_bg).unwrap_or(RgbColor::new(0x16, 0x19, 0x24));
+        let deep_slate = RgbColor::new(0x10, 0x12, 0x19);
+        let soft_a = base_rgb.blend(&deep_slate, if liquid_glass { 0.45 } else { 0.68 });
 
         let hover_bg = if self.is_light_sidebar {
-            "rgba(255, 255, 255, 0.34)"
+            "rgba(255, 255, 255, 0.42)"
+        } else if liquid_glass {
+            "rgba(255, 255, 255, 0.14)"
         } else {
-            "rgba(255, 255, 255, 0.09)"
+            "rgba(255, 255, 255, 0.10)"
         };
         let pill_border = if self.is_light_sidebar {
-            "rgba(0, 0, 0, 0.10)"
+            "rgba(0, 0, 0, 0.12)"
+        } else if liquid_glass {
+            "rgba(255, 255, 255, 0.22)"
         } else {
-            "rgba(255, 255, 255, 0.09)"
+            "rgba(255, 255, 255, 0.10)"
         };
         let frame_bg = soft_a.to_hex();
-        let topbar_bg = soft_a.to_hex();
-        let sidebar_bg = soft_a.to_hex();
+        let topbar_bg = if liquid_glass {
+            format!("rgba({}, {}, {}, 0.56)", soft_a.r, soft_a.g, soft_a.b)
+        } else {
+            soft_a.to_hex()
+        };
+        let sidebar_bg = if liquid_glass {
+            format!("rgba({}, {}, {}, 0.62)", soft_a.r, soft_a.g, soft_a.b)
+        } else {
+            soft_a.to_hex()
+        };
+        let topbar_radius = if liquid_glass { "16px" } else { "0px" };
+        let topbar_margin = if liquid_glass {
+            "8px 10px 4px 10px"
+        } else {
+            "0px"
+        };
+        let topbar_border = if liquid_glass {
+            "1px solid rgba(255, 255, 255, 0.20)"
+        } else {
+            "none"
+        };
+        let topbar_shadow = if liquid_glass {
+            "0 8px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.22)"
+        } else {
+            "none"
+        };
 
         let sep_border = if self.is_light_sidebar {
             "rgba(0, 0, 0, 0.12)"
+        } else if liquid_glass {
+            "rgba(255, 255, 255, 0.16)"
         } else {
-            "rgba(255, 255, 255, 0.07)"
+            "rgba(255, 255, 255, 0.08)"
         };
         let address_bg = if self.is_light_sidebar {
-            "rgba(255, 255, 255, 0.52)"
+            "rgba(255, 255, 255, 0.58)"
+        } else if liquid_glass {
+            "rgba(10, 12, 18, 0.42)"
         } else {
-            "#0D0E12"
+            "rgba(10, 12, 18, 0.72)"
         };
 
         format!(
-            r#"/* IlPanda Must Browser — Cohesive Flat Chrome & Hairline Borders */
+            r#"/* IlPanda Must Browser — v1.1.4 Liquid Glass & Dynamic Adaptive Chrome */
 window, .must-window {{
     background-color: {frame_bg};
     color: {fg};
     font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
 }}
 
-/* Sleek Top Chrome Bar */
+/* Floating Liquid Glass Top Chrome Bar */
 .must-topbar {{
     background-color: {topbar_bg};
     color: {fg};
-    padding: 5px 10px;
+    padding: 6px 12px;
+    margin: {topbar_margin};
+    border-radius: {topbar_radius};
+    border: {topbar_border};
     border-bottom: 1px solid {sep_border};
+    box-shadow: {topbar_shadow};
+    transition: background-color 220ms ease, border-color 220ms ease;
 }}
 
 .must-icon-btn {{
@@ -233,34 +274,37 @@ window, .must-window {{
     border: 1px solid transparent;
     box-shadow: none;
     color: {fg};
-    border-radius: 7px;
-    padding: 4px 7px;
-    min-width: 28px;
-    min-height: 28px;
+    border-radius: 10px;
+    padding: 4px 8px;
+    min-width: 30px;
+    min-height: 30px;
     font-size: 12.5px;
     font-weight: 600;
-    transition: background-color 140ms ease;
+    transition: background-color 140ms ease, border-color 140ms ease;
 }}
 .must-icon-btn:hover {{
     background-color: {hover_bg};
+    border-color: rgba(255, 255, 255, 0.14);
 }}
 .must-icon-btn-active {{
-    background-color: rgba(255, 255, 255, 0.08);
-    border: 1px solid transparent;
-    color: {fg};
+    background-color: rgba(123, 140, 255, 0.22);
+    border: 1px solid rgba(123, 140, 255, 0.36);
+    color: #FFFFFF;
 }}
 
-/* Unified URL Pill Container (Padlock Left + Entry + WebApp Action Right) */
+/* Unified Liquid Glass URL Pill Container */
 .must-url-container {{
     background-color: {address_bg};
     border: 1px solid {pill_border};
-    border-radius: 9px;
-    padding: 1px 6px;
-    min-height: 30px;
-    transition: border-color 150ms ease, background-color 150ms ease;
+    border-radius: 999px;
+    padding: 2px 10px;
+    min-height: 34px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
 }}
 .must-url-container:focus-within {{
-    border-color: #7B8CFF;
+    border-color: rgba(139, 156, 255, 0.85);
+    box-shadow: 0 0 0 3px rgba(123, 140, 255, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }}
 .must-url-lock-btn, .must-url-action-btn {{
     background: transparent;
@@ -268,10 +312,10 @@ window, .must-window {{
     border: none;
     box-shadow: none;
     color: {muted};
-    border-radius: 6px;
-    padding: 3px 6px;
-    min-width: 24px;
-    min-height: 24px;
+    border-radius: 999px;
+    padding: 3px 7px;
+    min-width: 26px;
+    min-height: 26px;
     transition: background-color 130ms ease, color 130ms ease;
 }}
 .must-url-lock-btn:hover, .must-url-action-btn:hover {{
@@ -284,9 +328,9 @@ window, .must-window {{
     color: {fg};
     border: none;
     border-radius: 0px;
-    padding: 4px 6px;
-    min-height: 26px;
-    font-size: 12.5px;
+    padding: 4px 8px;
+    min-height: 28px;
+    font-size: 13px;
     font-weight: 500;
     box-shadow: none;
 }}
@@ -301,10 +345,10 @@ window, .must-window {{
     background-image: none;
     color: {fg};
     border: 1px solid {pill_border};
-    border-radius: 9px;
-    padding: 5px 12px;
-    min-height: 28px;
-    font-size: 12.5px;
+    border-radius: 999px;
+    padding: 5px 14px;
+    min-height: 30px;
+    font-size: 13px;
     box-shadow: none;
     transition: border-color 160ms ease, background-color 160ms ease;
 }}
@@ -566,15 +610,24 @@ window, .must-window {{
 .must-top-tabbar {{
     background-color: {topbar_bg};
     border-bottom: 1px solid {sep_border};
-    padding: 3px 10px;
+    padding: 4px 10px;
+}}
+.must-update-banner {{
+    background-color: rgba(24, 30, 52, 0.88);
+    border: 1px solid rgba(139, 156, 255, 0.42);
+    border-radius: 14px;
+    margin: 4px 10px 4px 10px;
+    padding: 7px 14px;
+    color: #F4F6FC;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }}
 .must-site-popover {{
-    background-color: #191A20;
+    background-color: rgba(20, 23, 34, 0.90);
     color: #F3F4F6;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 14px;
-    padding: 12px 14px;
-    box-shadow: none;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 18px;
+    padding: 14px 16px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }}
 .must-site-title {{
     color: #FFFFFF;
@@ -618,6 +671,10 @@ window, .must-window {{
 "#,
             frame_bg = frame_bg,
             topbar_bg = topbar_bg,
+            topbar_radius = topbar_radius,
+            topbar_margin = topbar_margin,
+            topbar_border = topbar_border,
+            topbar_shadow = topbar_shadow,
             sidebar_bg = sidebar_bg,
             address_bg = address_bg,
             fg = self.text_and_icon_color,
@@ -2659,10 +2716,25 @@ impl InternalPagesRenderer {
               {sw_tx_auto}
             </div>
             <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">Modalit&agrave; traduzione</div><div class="desc">Automatica (traduzione completa + fallback locale) o solo dizionari offline.</div></div></div>
+              <select onchange="applySetting('general.translation_mode', this.value)">
+                <option value="auto" {txm_auto}>Automatica (Completa)</option>
+                <option value="local_only" {txm_local}>Solo Locale (Offline)</option>
+              </select>
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">Controllo automatico aggiornamenti GitHub</div><div class="desc">Verifica nuove versioni su GitHub e chiede conferma prima di aggiornare.</div></div></div>
+              {sw_auto_upd}
+            </div>
+            <div class="b-row">
               <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">Lingua di traduzione</div><div class="desc">Lingua di destinazione predefinita per il pulsante Traduci.</div></div></div>
               <select onchange="applySetting('general.translation_target_lang', this.value)">
                 <option value="it" {tx_it}>Italiano</option>
                 <option value="en" {tx_en}>English</option>
+                <option value="es" {tx_es}>Espa&ntilde;ol</option>
+                <option value="fr" {tx_fr}>Fran&ccedil;ais</option>
+                <option value="de" {tx_de}>Deutsch</option>
+                <option value="pt" {tx_pt}>Portugu&ecirc;s</option>
               </select>
             </div>
             <div class="b-row-col">
@@ -2860,8 +2932,19 @@ impl InternalPagesRenderer {
             </div>
           </div>
 
-          <div class="sec-title">Tema &amp; Colori</div>
+          <div class="sec-title">Liquid Glass, Tema &amp; Colori</div>
           <div class="b-card">
+            <div class="b-row">
+              <div><div class="label">Liquid Glass (vetro sfocato)</div><div class="desc">Mostra la pagina web sfocata dietro la barra e le schede. Attivo di default.</div></div>
+              {sw_liquid_glass}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Stile colore interfaccia</div><div class="desc">Scegli se adattare il colore al sito web o usare un colore statico.</div></div>
+              <select aria-label="Stile colore interfaccia" onchange="applySetting('appearance.chrome_color_mode', this.value)">
+                <option value="dynamic" {ccm_dyn}>Dinamico (colore del sito)</option>
+                <option value="static" {ccm_stat}>Statico (tema selezionato)</option>
+              </select>
+            </div>
             <div class="b-row-col">
               <div class="label">Preset rapidi</div>
               <div class="swatch-row">
@@ -3186,6 +3269,14 @@ impl InternalPagesRenderer {
                 config.appearance.ambient_gradient,
                 "applySetting('appearance.ambient_gradient', this.checked)"
             ),
+            sw_liquid_glass = Self::toggle_switch(
+                config.appearance.liquid_glass_enabled,
+                "applySetting('appearance.liquid_glass_enabled', this.checked)"
+            ),
+            ccm_dyn = sel(config.appearance.chrome_color_mode
+                == ilpanda_core::config::ChromeColorMode::DynamicSite),
+            ccm_stat = sel(config.appearance.chrome_color_mode
+                == ilpanda_core::config::ChromeColorMode::StaticColor),
             sw_remote_bg = Self::toggle_switch(
                 config.appearance.remote_newtab_wallpaper,
                 "applySetting('appearance.remote_newtab_wallpaper', this.checked)"
@@ -3260,8 +3351,21 @@ impl InternalPagesRenderer {
                 config.general.translation_auto_detect,
                 "applySetting('general.translation_auto_detect', this.checked)"
             ),
+            txm_auto =
+                sel(config.general.translation_mode == ilpanda_core::config::TranslationMode::Auto),
+            txm_local =
+                sel(config.general.translation_mode
+                    == ilpanda_core::config::TranslationMode::LocalOnly),
+            sw_auto_upd = Self::toggle_switch(
+                config.general.auto_check_updates,
+                "applySetting('general.auto_check_updates', this.checked)"
+            ),
             tx_it = sel(config.general.translation_target_lang == "it"),
             tx_en = sel(config.general.translation_target_lang == "en"),
+            tx_es = sel(config.general.translation_target_lang == "es"),
+            tx_fr = sel(config.general.translation_target_lang == "fr"),
+            tx_de = sel(config.general.translation_target_lang == "de"),
+            tx_pt = sel(config.general.translation_target_lang == "pt"),
             lang_packs_html = lang_packs_html,
             ico_ply = Self::svg_icon("globe"),
             ms_2 = sel((config.media.speed_max - 2.0).abs() < 0.1),
@@ -4262,6 +4366,7 @@ impl InternalPagesRenderer {
         <span class="pill">ZERO TELEMETRIA</span>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;">
+        <a class="btn btn-primary" href="panda://action/check-updates">Controlla aggiornamenti</a>
         <a class="btn" href="{repo}">GitHub</a>
         <a class="btn" href="panda://adblock">AdBlock</a>
         <a class="btn" href="panda://settings">Impostazioni</a>

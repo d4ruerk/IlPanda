@@ -1,10 +1,10 @@
-# Windows 11 & Windows 10 PowerShell Build & Packaging Script for IlPanda
+﻿# Windows 11 & Windows 10 PowerShell Build & Packaging Script for IlPanda
 $ErrorActionPreference = "Stop"
 
 $SCRIPT_DIR = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SOURCE_DIR = Split-Path -Parent $SCRIPT_DIR
 $DIST_DIR = Join-Path $SOURCE_DIR "dist"
-$VERSION = "1.1.3"
+$VERSION = "1.1.4"
 
 Write-Host "🐼 =========================================================" -ForegroundColor Cyan
 Write-Host "🐼 Building IlPanda Browser v$VERSION for Windows 11 (x64)" -ForegroundColor Cyan

@@ -115,3 +115,51 @@ fn test_gdpr_export_and_secure_shredding() {
         "Directory must be completely erased after shredding"
     );
 }
+
+#[test]
+fn test_v113_to_v114_config_upgrade_zero_data_loss_and_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("master_config.toml");
+
+    // Simulate a legacy v1.1.3 master_config.toml missing v1.1.4 fields
+    let legacy_toml = r#"
+[general]
+homepage_url = "https://github.com/d4ruerk/IlPanda"
+language = "it"
+news_enabled = true
+
+[appearance]
+theme_mode = "MustCoral"
+force_smart_dark_mode = true
+remote_newtab_wallpaper = false
+
+[audio]
+ui_sounds_enabled = false
+"#;
+    std::fs::write(&cfg_path, legacy_toml).unwrap();
+
+    let loaded = MasterConfig::load_or_default(&cfg_path);
+    assert_eq!(
+        loaded.config_schema_version,
+        MasterConfig::CURRENT_SCHEMA_VERSION
+    );
+    assert_eq!(
+        loaded.general.homepage_url,
+        "https://github.com/d4ruerk/IlPanda"
+    );
+    assert!(loaded.general.news_enabled);
+    assert_eq!(loaded.appearance.theme_mode, ThemeMode::MustCoral);
+    assert!(loaded.appearance.force_smart_dark_mode);
+    assert!(!loaded.appearance.remote_newtab_wallpaper);
+    assert!(!loaded.audio.ui_sounds_enabled);
+    // New v1.1.4 defaults applied cleanly
+    assert!(loaded.appearance.liquid_glass_enabled);
+    assert!(loaded.general.auto_check_updates);
+    // Pre-upgrade backup created automatically
+    assert!(tmp.path().join("master_config.toml.v0.bak").exists());
+
+    // Roundtrip atomic save
+    loaded.save_to_file(&cfg_path).unwrap();
+    let reloaded = MasterConfig::load_or_default(&cfg_path);
+    assert_eq!(reloaded, loaded);
+}
