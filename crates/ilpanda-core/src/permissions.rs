@@ -232,12 +232,33 @@ impl PermissionInterceptor {
         let json = serde_json::to_string_pretty(&DiskPermissionDb {
             subjects: subjects.clone(),
         })?;
-        std::fs::write(path, json)?;
+        let tmp_name = format!(
+            "{}.tmp.{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("permissions.json"),
+            std::process::id()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        {
+            use std::io::Write;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp_path)?;
+            f.write_all(json.as_bytes())?;
+            f.sync_all()?;
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
         }
+        std::fs::rename(&tmp_path, path)?;
         Ok(())
     }
 
@@ -492,29 +513,58 @@ impl PermissionInterceptor {
       coords: {{ latitude: {jitter_lat}, longitude: {jitter_lon}, accuracy: 5000, altitude: null, altitudeAccuracy: null, heading: null, speed: null }},
       timestamp: Date.now()
     }});
-    navigator.geolocation.getCurrentPosition = function(ok, err) {{
+    const fakeGet = function(ok, err) {{
       if (modeGeo === "always_deny") {{ if (err) err({{ code: 1, message: "Permission denied by IlPanda" }}); }}
       else if (ok) {{ setTimeout(() => ok(fakePos()), 15); }}
     }};
-    navigator.geolocation.watchPosition = function(ok, err) {{
+    const fakeWatch = function(ok, err) {{
       if (modeGeo === "always_deny") {{ if (err) err({{ code: 1, message: "Permission denied by IlPanda" }}); return 0; }}
       if (ok) setTimeout(() => ok(fakePos()), 15);
       return 1;
     }};
+    if (window.Geolocation && Geolocation.prototype) {{
+      Geolocation.prototype.getCurrentPosition = fakeGet;
+      Geolocation.prototype.watchPosition = fakeWatch;
+    }}
+    navigator.geolocation.getCurrentPosition = fakeGet;
+    navigator.geolocation.watchPosition = fakeWatch;
   }}
 
   if (navigator.clipboard && modeClip !== "always_allow" && modeClip !== "allow_once") {{
-    navigator.clipboard.readText = () => modeClip === "always_deny"
+    const fakeReadText = () => modeClip === "always_deny"
       ? Promise.reject(new DOMException("Clipboard denied", "NotAllowedError"))
       : Promise.resolve("");
-    navigator.clipboard.read = () => Promise.resolve([]);
+    const fakeRead = () => Promise.resolve([]);
+    if (window.Clipboard && Clipboard.prototype) {{
+      Clipboard.prototype.readText = fakeReadText;
+      Clipboard.prototype.read = fakeRead;
+    }}
+    navigator.clipboard.readText = fakeReadText;
+    navigator.clipboard.read = fakeRead;
   }}
 
   if (window.Notification && modeNotif !== "always_allow" && modeNotif !== "allow_once") {{
     const permVal = modeNotif === "always_deny" ? "denied" : "granted";
+    try {{
+      Object.defineProperty(window.Notification, "permission", {{ get: () => permVal, configurable: true }});
+    }} catch (_) {{}}
     window.Notification.requestPermission = (cb) => {{
       if (cb) cb(permVal);
       return Promise.resolve(permVal);
+    }};
+  }}
+
+  if (navigator.permissions && typeof navigator.permissions.query === "function") {{
+    const origQuery = navigator.permissions.query.bind(navigator.permissions);
+    const mapState = (m) => m === "always_allow" || m === "allow_once" ? "granted" : (m === "always_deny" ? "denied" : "prompt");
+    navigator.permissions.query = function(desc) {{
+      const name = desc && desc.name;
+      if (name === "geolocation") return Promise.resolve({{ name, state: mapState(modeGeo), onchange: null, addEventListener: () => {{}}, removeEventListener: () => {{}} }});
+      if (name === "notifications") return Promise.resolve({{ name, state: mapState(modeNotif), onchange: null, addEventListener: () => {{}}, removeEventListener: () => {{}} }});
+      if (name === "clipboard-read") return Promise.resolve({{ name, state: mapState(modeClip), onchange: null, addEventListener: () => {{}}, removeEventListener: () => {{}} }});
+      if (name === "camera") return Promise.resolve({{ name, state: mapState(modeCam), onchange: null, addEventListener: () => {{}}, removeEventListener: () => {{}} }});
+      if (name === "microphone") return Promise.resolve({{ name, state: mapState(modeMic), onchange: null, addEventListener: () => {{}}, removeEventListener: () => {{}} }});
+      return origQuery(desc);
     }};
   }}
 

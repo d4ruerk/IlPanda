@@ -14,7 +14,7 @@ use tokio::sync::RwLock;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const SERVER_NAME: &str = "ilpanda-mcp-server";
-pub const SERVER_VERSION: &str = "1.1.0";
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
@@ -80,7 +80,9 @@ impl IlPandaMcpState {
             active_tab_id: Arc::new(RwLock::new(Some("tab-1".to_string()))),
             tab_counter: Arc::new(AtomicU64::new(2)),
             config: Arc::new(RwLock::new(MasterConfig::default())),
-            shield_engine: Arc::new(RwLock::new(MustShieldEngine::new("1.1.2"))),
+            shield_engine: Arc::new(RwLock::new(MustShieldEngine::new(env!(
+                "CARGO_PKG_VERSION"
+            )))),
             permissions: Arc::new(RwLock::new(PermissionInterceptor::new())),
             debloat_engine: Arc::new(MustEngine::new()),
         }
@@ -105,12 +107,23 @@ impl IlPandaMcpServer {
     }
 
     pub async fn handle_request(&self, req: JsonRpcRequest) -> Option<JsonRpcResponse> {
-        let is_notification =
-            req.method.starts_with("notifications/") || matches!(req.id, None | Some(Value::Null));
+        let is_notification = req.id.is_none();
         if req.method == "notifications/initialized"
             || (is_notification && req.method.starts_with("notifications/"))
         {
             return None;
+        }
+        if matches!(req.id, Some(Value::Null)) {
+            return Some(JsonRpcResponse {
+                jsonrpc: "2.0".to_string(),
+                id: Some(Value::Null),
+                result: None,
+                error: Some(JsonRpcError {
+                    code: -32600,
+                    message: "Invalid Request: 'id' must not be null".to_string(),
+                    data: None,
+                }),
+            });
         }
         let id = req.id;
         let resp = match req.method.as_str() {
@@ -706,7 +719,7 @@ impl IlPandaMcpServer {
             {
                 "uri": "ilpanda://status",
                 "name": "Browser Health & Zero-Trust Status",
-                "description": "Live status of IlPanda Browser v1.1.0, security metrics, and active theme",
+                "description": "Live status of IlPanda Browser v1.1.3, security metrics, and active theme",
                 "mimeType": "application/json"
             },
             {
@@ -787,15 +800,45 @@ impl IlPandaMcpServer {
     }
 }
 
-/// Runs standard MCP JSON-RPC 2.0 loop over stdin and stdout
+/// Runs standard MCP JSON-RPC 2.0 loop over stdin and stdout with bounded line reads (M-12).
 pub async fn run_mcp_stdio_server() -> anyhow::Result<()> {
     eprintln!("🐼 IlPanda MCP Server v{} initialized (Model Context Protocol). Ready for AI agent commands.", SERVER_VERSION);
     let server = IlPandaMcpServer::new();
     let stdin = tokio::io::stdin();
-    let mut reader = BufReader::new(stdin).lines();
+    let mut reader = BufReader::new(stdin);
     let mut stdout = tokio::io::stdout();
+    const MAX_LINE_BYTES: usize = 64 * 1024;
+    let mut buf = Vec::with_capacity(4096);
 
-    while let Ok(Some(line)) = reader.next_line().await {
+    loop {
+        buf.clear();
+        let n = tokio::io::AsyncReadExt::take(&mut reader, (MAX_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut buf)
+            .await?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_LINE_BYTES {
+            let err_resp = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32600, "message": "Request line exceeds 64 KiB cap" }
+            });
+            stdout
+                .write_all(serde_json::to_string(&err_resp)?.as_bytes())
+                .await?;
+            stdout.write_all(b"\n").await?;
+            stdout.flush().await?;
+            // Drain remaining bytes until newline
+            while buf.last() != Some(&b'\n') {
+                buf.clear();
+                if reader.read_until(b'\n', &mut buf).await? == 0 {
+                    break;
+                }
+            }
+            continue;
+        }
+        let line = String::from_utf8_lossy(&buf);
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;

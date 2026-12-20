@@ -108,11 +108,14 @@ fn csv_escape_cell(input: &str) -> String {
     neutralized.replace('"', "\"\"")
 }
 
-/// Export user profile data in GDPR Art. 20 standard formats (JSON, HTML, CSV)
+/// Export user profile data in GDPR Art. 20 standard formats (JSON, HTML, CSV).
+/// Only tightens permissions on newly created export directories, never mutating pre-existing
+/// shared parent directories like `~/Downloads` (M-13).
 pub fn export_profile_gdpr(data: &ExportableUserData, export_dir: &Path) -> anyhow::Result<()> {
+    let dir_existed = export_dir.exists();
     fs::create_dir_all(export_dir)?;
     #[cfg(unix)]
-    {
+    if !dir_existed {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(export_dir, std::fs::Permissions::from_mode(0o700));
     }
@@ -161,17 +164,24 @@ pub fn export_profile_gdpr(data: &ExportableUserData, export_dir: &Path) -> anyh
 }
 
 fn write_private_export(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    fs::write(path, bytes)?;
+    use std::io::Write;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    let mut f = opts.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
     Ok(())
 }
 
 /// GDPR Art. 17 "Distruggi tutti i miei dati" (1-Click Data Shredding)
 /// Never follows symlinks; overwrites regular files with CSPRNG bytes + zero pass before unlinking.
+/// Note (L-11): On CoW filesystems (Btrfs/ZFS/APFS) or SSDs with wear-leveling, logical overwrites
+/// do not guarantee physical erasure of previous blocks; full-disk encryption is recommended.
 pub fn shred_directory(path: &Path) -> anyhow::Result<()> {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,

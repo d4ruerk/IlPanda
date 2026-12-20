@@ -36,7 +36,6 @@ mkdir -p "${BUILD_DIR}/files/share/icons/hicolor"
 # 4. Copy Binaries
 echo "📦 Installing binaries into Flatpak tree..."
 install -m755 "${SOURCE_DIR}/target/release/ilpanda" "${BUILD_DIR}/files/bin/ilpanda"
-install -m755 "${SOURCE_DIR}/target/release/ilpanda-vaultd" "${BUILD_DIR}/files/bin/ilpanda-vaultd"
 install -m755 "${SOURCE_DIR}/target/release/ilpanda-mcp" "${BUILD_DIR}/files/bin/ilpanda-mcp"
 
 # 5. Copy Desktop File, MetaInfo and Legal Docs
@@ -66,7 +65,7 @@ command=ilpanda
 shared=ipc;network;
 sockets=fallback-x11;wayland;pulseaudio;
 devices=dri;
-filesystems=xdg-download;~/.local/share/ilpanda:create;xdg-data/ilpanda:create;xdg-config/ilpanda:create;
+filesystems=xdg-download;
 EOF
 
 # 8. Finalize Flatpak build directory
@@ -81,12 +80,8 @@ flatpak build-finish "${BUILD_DIR}" \
     --own-name=org.mpris.MediaPlayer2.ilpanda \
     --device=dri \
     --filesystem=xdg-download \
-    --filesystem="~/.local/share/ilpanda:create" \
-    --filesystem="xdg-data/ilpanda:create" \
-    --filesystem="xdg-config/ilpanda:create" \
     --talk-name=org.freedesktop.portal.DynamicLauncher \
-    --talk-name=org.freedesktop.portal.Desktop \
-    --allow=devel
+    --talk-name=org.freedesktop.portal.Desktop
 
 # 9. Initialize OSTree repository and export commit
 echo "🏛️ Exporting to OSTree repository..."

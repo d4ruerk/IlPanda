@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! OS Sandboxing, Landlock LSM, Daemon Confinement, and `inotify` Primitives.
 
 #[cfg(target_os = "linux")]
@@ -16,8 +17,35 @@ pub struct ChildConfinementConfig {
     pub allow_rw_rootfs: Option<PathBuf>,
 }
 
+/// Probes the supported Landlock ABI version (0 if unsupported).
+pub fn probe_landlock_abi() -> i32 {
+    #[cfg(target_os = "linux")]
+    {
+        const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
+        const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
+        // SAFETY: Querying Landlock ABI version passes NULL ruleset attr and 0 size.
+        let abi = unsafe {
+            libc::syscall(
+                SYS_LANDLOCK_CREATE_RULESET,
+                std::ptr::null::<libc::c_void>(),
+                0usize,
+                LANDLOCK_CREATE_RULESET_VERSION,
+            )
+        };
+        if abi > 0 {
+            abi as i32
+        } else {
+            0
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
+}
+
 /// Attaches a `pre_exec` hook to `cmd` on Linux applying `PR_SET_NO_NEW_PRIVS`,
-/// `RLIMIT_AS`, `RLIMIT_NOFILE`, optional `unshare` namespaces, and Landlock LSM fence.
+/// `RLIMIT_AS`, `RLIMIT_NOFILE`, and Landlock LSM fence.
 pub fn configure_child_confinement(cmd: &mut Command, cfg: &ChildConfinementConfig) {
     #[cfg(target_os = "linux")]
     {
@@ -25,7 +53,6 @@ pub fn configure_child_confinement(cmd: &mut Command, cfg: &ChildConfinementConf
         let max_bytes = cfg.max_memory_mb.saturating_mul(1024 * 1024);
         let max_files = cfg.max_open_files;
         let no_new_privs = cfg.no_new_privs;
-        let try_unshare = cfg.try_user_namespaces;
         let use_landlock = cfg.use_landlock;
         let rootfs_c = cfg
             .allow_rw_rootfs
@@ -33,8 +60,9 @@ pub fn configure_child_confinement(cmd: &mut Command, cfg: &ChildConfinementConf
             .and_then(|p| std::ffi::CString::new(p.to_string_lossy().as_bytes()).ok());
 
         // SAFETY: The closure runs in the forked child before `execve` and invokes only
-        // async-signal-safe syscalls (`prctl`, `setrlimit`, `unshare`, Landlock `syscall`, `open`, `close`).
+        // async-signal-safe syscalls (`prctl`, `setrlimit`, Landlock `syscall`, `open`, `close`).
         unsafe {
+            cmd.process_group(0);
             cmd.pre_exec(move || {
                 if no_new_privs {
                     libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
@@ -51,14 +79,8 @@ pub fn configure_child_confinement(cmd: &mut Command, cfg: &ChildConfinementConf
                 };
                 let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &fd_lim);
 
-                if try_unshare {
-                    let _ = libc::unshare(
-                        libc::CLONE_NEWUSER | libc::CLONE_NEWUTS | libc::CLONE_NEWIPC,
-                    );
-                }
-
                 if use_landlock {
-                    apply_landlock_fence(rootfs_c.as_deref(), true);
+                    let _ = apply_landlock_fence(rootfs_c.as_deref(), false);
                 }
                 Ok(())
             });
@@ -72,7 +94,9 @@ pub fn configure_child_confinement(cmd: &mut Command, cfg: &ChildConfinementConf
 
 /// Applies self-confinement (`PR_SET_NO_NEW_PRIVS` + Landlock LSM) to standalone
 /// helper daemons (`ilpanda-vaultd`, `ilpanda-mcp`, `ilpanda-updater`).
-pub fn apply_daemon_confinement(allowed_rw_dir: Option<&Path>) {
+/// Returns `Ok(true)` if Landlock was enforced, `Ok(false)` if kernel does not support Landlock,
+/// or `Err(errno)` if Landlock was supported but failed to apply.
+pub fn apply_daemon_confinement(allowed_rw_dir: Option<&Path>) -> Result<bool, i32> {
     #[cfg(target_os = "linux")]
     {
         let rw_c = allowed_rw_dir
@@ -80,22 +104,24 @@ pub fn apply_daemon_confinement(allowed_rw_dir: Option<&Path>) {
         // SAFETY: `prctl(PR_SET_NO_NEW_PRIVS)` and Landlock ruleset syscalls operate on the current process.
         unsafe {
             libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-            apply_landlock_fence(rw_c.as_deref(), true);
+            apply_landlock_fence(rw_c.as_deref(), false)
         }
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = allowed_rw_dir;
+        Ok(false)
     }
 }
 
 /// Immediately terminates a rogue process and its process group.
+/// Rejects invalid PIDs (`<= 1` or `> i32::MAX`) so it can never signal PID 0/-1/init.
 pub fn kill_process_group(pid: u32) {
-    if pid == 0 {
+    if pid <= 1 || (pid as u64) > (i32::MAX as u64) {
         return;
     }
     #[cfg(unix)]
-    // SAFETY: Sends SIGKILL to the targeted rogue worker PID and its negative PGID.
+    // SAFETY: Sends SIGKILL to the validated rogue worker PID and its negative PGID.
     unsafe {
         libc::kill(pid as libc::pid_t, libc::SIGKILL);
         libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
@@ -113,17 +139,47 @@ pub fn is_flatpak() -> bool {
     Path::new("/.flatpak-info").exists()
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| (m.permissions().mode() & 0o111) != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 /// Probes whether `bwrap` (bubblewrap) is installed and executable for WebKitGTK native sandboxing.
 pub fn probe_bwrap_available() -> bool {
+    let mut candidates = Vec::new();
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("bwrap");
-            if candidate.is_file() {
-                return true;
-            }
+            candidates.push(dir.join("bwrap"));
         }
     }
-    Path::new("/usr/bin/bwrap").is_file() || Path::new("/bin/bwrap").is_file()
+    candidates.push(PathBuf::from("/usr/bin/bwrap"));
+    candidates.push(PathBuf::from("/bin/bwrap"));
+    for candidate in candidates {
+        if is_executable_file(&candidate)
+            && Command::new(&candidate)
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Safe RAII wrapper around Linux `inotify` for monitoring canary honeypot directories.
@@ -185,6 +241,23 @@ impl InotifyWatcher {
         }
     }
 
+    pub fn unwatch_key(&mut self, key: &str) {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(wd) = self.watched_keys.remove(key) {
+                self.wd_to_key.remove(&wd);
+                // SAFETY: `self.fd` is valid and `wd` was registered by `inotify_add_watch`.
+                unsafe {
+                    libc::inotify_rm_watch(self.fd, wd);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = key;
+        }
+    }
+
     pub fn poll_events(&self) -> Vec<(String, PathBuf, String)> {
         #[cfg(target_os = "linux")]
         let mut events = Vec::new();
@@ -193,10 +266,14 @@ impl InotifyWatcher {
         #[cfg(target_os = "linux")]
         {
             let mut buf = [0u8; 4096];
-            // SAFETY: Reads available `inotify_event` records from valid `self.fd` into `buf`.
-            let len =
-                unsafe { libc::read(self.fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-            if len > 0 {
+            loop {
+                // SAFETY: Reads available `inotify_event` records from valid `self.fd` into `buf`.
+                let len = unsafe {
+                    libc::read(self.fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+                };
+                if len <= 0 {
+                    break;
+                }
                 let mut offset = 0usize;
                 let total = len as usize;
                 let hdr_size = std::mem::size_of::<libc::inotify_event>();
@@ -212,17 +289,22 @@ impl InotifyWatcher {
                         ev.assume_init()
                     };
                     let name_len = ev.len as usize;
-                    if let Some((tab_id, vfs_path)) = self.wd_to_key.get(&ev.wd) {
-                        let name_end = total.min(offset + hdr_size + name_len);
-                        let name_slice = &buf[offset + hdr_size..name_end];
-                        let fname = String::from_utf8_lossy(name_slice)
-                            .trim_end_matches('\0')
-                            .to_string();
-                        if !fname.is_empty() {
-                            events.push((tab_id.clone(), vfs_path.clone(), fname));
-                        }
+                    let step = hdr_size.saturating_add(name_len);
+                    if step == 0 || offset + step > total {
+                        break;
                     }
-                    offset += hdr_size + name_len;
+                    if let Some((tab_id, vfs_path)) = self.wd_to_key.get(&ev.wd) {
+                        let fname = if name_len > 0 {
+                            let name_slice = &buf[offset + hdr_size..offset + step];
+                            String::from_utf8_lossy(name_slice)
+                                .trim_end_matches('\0')
+                                .to_string()
+                        } else {
+                            String::new()
+                        };
+                        events.push((tab_id.clone(), vfs_path.clone(), fname));
+                    }
+                    offset += step;
                 }
             }
         }
@@ -241,7 +323,10 @@ impl Drop for InotifyWatcher {
 }
 
 #[cfg(target_os = "linux")]
-unsafe fn apply_landlock_fence(allow_rw_rootfs: Option<&std::ffi::CStr>, allow_tmp: bool) {
+unsafe fn apply_landlock_fence(
+    allow_rw_rootfs: Option<&std::ffi::CStr>,
+    allow_tmp: bool,
+) -> Result<bool, i32> {
     #[repr(C)]
     struct LandlockRulesetAttr {
         handled_access_fs: u64,
@@ -255,21 +340,60 @@ unsafe fn apply_landlock_fence(allow_rw_rootfs: Option<&std::ffi::CStr>, allow_t
     const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
     const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
     const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
+    const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
     const LANDLOCK_RULE_PATH_BENEATH: libc::c_uint = 1;
-    const ACCESS_FS_READ: u64 = (1 << 2) | (1 << 3);
-    const ACCESS_FS_RW: u64 = (1 << 0)
-        | (1 << 1)
-        | (1 << 2)
-        | (1 << 3)
-        | (1 << 4)
-        | (1 << 5)
-        | (1 << 6)
-        | (1 << 7)
-        | (1 << 8)
-        | (1 << 9);
+
+    const ACCESS_FS_EXECUTE: u64 = 1 << 0;
+    const ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
+    const ACCESS_FS_READ_FILE: u64 = 1 << 2;
+    const ACCESS_FS_READ_DIR: u64 = 1 << 3;
+    const ACCESS_FS_REMOVE_DIR: u64 = 1 << 4;
+    const ACCESS_FS_REMOVE_FILE: u64 = 1 << 5;
+    const ACCESS_FS_MAKE_CHAR: u64 = 1 << 6;
+    const ACCESS_FS_MAKE_DIR: u64 = 1 << 7;
+    const ACCESS_FS_MAKE_REG: u64 = 1 << 8;
+    const ACCESS_FS_MAKE_SOCK: u64 = 1 << 9;
+    const ACCESS_FS_MAKE_FIFO: u64 = 1 << 10;
+    const ACCESS_FS_MAKE_BLOCK: u64 = 1 << 11;
+    const ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
+    const ACCESS_FS_REFER: u64 = 1 << 13; // ABI v2
+    const ACCESS_FS_TRUNCATE: u64 = 1 << 14; // ABI v3
+
+    let abi = libc::syscall(
+        SYS_LANDLOCK_CREATE_RULESET,
+        std::ptr::null::<libc::c_void>(),
+        0usize,
+        LANDLOCK_CREATE_RULESET_VERSION,
+    );
+    if abi < 1 {
+        return Ok(false);
+    }
+
+    let mut handled_fs: u64 = ACCESS_FS_EXECUTE
+        | ACCESS_FS_WRITE_FILE
+        | ACCESS_FS_READ_FILE
+        | ACCESS_FS_READ_DIR
+        | ACCESS_FS_REMOVE_DIR
+        | ACCESS_FS_REMOVE_FILE
+        | ACCESS_FS_MAKE_CHAR
+        | ACCESS_FS_MAKE_DIR
+        | ACCESS_FS_MAKE_REG
+        | ACCESS_FS_MAKE_SOCK
+        | ACCESS_FS_MAKE_FIFO
+        | ACCESS_FS_MAKE_BLOCK
+        | ACCESS_FS_MAKE_SYM;
+    if abi >= 2 {
+        handled_fs |= ACCESS_FS_REFER;
+    }
+    if abi >= 3 {
+        handled_fs |= ACCESS_FS_TRUNCATE;
+    }
+
+    let access_fs_read: u64 = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
+    let access_fs_rw: u64 = handled_fs;
 
     let attr = LandlockRulesetAttr {
-        handled_access_fs: ACCESS_FS_RW,
+        handled_access_fs: handled_fs,
     };
     let ruleset_fd = libc::syscall(
         SYS_LANDLOCK_CREATE_RULESET,
@@ -278,7 +402,7 @@ unsafe fn apply_landlock_fence(allow_rw_rootfs: Option<&std::ffi::CStr>, allow_t
         0 as libc::c_uint,
     ) as i32;
     if ruleset_fd < 0 {
-        return;
+        return Err(*libc::__errno_location());
     }
 
     let allow_path = |c_path: &std::ffi::CStr, access: u64| {
@@ -300,16 +424,28 @@ unsafe fn apply_landlock_fence(allow_rw_rootfs: Option<&std::ffi::CStr>, allow_t
     };
 
     if let Some(p) = allow_rw_rootfs {
-        allow_path(p, ACCESS_FS_RW);
+        allow_path(p, access_fs_rw);
     }
     if allow_tmp {
-        allow_path(c"/tmp", ACCESS_FS_RW);
+        allow_path(c"/tmp", access_fs_rw);
     }
-    allow_path(c"/usr", ACCESS_FS_READ);
-    allow_path(c"/lib", ACCESS_FS_READ);
-    allow_path(c"/lib64", ACCESS_FS_READ);
-    allow_path(c"/etc/ssl", ACCESS_FS_READ);
+    allow_path(c"/usr", access_fs_read);
+    allow_path(c"/lib", access_fs_read);
+    allow_path(c"/lib64", access_fs_read);
+    allow_path(c"/etc/ssl", access_fs_read);
+    allow_path(c"/etc/ca-certificates", access_fs_read);
+    allow_path(c"/etc/pki", access_fs_read);
 
-    let _ = libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0 as libc::c_uint);
+    let res = libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0 as libc::c_uint);
+    let err = if res < 0 {
+        *libc::__errno_location()
+    } else {
+        0
+    };
     libc::close(ruleset_fd);
+    if res < 0 {
+        Err(err)
+    } else {
+        Ok(true)
+    }
 }

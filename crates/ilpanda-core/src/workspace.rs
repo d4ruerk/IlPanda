@@ -197,8 +197,29 @@ impl WorkspaceStore {
             harden_private_dir(parent);
         }
         let json = serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())?;
-        fs::write(path, json).map_err(|e| e.to_string())?;
-        harden_private_file(path);
+        let tmp_name = format!(
+            "{}.tmp.{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("workspace.json"),
+            std::process::id()
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        {
+            use std::io::Write;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp_path).map_err(|e| e.to_string())?;
+            f.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+            f.sync_all().map_err(|e| e.to_string())?;
+        }
+        harden_private_file(&tmp_path);
+        fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -430,10 +451,153 @@ impl WorkspaceStore {
             title: display_title,
             url: normalized_url,
         });
-        if prof.pinned_shortcuts.len() > 16 {
+        if prof.pinned_shortcuts.len() > 24 {
             prof.pinned_shortcuts.remove(0);
         }
         id
+    }
+
+    pub fn reorder_shortcut(&mut self, from_idx: usize, to_idx: usize) -> bool {
+        let Some(prof) = self.active_profile_mut() else {
+            return false;
+        };
+        if from_idx >= prof.pinned_shortcuts.len()
+            || to_idx >= prof.pinned_shortcuts.len()
+            || from_idx == to_idx
+        {
+            return false;
+        }
+        let item = prof.pinned_shortcuts.remove(from_idx);
+        prof.pinned_shortcuts.insert(to_idx, item);
+        true
+    }
+
+    /// Imports bookmarks into a dedicated folder (e.g. `"Importati da Chrome"`), deduplicating by URL.
+    pub fn import_bookmarks_dedup(
+        &mut self,
+        folder_name: &str,
+        items: &[(String, String)],
+    ) -> usize {
+        if items.is_empty() {
+            return 0;
+        }
+        let folder_id = self
+            .active_profile()
+            .and_then(|p| {
+                p.folders
+                    .iter()
+                    .find(|f| f.name.eq_ignore_ascii_case(folder_name.trim()))
+                    .map(|f| f.id.clone())
+            })
+            .unwrap_or_else(|| self.create_folder(folder_name));
+        let Some(prof) = self.active_profile_mut() else {
+            return 0;
+        };
+        let mut existing: std::collections::HashSet<String> = prof
+            .folders
+            .iter()
+            .flat_map(|f| f.bookmarks.iter().map(|b| b.url.clone()))
+            .collect();
+        let Some(folder) = prof.folders.iter_mut().find(|f| f.id == folder_id) else {
+            return 0;
+        };
+        let mut added = 0usize;
+        for (title, url) in items {
+            let clean_url = url.trim();
+            if !(clean_url.starts_with("http://") || clean_url.starts_with("https://")) {
+                continue;
+            }
+            if existing.insert(clean_url.to_string()) {
+                folder.bookmarks.push(BookmarkItem {
+                    id: next_id("bm"),
+                    title: if title.trim().is_empty() {
+                        clean_url.to_string()
+                    } else {
+                        title.trim().to_string()
+                    },
+                    url: clean_url.to_string(),
+                });
+                added += 1;
+            }
+        }
+        added
+    }
+
+    /// Imports history origins deduplicating by `(origin, last_visited_unix)`.
+    pub fn import_history_dedup(&mut self, items: &[(String, u64)]) -> usize {
+        let Some(prof) = self.active_profile_mut() else {
+            return 0;
+        };
+        let mut added = 0usize;
+        for (raw_url, ts) in items {
+            let trimmed = raw_url.trim();
+            let Some((scheme, rest)) = trimmed
+                .strip_prefix("https://")
+                .map(|r| ("https", r))
+                .or_else(|| trimmed.strip_prefix("http://").map(|r| ("http", r)))
+            else {
+                continue;
+            };
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+            if authority.is_empty() {
+                continue;
+            }
+            let origin = format!("{}://{}", scheme, authority.to_ascii_lowercase());
+            if let Some(existing) = prof.visited_sites.iter_mut().find(|v| v.origin == origin) {
+                if *ts > existing.last_visited_unix {
+                    existing.last_visited_unix = *ts;
+                }
+            } else {
+                prof.visited_sites.push(VisitedSite {
+                    origin,
+                    visit_count: 1,
+                    last_visited_unix: *ts,
+                });
+                added += 1;
+            }
+        }
+        prof.visited_sites
+            .sort_by_key(|a| std::cmp::Reverse(a.last_visited_unix));
+        if prof.visited_sites.len() > 250 {
+            prof.visited_sites.truncate(250);
+        }
+        added
+    }
+
+    /// Fills empty shortcut slots up to `max_slots` (capped at 24) without overwriting user pins.
+    pub fn fill_empty_shortcuts(&mut self, sites: &[(String, String)], max_slots: usize) -> usize {
+        let cap = max_slots.min(24);
+        let Some(prof) = self.active_profile_mut() else {
+            return 0;
+        };
+        let mut existing: std::collections::HashSet<String> = prof
+            .pinned_shortcuts
+            .iter()
+            .map(|s| s.url.clone())
+            .collect();
+        let mut added = 0usize;
+        for (title, url) in sites {
+            if prof.pinned_shortcuts.len() >= cap {
+                break;
+            }
+            let clean_url = url.trim();
+            if !(clean_url.starts_with("http://") || clean_url.starts_with("https://")) {
+                continue;
+            }
+            if existing.insert(clean_url.to_string()) {
+                prof.pinned_shortcuts.push(BookmarkItem {
+                    id: next_id("sc"),
+                    title: if title.trim().is_empty() {
+                        clean_url.to_string()
+                    } else {
+                        title.trim().to_string()
+                    },
+                    url: clean_url.to_string(),
+                });
+                added += 1;
+            }
+        }
+        added
     }
 
     pub fn remove_shortcut(&mut self, shortcut_id: &str) -> bool {

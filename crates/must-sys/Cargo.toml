@@ -2,6 +2,7 @@
 name = "must-sys"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 description = "Confined OS syscall, CSPRNG, memory, sandbox, and transitory WebKit2GTK FFI crate for IlPanda Must."

@@ -2,9 +2,9 @@
 
 use std::sync::atomic::{compiler_fence, Ordering};
 
-/// Compacts host allocator heap on Linux using `malloc_trim(0)`.
+/// Compacts host allocator heap on Linux (glibc) using `malloc_trim(0)`.
 pub fn compact_host_heap() {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: `malloc_trim(0)` is a thread-safe glibc heap-trimming call taking an integer pad.
     unsafe {
         extern "C" {

@@ -15,24 +15,32 @@
 #![allow(clippy::missing_transmute_annotations)]
 #![allow(clippy::useless_format)]
 
+use ilpanda_core::audio_ui;
 use ilpanda_core::config::{
     MasterConfig, SearchEngine, SidebarPosition, StartupBehavior, TabLayout, ThemeMode,
     VaultUnlockMode, WebSecurityProfile,
 };
 use ilpanda_core::crypto::{
-    decrypt_aead, decrypt_profile_data, encrypt_aead, generate_random_bytes,
-    try_generate_random_bytes, SecureKey, NONCE_LEN, PBKDF2_DEFAULT_ITERATIONS, VAULT_V2_MAGIC,
+    open_vault_v2_returning_key, seal_vault_v2_with_key, try_generate_random_bytes, SecureKey,
+    PBKDF2_DEFAULT_ITERATIONS,
 };
-use ilpanda_core::downloads::{is_dangerous_download_url, DownloadManager};
+use ilpanda_core::discord_rpc::DiscordRpcClient;
+use ilpanda_core::downloads::{
+    is_dangerous_download_url, DownloadCategory, DownloadManager, DownloadStartOutcome,
+};
+use ilpanda_core::importer::{
+    detect_installed_browsers, import_from_profile, ImportSelection, SupportedBrowser,
+};
 use ilpanda_core::news::{fetch_news_cached, NewsItem};
 use ilpanda_core::permissions::{PermissionInterceptor, PermissionState, PermissionType};
 use ilpanda_core::privacy::{export_profile_gdpr, BookmarkItem, ExportableUserData, HistoryItem};
 use ilpanda_core::translator::LocalTranslatorManager;
+use ilpanda_core::wallpapers::WallpaperManager;
 use ilpanda_core::workspace::WorkspaceStore;
 use ilpanda_core::{APP_ID, KOFI_URL};
 use ilpanda_engine::{
-    MustAntiFingerprintEngine, MustEngine, MustMemoryManager, MustShieldEngine, MustTab,
-    NetworkDecision, TabState,
+    BlockTechnique, ContextMenuGuardState, MustAntiFingerprintEngine, MustEngine,
+    MustMemoryManager, MustShieldEngine, MustTab, NetworkDecision, TabState,
 };
 use ilpanda_ui::{
     AdaptiveChromaticEngine, InternalPagesRenderer, RuntimeStatusSnapshot, VaultEntryView,
@@ -43,10 +51,13 @@ use must_backend_webkit::{WebKitAdapter, WebKitSandboxReport};
 use must_extensions::MustExtensionManager;
 use must_render_api::compat::{probe as compat_probe, LfrTracker, ResponseHead, SiteMemory};
 use must_sys::webkit::{
-    PermissionRequestHandle, PolicyDecisionHandle, WebContextHandle, WebViewHandle,
+    PermissionRequestHandle, PolicyDecisionHandle, WebContextHandle, WebKitPermissionKind,
+    WebViewHandle,
 };
-use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CStr, CString};
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -95,6 +106,8 @@ struct UiShellHandles {
     css_provider: *mut c_void,
     topbar: *mut c_void,
     card_box: *mut c_void,
+    ctx_banner: *mut c_void,
+    ctx_banner_lbl: *mut c_void,
     current_context: Option<WebContextHandle>,
     webapp_mode: bool,
 }
@@ -137,6 +150,8 @@ impl UiShellHandles {
             css_provider: ptr::null_mut(),
             topbar: ptr::null_mut(),
             card_box: ptr::null_mut(),
+            ctx_banner: ptr::null_mut(),
+            ctx_banner_lbl: ptr::null_mut(),
             current_context: None,
             webapp_mode: false,
         }
@@ -149,9 +164,15 @@ static ENTRY_FOCUSED: AtomicBool = AtomicBool::new(false);
 static CHROME_VISIBLE: AtomicBool = AtomicBool::new(true);
 static SIDEBAR_DIRTY: AtomicBool = AtomicBool::new(false);
 static SITE_PERMS_UPDATING: AtomicBool = AtomicBool::new(false);
+static INTERNAL_PAGE_LOADING: AtomicBool = AtomicBool::new(false);
 
 static SESSION: Mutex<Option<BrowserSession>> = Mutex::new(None);
 static LAST_GTK_CSS: Mutex<String> = Mutex::new(String::new());
+static LAST_PERM_PROMPT: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+fn lock_session() -> std::sync::MutexGuard<'static, Option<BrowserSession>> {
+    SESSION.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[repr(C)]
 struct GList {
@@ -268,6 +289,25 @@ struct GioSymbols {
     g_variant_new_parsed: unsafe extern "C" fn(*const c_char) -> *mut c_void,
 }
 
+struct InjectionPlan {
+    webkit: WebKitAdapter,
+    webview: WebViewHandle,
+    is_internal: bool,
+    zoom_percent: u16,
+    shield_on: bool,
+    content_filter: Option<(PathBuf, String, String)>,
+    fp_js: Option<String>,
+    perm_js: Option<String>,
+    vp_js: Option<String>,
+    ctx_js: Option<String>,
+    smart_dark: bool,
+    is_store_detail: bool,
+    prefetch_host: Option<String>,
+    ext_css: Vec<String>,
+    ext_js_start: Vec<(String, bool)>,
+    ext_js_end: Vec<(String, bool)>,
+}
+
 struct BrowserSession {
     config: MasterConfig,
     config_path: PathBuf,
@@ -284,6 +324,8 @@ struct BrowserSession {
     downloads: DownloadManager,
     permissions_map: HashMap<String, HashMap<PermissionType, PermissionState>>,
     vault_key: Option<SecureKey>,
+    vault_salt: [u8; 16],
+    vault_iters: u32,
     vault_entries: Vec<VaultEntryView>,
     vault_error: Option<String>,
     last_loaded_url: String,
@@ -296,6 +338,15 @@ struct BrowserSession {
     history_idx: usize,
     last_injected_origin: String,
     last_ext_count: usize,
+    tab_webviews: HashMap<String, WebViewHandle>,
+    injected_tab_cache: HashMap<String, (String, usize)>,
+    compiled_filter_hash: u64,
+    filter_applied_views: HashSet<usize>,
+    ctx_guards: HashMap<String, ContextMenuGuardState>,
+    session_unlocked_ctx_origins: HashSet<String>,
+    pending_ctx_origin: Option<(String, BlockTechnique)>,
+    wallpapers: WallpaperManager,
+    discord_rpc: DiscordRpcClient,
     current_profile_context_id: String,
     is_fullscreen: bool,
     gtk: GtkSymbols,
@@ -435,12 +486,53 @@ pub struct GuiRunner;
 
 impl GuiRunner {
     fn shell_handles() -> UiShellHandles {
-        *SHELL_HANDLES.lock().unwrap()
+        *SHELL_HANDLES.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn set_shell_handle(f: impl FnOnce(&mut UiShellHandles)) {
-        let mut guard = SHELL_HANDLES.lock().unwrap();
+        let mut guard = SHELL_HANDLES.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut guard);
+    }
+
+    fn origin_key_from_url(raw: &str) -> String {
+        url::Url::parse(raw)
+            .ok()
+            .and_then(|u| {
+                let host = u.host_str()?.to_ascii_lowercase();
+                Some(match u.port() {
+                    Some(p) => format!("{}://{}:{}", u.scheme(), host, p),
+                    None => format!("{}://{}", u.scheme(), host),
+                })
+            })
+            .unwrap_or_else(|| raw.to_string())
+    }
+
+    fn resolve_xdg_applications_dir() -> Option<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+                if !xdg.trim().is_empty() {
+                    return Some(PathBuf::from(xdg).join("applications"));
+                }
+            }
+            if let Ok(home) = std::env::var("HOME") {
+                if !home.trim().is_empty() {
+                    return Some(PathBuf::from(home).join(".local/share/applications"));
+                }
+            }
+            None
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    fn invalidate_all_injections(session: &mut BrowserSession) {
+        session.last_injected_origin.clear();
+        session.injected_tab_cache.clear();
+        session.compiled_filter_hash = 0;
+        session.filter_applied_views.clear();
     }
 
     /// Unified single viewport mount helper replacing duplicate `card_box` packing logic.
@@ -487,7 +579,7 @@ impl GuiRunner {
 
     fn is_internal_webview_uri(uri: &str) -> bool {
         let trimmed = uri.trim();
-        trimmed.is_empty() || trimmed == "about:blank" || trimmed.starts_with("panda://")
+        trimmed.starts_with("panda://")
     }
 
     fn constant_time_str_eq(a: &str, b: &str) -> bool {
@@ -503,7 +595,7 @@ impl GuiRunner {
 
     fn trusted_action_url(path_and_query: &str) -> String {
         let tok = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard
                 .as_ref()
                 .map(|s| s.action_token.clone())
@@ -619,19 +711,28 @@ impl GuiRunner {
             Err(_) => return false,
         };
         let bridge_token = Self::generate_session_token();
+        let expected_host = format!("127.0.0.1:{}", port);
 
         let initial_path = if target_url.starts_with("panda://") {
             format!("/{}", target_url.trim_start_matches("panda://"))
         } else {
             "/newtab".to_string()
         };
+        // H-08: Use one-time bootstrap redirect to place session token in HttpOnly; SameSite=Strict cookie
+        let bootstrap_code = Self::generate_session_token();
+        let bootstrap_used = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let launch_url = match url::Url::parse(target_url.trim()) {
             Ok(u) if matches!(u.scheme(), "http" | "https") => u.to_string(),
-            _ => format!("http://127.0.0.1:{}{}", port, initial_path),
+            _ => format!(
+                "http://127.0.0.1:{}/__ilpanda_boot?code={}&next={}",
+                port,
+                bootstrap_code,
+                url::form_urlencoded::byte_serialize(initial_path.as_bytes()).collect::<String>()
+            ),
         };
 
         println!(
-            "🐼 Launching {} ({}) -> {}",
+            "🐼 Launching {} ({} loopback bridge mode) -> {}",
             title,
             if is_windows { "Windows 10/11" } else { "macOS" },
             launch_url
@@ -652,19 +753,108 @@ impl GuiRunner {
         }
 
         let ext_mgr = MustExtensionManager::new(extensions_dir);
+        let active_workers = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for stream in listener.incoming().flatten() {
+            if active_workers.load(Ordering::Acquire) >= 16 {
+                continue;
+            }
+            active_workers.fetch_add(1, Ordering::AcqRel);
             let mut stream = stream;
-            let mut buf = [0u8; 4096];
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut buf = [0u8; 8192];
             let n = stream.read(&mut buf).unwrap_or(0);
+            active_workers.fetch_sub(1, Ordering::AcqRel);
             if n == 0 {
                 continue;
             }
             let req = String::from_utf8_lossy(&buf[..n]);
+            // H-08: Strict Host header validation against DNS rebinding
+            let host_hdr = req
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("host") {
+                        Some(v.trim())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or("");
+            if !host_hdr.is_empty() && host_hdr != expected_host {
+                let deny = "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
+                let _ = stream.write_all(deny.as_bytes());
+                continue;
+            }
             let req_path = req
                 .lines()
                 .next()
                 .and_then(|l| l.split_whitespace().nth(1))
                 .unwrap_or("/newtab");
+
+            // One-time bootstrap code -> HttpOnly; SameSite=Strict cookie + 302 redirect
+            if req_path.starts_with("/__ilpanda_boot") {
+                let mut code_q = String::new();
+                let mut next_q = "/newtab".to_string();
+                if let Ok(parsed) = url::Url::parse(&format!("http://127.0.0.1{}", req_path)) {
+                    for (k, v) in parsed.query_pairs() {
+                        if k == "code" {
+                            code_q = v.into_owned();
+                        } else if k == "next" && v.starts_with('/') && !v.starts_with("//") {
+                            next_q = v.into_owned();
+                        }
+                    }
+                }
+                if !bootstrap_used.swap(true, Ordering::AcqRel)
+                    && Self::constant_time_str_eq(&code_q, &bootstrap_code)
+                {
+                    let redir = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {}\r\nSet-Cookie: ilpanda_sid={}; HttpOnly; SameSite=Strict; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        next_q, bridge_token
+                    );
+                    let _ = stream.write_all(redir.as_bytes());
+                } else {
+                    let deny = "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
+                    let _ = stream.write_all(deny.as_bytes());
+                }
+                continue;
+            }
+
+            let origin_hdr = req
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("origin") {
+                        Some(v.trim())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or("");
+            let expected_origin = format!("http://127.0.0.1:{}", port);
+            if !origin_hdr.is_empty() && origin_hdr != expected_origin {
+                let deny = "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden";
+                let _ = stream.write_all(deny.as_bytes());
+                continue;
+            }
+            let cookie_ok = req
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("cookie") {
+                        Some(v.trim())
+                    } else {
+                        None
+                    }
+                })
+                .map(|cookies| {
+                    cookies.split(';').any(|c| {
+                        let c = c.trim();
+                        c.strip_prefix("ilpanda_sid=")
+                            .is_some_and(|val| Self::constant_time_str_eq(val, &bridge_token))
+                    })
+                })
+                .unwrap_or(false);
 
             let (status_line, body) = if req_path.starts_with("/action/set") {
                 let mut tab_q = "generale".to_string();
@@ -683,7 +873,7 @@ impl GuiRunner {
                             tok_q = v.into_owned();
                         }
                     }
-                    if Self::constant_time_str_eq(&tok_q, &bridge_token) {
+                    if cookie_ok || Self::constant_time_str_eq(&tok_q, &bridge_token) {
                         if config.apply_setting(&key, &val) {
                             let _ = config.save_to_file(&config_path);
                         }
@@ -722,7 +912,7 @@ impl GuiRunner {
             };
 
             let resp = format!(
-                "HTTP/1.1 {}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 {}\r\nContent-Type: text/html; charset=utf-8\r\nX-Frame-Options: DENY\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 status_line,
                 body.len(),
                 body
@@ -1312,7 +1502,20 @@ impl GuiRunner {
                 )
             })
             .unwrap_or_default();
-        let webapp_mgr = WebAppManager::new(data_dir.join("webapps"));
+        let webapp_mgr = match (!is_private_mode)
+            .then(Self::resolve_xdg_applications_dir)
+            .flatten()
+        {
+            Some(apps_dir) => WebAppManager::with_desktop_dir(data_dir.join("webapps"), apps_dir),
+            None => WebAppManager::new(data_dir.join("webapps")),
+        };
+        let mut must_engine = MustEngine::new();
+        let custom_rules_path = data_dir.join("shield_rules.txt");
+        if custom_rules_path.is_file() {
+            if let Ok(bytes) = std::fs::read(&custom_rules_path) {
+                let _ = must_engine.shield.load_custom_rulepack(&bytes);
+            }
+        }
         let translator_mgr = LocalTranslatorManager::new(data_dir.join("langpacks"));
         let initial_news = if config.general.news_enabled && !is_webapp {
             fetch_news_cached(
@@ -1327,36 +1530,69 @@ impl GuiRunner {
         let ext_mgr = MustExtensionManager::new(extensions_dir);
 
         let action_token = Self::generate_session_token();
+        let initial_is_temp =
+            is_private_mode || active_prof_opt.map(|p| p.is_temporary).unwrap_or(false);
+        let initial_prof_id = active_prof_opt.map(|p| p.id.clone()).unwrap_or_default();
         if let Some(ref mut webkit) = legacy_adapter {
             webkit.apply_security_profile(
                 config.privacy.security_profile == WebSecurityProfile::Lockdown,
             );
             webkit.apply_memory_pressure_settings(96);
-            if let Some(ctx) = if is_private_mode {
-                webkit.create_ephemeral_context()
+            // CR-02: Create an ephemeral context in --private/temporary mode (fail-closed if unavailable),
+            // or a per-profile isolated WebContext for persistent profiles.
+            let ctx_opt = if initial_is_temp {
+                let ep = webkit.create_ephemeral_context();
+                if ep.is_none() && is_private_mode {
+                    eprintln!("❌ Security Abort: ephemeral WebKit context unavailable for --private mode");
+                    return false;
+                }
+                ep
+            } else if !initial_prof_id.is_empty() && Self::is_safe_profile_dir_id(&initial_prof_id)
+            {
+                let prof_dir = data_dir.join("profiles").join(&initial_prof_id);
+                let data_p = prof_dir.join("data");
+                let cache_p = prof_dir.join("cache");
+                let _ = std::fs::create_dir_all(&data_p);
+                let _ = std::fs::create_dir_all(&cache_p);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ =
+                        std::fs::set_permissions(&prof_dir, std::fs::Permissions::from_mode(0o700));
+                    let _ =
+                        std::fs::set_permissions(&data_p, std::fs::Permissions::from_mode(0o700));
+                    let _ =
+                        std::fs::set_permissions(&cache_p, std::fs::Permissions::from_mode(0o700));
+                }
+                webkit
+                    .create_isolated_context(&data_p, &cache_p)
+                    .or_else(|| webkit.default_context())
             } else {
                 webkit.default_context()
-            } {
+            };
+            if let Some(ctx) = ctx_opt {
+                Self::set_shell_handle(|h| h.current_context = Some(ctx));
                 webkit.set_cookie_accept_policy(ctx, config.privacy.block_third_party_cookies);
-                let search_host = url::Url::parse(&config.search.default_engine.search_url(""))
-                    .ok()
-                    .and_then(|u| u.host_str().map(str::to_string));
-                sandbox_report = webkit.configure_context_and_verify_sandbox(
-                    ctx,
-                    0, // DOCUMENT_VIEWER: lowest baseline RAM footprint
-                    search_host.as_deref(),
-                );
+                let search_host = if config.privacy.zero_telemetry {
+                    None
+                } else {
+                    url::Url::parse(&config.search.default_engine.search_url(""))
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_string))
+                };
+                sandbox_report =
+                    webkit.configure_context_and_verify_sandbox(ctx, 0, search_host.as_deref());
             }
         }
 
         Self::set_shell_handle(|h| h.webapp_mode = is_webapp);
 
         {
-            let mut s = SESSION.lock().unwrap();
+            let mut s = lock_session();
             *s = Some(BrowserSession {
                 config: config.clone(),
                 config_path,
-                data_dir,
+                data_dir: data_dir.clone(),
                 workspace,
                 workspace_path,
                 ext_mgr,
@@ -1365,10 +1601,12 @@ impl GuiRunner {
                 news_items: initial_news,
                 webapp_mode: is_webapp,
                 webapp_title: webapp_title.clone(),
-                must_engine: MustEngine::new(),
-                downloads: DownloadManager::new(),
+                must_engine,
+                downloads: DownloadManager::with_journal(data_dir.join("downloads_journal.json")),
                 permissions_map,
                 vault_key: None,
+                vault_salt: [0u8; 16],
+                vault_iters: PBKDF2_DEFAULT_ITERATIONS,
                 vault_entries: Vec::new(),
                 vault_error: None,
                 last_loaded_url: String::new(),
@@ -1381,6 +1619,15 @@ impl GuiRunner {
                 history_idx: 0,
                 last_injected_origin: String::new(),
                 last_ext_count: 0,
+                tab_webviews: HashMap::new(),
+                injected_tab_cache: HashMap::new(),
+                compiled_filter_hash: 0,
+                filter_applied_views: HashSet::new(),
+                ctx_guards: HashMap::new(),
+                session_unlocked_ctx_origins: HashSet::new(),
+                pending_ctx_origin: None,
+                wallpapers: WallpaperManager::new(data_dir.join("wallpapers")),
+                discord_rpc: DiscordRpcClient::new(),
                 current_profile_context_id: String::new(),
                 is_fullscreen: false,
                 gtk,
@@ -1490,6 +1737,17 @@ impl GuiRunner {
                 unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int,
                 unsafe extern "C" fn(*mut c_void, *mut c_void),
             >(Self::on_mouse_button_press),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            window,
+            b"focus-out-event\0".as_ptr() as *const c_char,
+            std::mem::transmute::<
+                unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int,
+                unsafe extern "C" fn(*mut c_void, *mut c_void),
+            >(Self::on_window_focus_out),
             ptr::null_mut(),
             ptr::null_mut(),
             0,
@@ -1651,6 +1909,59 @@ impl GuiRunner {
             (gtk.gtk_box_pack_start)(topbar, btn, 0, 0, 0);
         }
         (gtk.gtk_box_pack_start)(root_vbox, topbar, 0, 0, 0);
+
+        // Non-blocking native GTK banner for Smart ContextMenu Unblocker (v1.1.3 §2)
+        let ctx_banner = (gtk.gtk_box_new)(0, 8);
+        let ctx_b_ctx = (gtk.gtk_widget_get_style_context)(ctx_banner);
+        if !ctx_b_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                ctx_b_ctx,
+                b"must-topbar\0".as_ptr() as *const c_char,
+            );
+        }
+        let ctx_lbl = (gtk.gtk_label_new)(
+            b"Questo sito ha disabilitato il tasto destro.\0".as_ptr() as *const c_char,
+        );
+        (gtk.gtk_label_set_xalign)(ctx_lbl, 0.0);
+        let btn_ctx_sess = (gtk.gtk_button_new_with_label)(
+            b"Sblocca (questa sessione)\0".as_ptr() as *const c_char
+        );
+        let btn_ctx_always =
+            (gtk.gtk_button_new_with_label)(b"Sblocca sempre\0".as_ptr() as *const c_char);
+        let btn_ctx_ign = (gtk.gtk_button_new_with_label)(b"Ignora\0".as_ptr() as *const c_char);
+        (gtk.gtk_box_pack_start)(ctx_banner, ctx_lbl, 1, 1, 8);
+        (gtk.gtk_box_pack_end)(ctx_banner, btn_ctx_ign, 0, 0, 4);
+        (gtk.gtk_box_pack_end)(ctx_banner, btn_ctx_always, 0, 0, 4);
+        (gtk.gtk_box_pack_end)(ctx_banner, btn_ctx_sess, 0, 0, 4);
+        (gtk.gtk_box_pack_start)(root_vbox, ctx_banner, 0, 0, 0);
+        (gtk.g_signal_connect_data)(
+            btn_ctx_sess,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_ctx_unlock_session_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            btn_ctx_always,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_ctx_unlock_always_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            btn_ctx_ign,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_ctx_ignore_clicked,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        Self::set_shell_handle(|h| {
+            h.ctx_banner = ctx_banner;
+            h.ctx_banner_lbl = ctx_lbl;
+        });
 
         (gtk.g_signal_connect_data)(
             btn_pin,
@@ -1823,10 +2134,30 @@ impl GuiRunner {
         }
 
         if let Some(ref webkit) = legacy_adapter {
-            if let Some(webview) = webkit.create_web_view_default() {
+            // CR-02: Bind initial WebView to the isolated/ephemeral context stored in current_context
+            let wv_opt = Self::shell_handles()
+                .current_context
+                .and_then(|ctx| webkit.create_web_view_with_context(ctx))
+                .or_else(|| {
+                    if is_private_mode {
+                        None
+                    } else {
+                        webkit.create_web_view_default()
+                    }
+                });
+            if let Some(webview) = wv_opt {
                 Self::set_shell_handle(|h| h.webview = Some(webview));
+                {
+                    let mut guard = lock_session();
+                    if let Some(s) = guard.as_mut() {
+                        s.tab_webviews.insert("tab-1".to_string(), webview);
+                    }
+                }
                 Self::configure_webview(gtk, webkit, webview, &config);
                 Self::mount_viewport_widget(gtk, card_box, ptr::null_mut(), webview.as_raw());
+            } else if is_private_mode {
+                eprintln!("❌ Security Abort: cannot create isolated WebView for --private mode");
+                return false;
             }
         } else {
             let scrolled = (gtk.gtk_scrolled_window_new)(ptr::null_mut(), ptr::null_mut());
@@ -2432,6 +2763,10 @@ impl GuiRunner {
         }
         Self::load_url_into_active_viewport(effective_target, initial_pre);
         (gtk.gtk_widget_show_all)(window);
+        let ctx_b = Self::shell_handles().ctx_banner;
+        if !ctx_b.is_null() {
+            (gtk.gtk_widget_set_visible)(ctx_b, 0);
+        }
         Self::sync_tab_layout_ui();
         Self::set_browser_chrome_visible(!is_chromeless);
 
@@ -2451,13 +2786,63 @@ impl GuiRunner {
         } else {
             None
         };
-        webkit.apply_view_settings_hardened(
+        webkit.apply_view_settings_full(
             webview,
             ua,
             config.appearance.page_zoom_percent,
             config.privacy.security_profile == WebSecurityProfile::Lockdown,
             config.privacy.webrtc_ip_leak_protection,
+            config.privacy.zero_telemetry,
         );
+        // Register native IPC message handlers for Vault (H-03) and isolated Video Player (§10)
+        if webkit.register_script_message_handler(webview, "ilpandaVault", None) {
+            let cm = webkit.user_content_manager_raw(webview);
+            if !cm.is_null() {
+                (gtk.g_signal_connect_data)(
+                    cm,
+                    b"script-message-received::ilpandaVault\0".as_ptr() as *const c_char,
+                    std::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+                        unsafe extern "C" fn(*mut c_void, *mut c_void),
+                    >(Self::on_vault_script_message),
+                    webview.as_raw(),
+                    ptr::null_mut(),
+                    0,
+                );
+            }
+        }
+        if webkit.register_script_message_handler(webview, "ilpandaMedia", Some("ilpanda_media")) {
+            let cm = webkit.user_content_manager_raw(webview);
+            if !cm.is_null() {
+                (gtk.g_signal_connect_data)(
+                    cm,
+                    b"script-message-received::ilpandaMedia\0".as_ptr() as *const c_char,
+                    std::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+                        unsafe extern "C" fn(*mut c_void, *mut c_void),
+                    >(Self::on_media_script_message),
+                    webview.as_raw(),
+                    ptr::null_mut(),
+                    0,
+                );
+            }
+        }
+        if webkit.register_script_message_handler(webview, "ilpandaCtx", Some("ilpanda_ctx")) {
+            let cm = webkit.user_content_manager_raw(webview);
+            if !cm.is_null() {
+                (gtk.g_signal_connect_data)(
+                    cm,
+                    b"script-message-received::ilpandaCtx\0".as_ptr() as *const c_char,
+                    std::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+                        unsafe extern "C" fn(*mut c_void, *mut c_void),
+                    >(Self::on_ctx_script_message),
+                    webview.as_raw(),
+                    ptr::null_mut(),
+                    0,
+                );
+            }
+        }
         (gtk.g_signal_connect_data)(
             webview.as_raw(),
             b"decide-policy\0".as_ptr() as *const c_char,
@@ -2520,7 +2905,7 @@ impl GuiRunner {
         let effective_visible = visible && !handles.webapp_mode;
         CHROME_VISIBLE.store(effective_visible, Ordering::SeqCst);
         let (gtk, custom_win_title, is_horizontal) = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref() {
                 Some(s) => (
                     s.gtk,
@@ -2595,15 +2980,17 @@ impl GuiRunner {
     }
 
     fn switch_profile_backend_isolation(profile_id: &str, is_temporary: bool) {
-        let (gtk, mut webkit, config, data_dir, already_matches) = {
-            let mut guard = SESSION.lock().unwrap();
+        let (gtk, mut webkit, config, data_dir, already_matches, old_tab_wvs, active_tab_id) = {
+            let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
             };
             session.vault_key = None;
+            session.vault_salt = [0u8; 16];
+            session.vault_iters = PBKDF2_DEFAULT_ITERATIONS;
             session.vault_entries.clear();
-            session.last_injected_origin.clear();
+            Self::invalidate_all_injections(session);
             session.permissions_map = if is_temporary {
                 HashMap::new()
             } else {
@@ -2620,12 +3007,24 @@ impl GuiRunner {
             if !matches {
                 session.current_profile_context_id = profile_id.to_string();
             }
+            let drained: Vec<WebViewHandle> = if matches {
+                Vec::new()
+            } else {
+                session.tab_webviews.drain().map(|(_, v)| v).collect()
+            };
+            let active_id = session
+                .tabs
+                .get(session.active_tab_idx)
+                .map(|t| t.id.clone())
+                .unwrap_or_else(|| "tab-1".to_string());
             (
                 session.gtk,
                 session.webkit.clone(),
                 session.config.clone(),
                 session.data_dir.clone(),
                 matches,
+                drained,
+                active_id,
             )
         };
 
@@ -2638,7 +3037,6 @@ impl GuiRunner {
         };
         let handles = Self::shell_handles();
         let card_box = handles.card_box;
-        let old_wv = handles.webview;
         if card_box.is_null() {
             return;
         }
@@ -2666,25 +3064,174 @@ impl GuiRunner {
         if let Some(new_ctx) = new_ctx {
             webkit.set_cookie_accept_policy(new_ctx, config.privacy.block_third_party_cookies);
             let report = webkit.configure_context_and_verify_sandbox(new_ctx, 0, None);
-            if let Some(new_wv) = webkit.create_web_view_with_context(new_ctx) {
+            // Destroy all previous profile tab WebViews unlocked before mounting the new isolated view
+            unsafe {
+                for old_wv in old_tab_wvs {
+                    (gtk.gtk_container_remove)(card_box, old_wv.as_raw());
+                    (gtk.gtk_widget_destroy)(old_wv.as_raw());
+                }
+            }
+            let new_wv_opt = webkit.create_web_view_with_context(new_ctx);
+            if let Some(new_wv) = new_wv_opt {
                 Self::set_shell_handle(|h| {
                     h.current_context = Some(new_ctx);
                     h.webview = Some(new_wv);
                 });
                 unsafe {
                     Self::configure_webview(gtk, webkit, new_wv, &config);
-                    Self::mount_viewport_widget(
-                        gtk,
-                        card_box,
-                        old_wv.map_or(ptr::null_mut(), |v| v.as_raw()),
-                        new_wv.as_raw(),
-                    );
+                    Self::mount_viewport_widget(gtk, card_box, ptr::null_mut(), new_wv.as_raw());
                 }
             }
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             if let Some(s) = guard.as_mut() {
+                if let Some(new_wv) = new_wv_opt {
+                    s.tab_webviews.insert(active_tab_id, new_wv);
+                }
                 s.sandbox_report = report;
                 s.webkit = Some(webkit.clone());
+            }
+        }
+    }
+
+    /// Ensures the active tab has a live `WebViewHandle`, creating one lazily if it was
+    /// brand-new or previously destroyed on `TabState::Suspended`, and toggles sibling
+    /// visibility so switching between live tabs preserves DOM/scroll/media state (H-12).
+    /// Returns `(webview_handle, created_new)`.
+    fn ensure_active_tab_webview() -> (Option<WebViewHandle>, bool) {
+        let handles = Self::shell_handles();
+        let card_box = handles.card_box;
+        if card_box.is_null() {
+            return (handles.webview, false);
+        }
+        let (gtk, wk_opt, config, active_id, existing, all_wvs, ctx_opt) = {
+            let guard = lock_session();
+            let Some(session) = guard.as_ref() else {
+                return (None, false);
+            };
+            let active_id = session
+                .tabs
+                .get(session.active_tab_idx)
+                .map(|t| t.id.clone())
+                .unwrap_or_else(|| "tab-1".to_string());
+            let existing = session.tab_webviews.get(&active_id).copied();
+            let all_wvs: Vec<(String, WebViewHandle)> = session
+                .tab_webviews
+                .iter()
+                .map(|(k, v)| (k.clone(), *v))
+                .collect();
+            let ctx = handles
+                .current_context
+                .or_else(|| session.webkit.as_ref().and_then(|w| w.default_context()));
+            (
+                session.gtk,
+                session.webkit.clone(),
+                session.config.clone(),
+                active_id,
+                existing,
+                all_wvs,
+                ctx,
+            )
+        };
+
+        let Some(webkit) = wk_opt else {
+            return (None, false);
+        };
+
+        let (active_wv, created_new) = if let Some(wv) = existing {
+            (wv, false)
+        } else {
+            let created = ctx_opt
+                .and_then(|ctx| webkit.create_web_view_with_context(ctx))
+                .or_else(|| {
+                    if lock_session()
+                        .as_ref()
+                        .map(|s| s.is_private)
+                        .unwrap_or(false)
+                    {
+                        None
+                    } else {
+                        webkit.create_web_view_default()
+                    }
+                });
+            let Some(wv) = created else {
+                return (None, false);
+            };
+            unsafe {
+                Self::configure_webview(gtk, &webkit, wv, &config);
+                (gtk.gtk_box_pack_start)(card_box, wv.as_raw(), 1, 1, 0);
+            }
+            let mut guard = lock_session();
+            if let Some(s) = guard.as_mut() {
+                s.tab_webviews.insert(active_id.clone(), wv);
+            }
+            (wv, true)
+        };
+
+        unsafe {
+            for (tid, wv) in all_wvs {
+                if tid != active_id {
+                    (gtk.gtk_widget_set_visible)(wv.as_raw(), 0);
+                }
+            }
+            (gtk.gtk_widget_set_visible)(active_wv.as_raw(), 1);
+        }
+        Self::set_shell_handle(|h| h.webview = Some(active_wv));
+        (Some(active_wv), created_new)
+    }
+
+    fn destroy_tab_webviews(gtk: GtkSymbols, card_box: *mut c_void, views: Vec<WebViewHandle>) {
+        if views.is_empty() {
+            return;
+        }
+        let active_raw = Self::shell_handles().webview.map(|w| w.as_raw());
+        for wv in views {
+            if Some(wv.as_raw()) == active_raw {
+                Self::set_shell_handle(|h| h.webview = None);
+            }
+            unsafe {
+                if !card_box.is_null() {
+                    (gtk.gtk_container_remove)(card_box, wv.as_raw());
+                }
+                (gtk.gtk_widget_destroy)(wv.as_raw());
+            }
+        }
+    }
+
+    fn sync_active_tab_chrome_without_reload(url: &str) {
+        let handles = Self::shell_handles();
+        let gtk = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return,
+            }
+        };
+        let clean_display = url.split('?').next().unwrap_or(url);
+        let shown = if url.starts_with("panda://") {
+            clean_display
+        } else {
+            url
+        };
+        Self::update_lock_icon(gtk, url);
+        if !handles.entry.is_null() && !ENTRY_FOCUSED.load(Ordering::SeqCst) {
+            if let Ok(c_dest) = CString::new(shown) {
+                unsafe { (gtk.gtk_entry_set_text)(handles.entry, c_dest.as_ptr()) };
+            }
+        }
+        let show_web_actions =
+            !handles.webapp_mode && (url.starts_with("http://") || url.starts_with("https://"));
+        unsafe {
+            if !handles.webapp_install_btn.is_null() {
+                (gtk.gtk_widget_set_visible)(
+                    handles.webapp_install_btn,
+                    if show_web_actions { 1 } else { 0 },
+                );
+            }
+            if !handles.translate_btn.is_null() {
+                (gtk.gtk_widget_set_visible)(
+                    handles.translate_btn,
+                    if show_web_actions { 1 } else { 0 },
+                );
             }
         }
     }
@@ -2841,7 +3388,7 @@ impl GuiRunner {
 
     unsafe fn prompt_text_dialog(title: &str, placeholder: &str) -> Option<String> {
         let gtk = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard.as_ref()?.gtk
         };
         let win = Self::shell_handles().window;
@@ -2888,7 +3435,7 @@ impl GuiRunner {
 
     unsafe fn confirm_dialog(title: &str, message: &str) -> bool {
         let gtk = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref() {
                 Some(s) => s.gtk,
                 None => return false,
@@ -2933,7 +3480,7 @@ impl GuiRunner {
     fn sync_sidebar_mode_ui() {
         let mode = Self::current_sidebar_mode();
         let gtk = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref() {
                 Some(s) => s.gtk,
                 None => return,
@@ -3072,7 +3619,7 @@ impl GuiRunner {
     fn sync_tab_layout_ui() {
         let handles = Self::shell_handles();
         let (gtk, is_horizontal) = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref() {
                 Some(s) => (
                     s.gtk,
@@ -3108,7 +3655,7 @@ impl GuiRunner {
             return;
         }
         let handles = Self::shell_handles();
-        let guard = SESSION.lock().unwrap();
+        let guard = lock_session();
         let session = match guard.as_ref() {
             Some(s) => s,
             None => return,
@@ -3238,7 +3785,7 @@ impl GuiRunner {
         let top_btn = Self::shell_handles().profile_top_btn;
         let top_lbl = Self::shell_handles().profile_top_lbl;
 
-        let guard = SESSION.lock().unwrap();
+        let guard = lock_session();
         let session = match guard.as_ref() {
             Some(s) => s,
             None => return,
@@ -3407,7 +3954,7 @@ impl GuiRunner {
             *last = css.clone();
         }
 
-        let guard = SESSION.lock().unwrap();
+        let guard = lock_session();
         if let Some(session) = guard.as_ref() {
             if let Ok(c_css) = CString::new(css) {
                 unsafe {
@@ -3422,16 +3969,11 @@ impl GuiRunner {
         }
     }
 
-    fn refresh_backend_injections(session: &mut BrowserSession, destination: &str) {
-        let handles = Self::shell_handles();
-        let webview = match handles.webview {
-            Some(wv) => wv,
-            None => return,
-        };
-        let webkit = match session.webkit.as_ref() {
-            Some(w) => w,
-            None => return,
-        };
+    fn prepare_injection_plan(
+        session: &mut BrowserSession,
+        webview: WebViewHandle,
+        destination: &str,
+    ) -> Option<InjectionPlan> {
         let ext_list = session.ext_mgr.list_extensions();
         let ext_count = ext_list.len();
         let is_store_detail = destination.contains("chromewebstore.google.com/detail/")
@@ -3439,38 +3981,230 @@ impl GuiRunner {
             || (destination.contains("addons.mozilla.org/") && destination.contains("/addon/"));
 
         let smart_dark = session.config.appearance.force_smart_dark_mode;
+        let shield_on =
+            session.config.privacy.must_shield_enabled && session.config.privacy.adblock_enabled;
+        let priv_sig = format!(
+            "sh={}|af={}|wr={}|ua={}|aa={}|dl={}|sl={}|vb={}",
+            shield_on,
+            session.config.privacy.anti_fingerprinting,
+            session.config.privacy.webrtc_ip_leak_protection,
+            session.config.privacy.normalize_user_agent,
+            session.config.privacy.anti_audio_fingerprint,
+            session.config.media.download_enabled,
+            session.config.media.subtitles_language,
+            session.config.media.volume_boost_max,
+        );
         let cache_key = if destination.starts_with("panda://") {
             "panda://".to_string()
         } else if is_store_detail {
             format!(
-                "{}|dark={}",
+                "{}|dark={}|{}",
                 destination.split('?').next().unwrap_or(destination),
-                smart_dark
+                smart_dark,
+                priv_sig
             )
         } else {
-            let orig = url::Url::parse(destination)
-                .ok()
-                .map(|u| format!("{}://{}", u.scheme(), u.host_str().unwrap_or("")))
-                .unwrap_or_else(|| destination.to_string());
-            format!("{}|dark={}", orig, smart_dark)
+            format!(
+                "{}|dark={}|{}",
+                Self::origin_key_from_url(destination),
+                smart_dark,
+                priv_sig
+            )
         };
 
-        if session.last_injected_origin == cache_key && session.last_ext_count == ext_count {
-            return;
+        let tab_id = session
+            .tabs
+            .get(session.active_tab_idx)
+            .map(|t| t.id.clone())
+            .unwrap_or_else(|| "tab-1".to_string());
+        if let Some((cached_key, cached_ext)) = session.injected_tab_cache.get(&tab_id) {
+            if *cached_key == cache_key && *cached_ext == ext_count {
+                return None;
+            }
+        }
+        session
+            .injected_tab_cache
+            .insert(tab_id, (cache_key.clone(), ext_count));
+        session.last_injected_origin = cache_key;
+        session.last_ext_count = ext_count;
+
+        let webkit = session.webkit.clone()?;
+        let zoom_percent = session.config.appearance.page_zoom_percent;
+
+        if destination.starts_with("panda://") {
+            return Some(InjectionPlan {
+                webkit,
+                webview,
+                is_internal: true,
+                zoom_percent,
+                shield_on: false,
+                content_filter: None,
+                fp_js: None,
+                perm_js: None,
+                vp_js: None,
+                ctx_js: None,
+                smart_dark: false,
+                is_store_detail: false,
+                prefetch_host: None,
+                ext_css: Vec::new(),
+                ext_js_start: Vec::new(),
+                ext_js_end: Vec::new(),
+            });
         }
 
+        let content_filter = if shield_on {
+            let dnr_rules = session.ext_mgr.to_content_blocker_rules();
+            let cb_json = session
+                .must_engine
+                .shield
+                .to_content_blocker_json(&dnr_rules);
+            let mut hasher = DefaultHasher::new();
+            cb_json.hash(&mut hasher);
+            let filter_hash = hasher.finish();
+            let wv_key = webview.as_raw() as usize;
+            let needs_apply = session.compiled_filter_hash != filter_hash
+                || !session.filter_applied_views.contains(&wv_key);
+            if needs_apply {
+                if session.compiled_filter_hash != filter_hash {
+                    session.compiled_filter_hash = filter_hash;
+                    session.filter_applied_views.clear();
+                }
+                session.filter_applied_views.insert(wv_key);
+                Some((
+                    session.data_dir.join("content_filters"),
+                    format!("ilpanda_cb_{:016x}", filter_hash),
+                    cb_json,
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let fp_js = Some(MustAntiFingerprintEngine::build_fortress_script(
+            session.config.privacy.anti_fingerprinting,
+            session.config.privacy.webrtc_ip_leak_protection,
+            session.config.privacy.normalize_user_agent,
+            session.config.privacy.anti_audio_fingerprint,
+        ));
+
+        let is_web = destination.starts_with("http://") || destination.starts_with("https://");
+        let (perm_js, vp_js, ctx_js, prefetch_host) = if is_web {
+            let origin_key = Self::origin_key_from_url(destination);
+            let perms = session
+                .permissions_map
+                .get(&origin_key)
+                .cloned()
+                .unwrap_or_default();
+            let p_js = PermissionInterceptor::generate_permission_enforcement_js(&perms);
+            let target_lang = if session.config.media.subtitles_language == "auto" {
+                session.config.general.translation_target_lang.as_str()
+            } else {
+                session.config.media.subtitles_language.as_str()
+            };
+            let packs_json = session
+                .translator_mgr
+                .export_packs_json_for_target(target_lang);
+            let player_js = MustEngine::generate_advanced_video_player_script(
+                session.config.media.speed_min,
+                session.config.media.speed_max,
+                session.config.media.speed_remember_per_site,
+                session.config.media.volume_boost_max,
+                session.config.media.subtitles_enabled,
+                &session.config.media.subtitles_language,
+                session.config.media.download_enabled,
+                &packs_json,
+            );
+            let ctx_unlocked = session.session_unlocked_ctx_origins.contains(&origin_key)
+                || session
+                    .config
+                    .context_menu
+                    .allowed_origins
+                    .iter()
+                    .any(|o| o == &origin_key);
+            let detected = session
+                .tabs
+                .get(session.active_tab_idx)
+                .and_then(|t| session.ctx_guards.get(&t.id))
+                .and_then(|g| g.detected_level);
+            let ctx_script = if session.config.context_menu.smart_unblock_enabled || ctx_unlocked {
+                Some(MustEngine::generate_context_menu_guard_script(
+                    ctx_unlocked,
+                    detected,
+                ))
+            } else {
+                None
+            };
+            let pf = if !session.config.privacy.zero_telemetry {
+                url::Url::parse(destination)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+            } else {
+                None
+            };
+            (Some(p_js), Some(player_js), ctx_script, pf)
+        } else {
+            (None, None, None, None)
+        };
+
+        let ext_bundle = session.ext_mgr.get_injections_for_url(destination);
+        let ext_js_start = ext_bundle
+            .js_document_start
+            .into_iter()
+            .zip(
+                ext_bundle
+                    .js_start_all_frames
+                    .into_iter()
+                    .chain(std::iter::repeat(false)),
+            )
+            .collect();
+        let ext_js_end = ext_bundle
+            .js_document_end
+            .into_iter()
+            .zip(
+                ext_bundle
+                    .js_end_all_frames
+                    .into_iter()
+                    .chain(std::iter::repeat(false)),
+            )
+            .collect();
+
+        Some(InjectionPlan {
+            webkit,
+            webview,
+            is_internal: false,
+            zoom_percent,
+            shield_on,
+            content_filter,
+            fp_js,
+            perm_js,
+            vp_js,
+            ctx_js,
+            smart_dark: is_web && smart_dark,
+            is_store_detail: is_web && is_store_detail,
+            prefetch_host,
+            ext_css: ext_bundle.css,
+            ext_js_start,
+            ext_js_end,
+        })
+    }
+
+    /// Applies an `InjectionPlan` strictly WITH `SESSION` UNLOCKED so
+    /// `compile_and_apply_content_filter` pumping `g_main_context_iteration`
+    /// can never re-entrantly deadlock on `SESSION`.
+    fn apply_injection_plan(plan: InjectionPlan) {
+        let webkit = &plan.webkit;
+        let webview = plan.webview;
         if !webkit.reset_content_injections(webview) {
             return;
         }
-
-        if destination.starts_with("panda://") {
-            session.last_injected_origin = cache_key;
-            session.last_ext_count = ext_count;
-            webkit.set_zoom_percent(webview, session.config.appearance.page_zoom_percent);
+        if plan.is_internal {
+            webkit.remove_all_content_filters(webview);
+            webkit.set_zoom_percent(webview, plan.zoom_percent);
             return;
         }
-
-        if session.config.privacy.must_shield_enabled && session.config.privacy.adblock_enabled {
+        if plan.shield_on {
             webkit.add_user_style_sheet(webview, MustShieldEngine::cosmetic_css());
             webkit.add_user_script(
                 webview,
@@ -3478,28 +4212,22 @@ impl GuiRunner {
                 true,
                 false,
             );
+            if let Some((filter_dir, filter_id, cb_json)) = plan.content_filter {
+                let _ = webkit.compile_and_apply_content_filter(
+                    webview,
+                    &filter_dir,
+                    &filter_id,
+                    &cb_json,
+                );
+            }
+        } else {
+            webkit.remove_all_content_filters(webview);
         }
 
-        let fp_js = MustAntiFingerprintEngine::build_fortress_script(
-            session.config.privacy.anti_fingerprinting,
-            session.config.privacy.webrtc_ip_leak_protection,
-            session.config.privacy.normalize_user_agent,
-            session.config.privacy.anti_audio_fingerprint,
-        );
-        webkit.add_user_script(webview, &fp_js, true, false);
-
-        if destination.starts_with("http://") || destination.starts_with("https://") {
-            let parsed_dest = url::Url::parse(destination).ok();
-            let origin_key = parsed_dest
-                .as_ref()
-                .map(|u| format!("{}://{}", u.scheme(), u.host_str().unwrap_or("")))
-                .unwrap_or_default();
-            let perms = session
-                .permissions_map
-                .get(&origin_key)
-                .cloned()
-                .unwrap_or_default();
-            let perm_js = PermissionInterceptor::generate_permission_enforcement_js(&perms);
+        if let Some(fp_js) = plan.fp_js {
+            webkit.add_user_script(webview, &fp_js, true, false);
+        }
+        if let Some(perm_js) = plan.perm_js {
             webkit.add_user_script(webview, &perm_js, true, false);
             webkit.add_user_script(
                 webview,
@@ -3508,16 +4236,37 @@ impl GuiRunner {
                 true,
             );
             webkit.add_user_script(webview, MustEngine::generate_media_pip_script(), true, true);
-            if smart_dark {
-                webkit.add_user_script(
-                    webview,
-                    MustEngine::generate_smart_dark_mode_script(),
-                    true,
-                    true,
-                );
-            }
-            if is_store_detail {
-                let store_banner_js = r##"(function(){
+        }
+        if let Some(vp_js) = plan.vp_js {
+            webkit.add_user_script_isolated(
+                webview,
+                &vp_js,
+                "ilpanda_media",
+                true,
+                true,
+                &["http://*/*", "https://*/*"],
+            );
+        }
+        if let Some(ctx_js) = plan.ctx_js {
+            webkit.add_user_script_isolated(
+                webview,
+                &ctx_js,
+                "ilpanda_ctx",
+                true,
+                false,
+                &["http://*/*", "https://*/*"],
+            );
+        }
+        if plan.smart_dark {
+            webkit.add_user_script(
+                webview,
+                MustEngine::generate_smart_dark_mode_script(),
+                true,
+                true,
+            );
+        }
+        if plan.is_store_detail {
+            let store_banner_js = r##"(function(){
 if(document.getElementById('__ilpanda_store_bar'))return;
 var b=document.createElement('a');
 b.id='__ilpanda_store_bar';
@@ -3526,40 +4275,540 @@ b.href='panda://action/install-store?url='+encodeURIComponent(window.location.hr
 b.style.cssText='position:fixed;bottom:22px;right:22px;z-index:2147483647;background:#7B8CFF;color:#fff;font-family:system-ui,sans-serif;font-weight:700;font-size:14px;padding:11px 18px;border-radius:999px;text-decoration:none;box-shadow:0 8px 28px rgba(0,0,0,0.45);';
 document.body&&document.body.appendChild(b);
 })();"##;
-                webkit.add_user_script(webview, store_banner_js, true, true);
-            }
-            if let Some(host) = parsed_dest.as_ref().and_then(|u| u.host_str()) {
-                if let Some(ctx) = handles.current_context.or_else(|| webkit.default_context()) {
-                    webkit.prefetch_dns(ctx, host);
-                }
+            webkit.add_user_script(webview, store_banner_js, true, true);
+        }
+        if let Some(host) = plan.prefetch_host {
+            if let Some(ctx) = Self::shell_handles()
+                .current_context
+                .or_else(|| webkit.default_context())
+            {
+                webkit.prefetch_dns(ctx, &host);
             }
         }
-
-        let ext_bundle = session.ext_mgr.get_injections_for_url(destination);
-        for css in ext_bundle.css {
+        for css in plan.ext_css {
             webkit.add_user_style_sheet(webview, &css);
         }
-        for (js, all_frames) in ext_bundle.js_document_start.iter().zip(
-            ext_bundle
-                .js_start_all_frames
-                .iter()
-                .chain(std::iter::repeat(&false)),
-        ) {
-            webkit.add_user_script(webview, js, *all_frames, false);
+        // H-07: Isolate third-party extension scripts from the page's main JS world
+        for (js, all_frames) in plan.ext_js_start {
+            webkit.add_user_script_isolated(
+                webview,
+                &js,
+                "ilpanda_ext",
+                all_frames,
+                false,
+                &["http://*/*", "https://*/*"],
+            );
         }
-        for (js, all_frames) in ext_bundle.js_document_end.iter().zip(
-            ext_bundle
-                .js_end_all_frames
-                .iter()
-                .chain(std::iter::repeat(&false)),
-        ) {
-            webkit.add_user_script(webview, js, *all_frames, true);
+        for (js, all_frames) in plan.ext_js_end {
+            webkit.add_user_script_isolated(
+                webview,
+                &js,
+                "ilpanda_ext",
+                all_frames,
+                true,
+                &["http://*/*", "https://*/*"],
+            );
         }
 
-        webkit.set_zoom_percent(webview, session.config.appearance.page_zoom_percent);
+        webkit.set_zoom_percent(webview, plan.zoom_percent);
         webkit.disable_page_cache(webview);
-        session.last_injected_origin = cache_key;
-        session.last_ext_count = ext_count;
+    }
+
+    fn play_ui_sound() {
+        let (en, vol) = {
+            let guard = lock_session();
+            guard
+                .as_ref()
+                .map(|s| {
+                    (
+                        s.config.audio.ui_sounds_enabled,
+                        s.config.audio.ui_sounds_volume,
+                    )
+                })
+                .unwrap_or((false, 0.0))
+        };
+        audio_ui::play_ui_click(en, vol);
+    }
+
+    unsafe extern "C" fn on_window_focus_out(
+        _w: *mut c_void,
+        _ev: *mut c_void,
+        _d: *mut c_void,
+    ) -> c_int {
+        let mut guard = lock_session();
+        if let Some(session) = guard.as_mut() {
+            for st in session.ctx_guards.values_mut() {
+                st.reset();
+            }
+        }
+        0
+    }
+
+    unsafe extern "C" fn on_ctx_script_message(
+        _cm: *mut c_void,
+        js_result: *mut c_void,
+        user_data: *mut c_void,
+    ) {
+        let webkit = {
+            let guard = lock_session();
+            match guard.as_ref().and_then(|s| s.webkit.clone()) {
+                Some(wk) => wk,
+                None => return,
+            }
+        };
+        let Some(wv) = WebViewHandle::from_raw(user_data).or_else(|| Self::shell_handles().webview)
+        else {
+            return;
+        };
+        let cur_uri = webkit.current_uri(wv).unwrap_or_default();
+        if !(cur_uri.starts_with("http://") || cur_uri.starts_with("https://")) {
+            return;
+        }
+        let origin = Self::origin_key_from_url(&cur_uri);
+        let Some(raw_json) = webkit.runtime().extract_js_result_string(js_result) else {
+            return;
+        };
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw_json) else {
+            return;
+        };
+        if payload["action"].as_str() != Some("blocked") {
+            return;
+        }
+        let level = BlockTechnique::from_tag(payload["level"].as_str().unwrap_or("L2"));
+        let show_banner = {
+            let mut guard = lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if !session.config.context_menu.smart_unblock_enabled {
+                return;
+            }
+            let already_unlocked = session.session_unlocked_ctx_origins.contains(&origin)
+                || session
+                    .config
+                    .context_menu
+                    .allowed_origins
+                    .iter()
+                    .any(|o| o == &origin);
+            if already_unlocked {
+                return;
+            }
+            let tab_id = session
+                .tabs
+                .get(session.active_tab_idx)
+                .map(|t| t.id.clone())
+                .unwrap_or_else(|| "tab-1".to_string());
+            let thresh = session.config.context_menu.trigger_click_count;
+            let triggered = session
+                .ctx_guards
+                .entry(tab_id)
+                .or_default()
+                .record_blocked_click(&origin, level, thresh);
+            if triggered {
+                session.pending_ctx_origin = Some((origin.clone(), level));
+                Some(session.gtk)
+            } else {
+                None
+            }
+        };
+        if let Some(gtk) = show_banner {
+            let handles = Self::shell_handles();
+            if !handles.ctx_banner_lbl.is_null() {
+                let msg = format!(
+                    "Questo sito ({}) ha disabilitato il tasto destro. Vuoi sbloccarlo?",
+                    origin
+                );
+                if let Ok(c_msg) = CString::new(msg) {
+                    (gtk.gtk_label_set_text)(handles.ctx_banner_lbl, c_msg.as_ptr());
+                }
+            }
+            if !handles.ctx_banner.is_null() {
+                (gtk.gtk_widget_set_visible)(handles.ctx_banner, 1);
+            }
+        }
+    }
+
+    unsafe extern "C" fn on_ctx_unlock_session_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::play_ui_sound();
+        Self::apply_ctx_unblock_choice(false);
+    }
+
+    unsafe extern "C" fn on_ctx_unlock_always_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::play_ui_sound();
+        Self::apply_ctx_unblock_choice(true);
+    }
+
+    unsafe extern "C" fn on_ctx_ignore_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::play_ui_sound();
+        let gtk = {
+            let mut guard = lock_session();
+            let Some(s) = guard.as_mut() else {
+                return;
+            };
+            s.pending_ctx_origin = None;
+            s.gtk
+        };
+        let b = Self::shell_handles().ctx_banner;
+        if !b.is_null() {
+            (gtk.gtk_widget_set_visible)(b, 0);
+        }
+    }
+
+    unsafe fn apply_ctx_unblock_choice(persist: bool) {
+        let (gtk, wk_opt, level, reload_needed) = {
+            let mut guard = lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let Some((origin, lvl)) = session.pending_ctx_origin.take() else {
+                return;
+            };
+            session.session_unlocked_ctx_origins.insert(origin.clone());
+            if persist
+                && !session
+                    .config
+                    .context_menu
+                    .allowed_origins
+                    .iter()
+                    .any(|o| o == &origin)
+            {
+                session.config.context_menu.allowed_origins.push(origin);
+                let _ = session.config.save_to_file(&session.config_path);
+            }
+            // M-27: Immediately invalidate injection cache
+            Self::invalidate_all_injections(session);
+            (
+                session.gtk,
+                session.webkit.clone(),
+                lvl,
+                matches!(
+                    lvl,
+                    BlockTechnique::PointerIntercept | BlockTechnique::StrictAntiTamper
+                ),
+            )
+        };
+        let b = Self::shell_handles().ctx_banner;
+        if !b.is_null() {
+            (gtk.gtk_widget_set_visible)(b, 0);
+        }
+        if let (Some(wv), Some(webkit)) = (Self::shell_handles().webview, wk_opt.as_ref()) {
+            let js = MustEngine::generate_context_menu_guard_script(true, Some(level));
+            webkit.run_javascript_in_world(wv, &js, "ilpanda_ctx");
+            if reload_needed {
+                webkit.reload(wv);
+            }
+        }
+    }
+
+    unsafe extern "C" fn on_vault_script_message(
+        _cm: *mut c_void,
+        js_result: *mut c_void,
+        user_data: *mut c_void,
+    ) {
+        let webkit = {
+            let guard = lock_session();
+            match guard.as_ref().and_then(|s| s.webkit.clone()) {
+                Some(wk) => wk,
+                None => return,
+            }
+        };
+        let Some(wv) = WebViewHandle::from_raw(user_data).or_else(|| Self::shell_handles().webview)
+        else {
+            return;
+        };
+        let cur_uri = webkit.current_uri(wv).unwrap_or_default();
+        if !Self::is_internal_webview_uri(&cur_uri) {
+            eprintln!(
+                "🛡️ Security Block: Rejected ilpandaVault IPC from non-internal origin '{}'",
+                cur_uri
+            );
+            return;
+        }
+        let Some(raw_json) = webkit.runtime().extract_js_result_string(js_result) else {
+            return;
+        };
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw_json) else {
+            return;
+        };
+        let action = payload["action"].as_str().unwrap_or("");
+        match action {
+            "setup" => {
+                let mode = payload["mode"].as_str().unwrap_or("master_password");
+                let password = payload["password"].as_str().unwrap_or("");
+                {
+                    let mut guard = lock_session();
+                    if let Some(session) = guard.as_mut() {
+                        Self::vault_setup_locked(session, mode, password);
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://vault", None);
+            }
+            "unlock" => {
+                let password = payload["password"].as_str().unwrap_or("");
+                {
+                    let mut guard = lock_session();
+                    if let Some(session) = guard.as_mut() {
+                        Self::vault_unlock_locked(session, password);
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://vault", None);
+            }
+            "add" => {
+                let domain = payload["domain"].as_str().unwrap_or("").trim().to_string();
+                let user = payload["user"].as_str().unwrap_or("").trim().to_string();
+                let pass = payload["pass"].as_str().unwrap_or("").to_string();
+                if !domain.is_empty() && !user.is_empty() && !pass.is_empty() {
+                    let mut guard = lock_session();
+                    if let Some(session) = guard.as_mut() {
+                        if session.vault_key.is_some() {
+                            session.last_vault_activity = Instant::now();
+                            let next_num = session.vault_entries.len() + 1;
+                            session.vault_entries.push(VaultEntryView {
+                                id: format!("v-{}-{}", Self::chrono_fallback_id(), next_num),
+                                domain,
+                                username: user,
+                                password: pass,
+                            });
+                            Self::save_vault_to_disk(session);
+                            session.vault_error = None;
+                        }
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://vault", None);
+            }
+            "reveal" => {
+                let id = payload["id"].as_str().unwrap_or("");
+                let pwd_opt = {
+                    let mut guard = lock_session();
+                    guard.as_mut().and_then(|session| {
+                        session.vault_key.as_ref()?;
+                        session.last_vault_activity = Instant::now();
+                        session
+                            .vault_entries
+                            .iter()
+                            .find(|e| e.id == id)
+                            .map(|e| e.password.clone())
+                    })
+                };
+                if let Some(pwd) = pwd_opt {
+                    let id_json = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".to_string());
+                    let pwd_json =
+                        serde_json::to_string(&pwd).unwrap_or_else(|_| "\"\"".to_string());
+                    let js = format!(
+                        r#"(function(){{
+var els=document.querySelectorAll('.v-pwd');
+for(var i=0;i<els.length;i++){{
+  if(els[i].getAttribute('data-id')==={id_json}){{
+    var el=els[i];
+    el.textContent={pwd_json};
+    el.setAttribute('data-shown','1');
+    setTimeout(function(){{
+      if(el.getAttribute('data-shown')==='1'){{
+        el.textContent='\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
+        el.setAttribute('data-shown','0');
+        var row=el.closest('.vault-row');
+        var btns=row?row.querySelectorAll('button'):[];
+        if(btns.length>0)btns[0].textContent='Mostra';
+      }}
+    }},10000);
+    break;
+  }}
+}}
+}})();"#
+                    );
+                    webkit.run_javascript(wv, &js);
+                }
+            }
+            "copy" => {
+                let id = payload["id"].as_str().unwrap_or("");
+                let pwd_opt = {
+                    let mut guard = lock_session();
+                    guard.as_mut().and_then(|session| {
+                        session.vault_key.as_ref()?;
+                        session.last_vault_activity = Instant::now();
+                        session
+                            .vault_entries
+                            .iter()
+                            .find(|e| e.id == id)
+                            .map(|e| e.password.clone())
+                    })
+                };
+                if let Some(pwd) = pwd_opt {
+                    let pwd_json =
+                        serde_json::to_string(&pwd).unwrap_or_else(|_| "\"\"".to_string());
+                    let js = format!(
+                        r#"(function(){{
+var p={pwd_json};
+if(navigator.clipboard&&navigator.clipboard.writeText){{
+  navigator.clipboard.writeText(p).catch(function(){{
+    var ta=document.createElement('textarea');ta.value=p;ta.style.position='fixed';ta.style.opacity='0';
+    document.body.appendChild(ta);ta.select();try{{document.execCommand('copy');}}catch(_){{}}document.body.removeChild(ta);
+  }});
+}}else{{
+  var ta=document.createElement('textarea');ta.value=p;ta.style.position='fixed';ta.style.opacity='0';
+  document.body.appendChild(ta);ta.select();try{{document.execCommand('copy');}}catch(_){{}}document.body.removeChild(ta);
+}}
+setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText('').catch(function(){{}});}},30000);
+}})();"#
+                    );
+                    webkit.run_javascript(wv, &js);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    unsafe extern "C" fn on_media_script_message(
+        _cm: *mut c_void,
+        js_result: *mut c_void,
+        user_data: *mut c_void,
+    ) {
+        let (webkit, downloads, dl_dir, dl_enabled) = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => match s.webkit.clone() {
+                    Some(wk) => (
+                        wk,
+                        s.downloads.clone(),
+                        PathBuf::from(&s.config.general.download_dir),
+                        s.config.media.download_enabled,
+                    ),
+                    None => return,
+                },
+                None => return,
+            }
+        };
+        if !dl_enabled {
+            return;
+        }
+        let Some(raw_json) = webkit.runtime().extract_js_result_string(js_result) else {
+            return;
+        };
+        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw_json) else {
+            return;
+        };
+        if payload["action"].as_str() != Some("download") {
+            return;
+        }
+        let Some(video_url) = payload["url"].as_str().map(str::trim) else {
+            return;
+        };
+        if !(video_url.starts_with("http://") || video_url.starts_with("https://"))
+            || is_dangerous_download_url(video_url)
+        {
+            return;
+        }
+        let confirmed = Self::confirm_dialog(
+            "Scarica Video",
+            &format!(
+                "Avviare il download del flusso video corrente?\n{}",
+                video_url
+            ),
+        );
+        if !confirmed {
+            return;
+        }
+        let wv_opt = WebViewHandle::from_raw(user_data).or_else(|| Self::shell_handles().webview);
+        let started_native = wv_opt
+            .map(|wv| webkit.download_uri(wv, video_url))
+            .unwrap_or(false);
+        if !started_native {
+            let _ = downloads.start_http_download(video_url, &dl_dir, 4);
+            Self::navigate_to("panda://downloads");
+        }
+    }
+
+    fn vault_setup_locked(session: &mut BrowserSession, mode: &str, password: &str) {
+        if session.config.vault.configured && session.vault_key.is_none() {
+            session.vault_error = Some(
+                "La Cassaforte è già configurata: sbloccala prima di riconfigurarla.".to_string(),
+            );
+            return;
+        }
+        if password.chars().count() < 10 {
+            session.vault_error =
+                Some("La Master Password deve avere almeno 10 caratteri.".to_string());
+            return;
+        }
+        let mut salt = [0u8; 16];
+        if let Err(e) = try_generate_random_bytes(&mut salt) {
+            session.vault_error = Some(format!("Errore CSPRNG di sistema: {}", e));
+            return;
+        }
+        session.config.vault.unlock_mode = if mode == "explicit_approval" {
+            VaultUnlockMode::ExplicitUserApproval
+        } else {
+            VaultUnlockMode::MasterPassword
+        };
+        session.config.vault.configured = true;
+        session.config.vault.master_password_salt_hex =
+            Some(salt.iter().map(|b| format!("{:02x}", b)).collect());
+        session.vault_salt = salt;
+        session.vault_iters = PBKDF2_DEFAULT_ITERATIONS;
+        let key = SecureKey::derive_with_iterations(password, &salt, session.vault_iters);
+        session.vault_entries.clear();
+        session.vault_key = Some(key);
+        session.last_vault_activity = Instant::now();
+        session.vault_error = None;
+        Self::save_vault_to_disk(session);
+        let _ = session.config.save_to_file(&session.config_path);
+    }
+
+    fn vault_unlock_locked(session: &mut BrowserSession, password: &str) {
+        if password.is_empty() {
+            session.vault_error = Some("Inserisci la Master Password per sbloccare.".to_string());
+            return;
+        }
+        let Some(prof) = session
+            .workspace
+            .active_profile()
+            .filter(|p| !p.is_temporary)
+        else {
+            session.vault_error =
+                Some("La Cassaforte persistente non è disponibile in modalità ospite.".to_string());
+            return;
+        };
+        let prof_id = prof.id.clone();
+        let vault_path = session
+            .data_dir
+            .join("profiles")
+            .join(&prof_id)
+            .join("vault.enc");
+        if !vault_path.is_file() {
+            session.vault_error = Some(
+                "Archivio vault.enc non trovato: usa Reimposta per creare una nuova Cassaforte."
+                    .to_string(),
+            );
+            return;
+        }
+        let Ok(raw) = std::fs::read(&vault_path) else {
+            session.vault_error = Some("Impossibile leggere vault.enc.".to_string());
+            return;
+        };
+        let is_legacy_v2 = raw.starts_with(b"MVLT2");
+        match open_vault_v2_returning_key(password, &prof_id, &raw) {
+            Ok((pt, key, salt, iters)) => {
+                if let Ok(entries) = serde_json::from_slice::<Vec<VaultEntryView>>(&pt) {
+                    session.vault_entries = entries;
+                    session.vault_key = Some(key);
+                    session.vault_salt = salt;
+                    session.vault_iters = iters;
+                    session.last_vault_activity = Instant::now();
+                    session.vault_error = None;
+                    if is_legacy_v2 {
+                        // Transparently migrate MVLT2 -> MVLT3 authenticated-header envelope
+                        Self::save_vault_to_disk(session);
+                    }
+                } else {
+                    session.vault_error =
+                        Some("Contenuto della Cassaforte non valido.".to_string());
+                }
+            }
+            Err(_) => {
+                session.vault_error =
+                    Some("Master Password errata o archivio non decifrabile.".to_string());
+            }
+        }
     }
 
     fn update_lock_icon(gtk: GtkSymbols, url: &str) {
@@ -3584,48 +4833,31 @@ document.body&&document.body.appendChild(b);
     }
 
     fn load_url_into_active_viewport(destination: &str, pre_rendered_html: Option<&str>) {
+        // H-12: Ensure the active tab has a live WebView before preparing injections.
+        let (active_wv, _) = Self::ensure_active_tab_webview();
         let handles = Self::shell_handles();
-        let mut guard = SESSION.lock().unwrap();
-        let session = match guard.as_mut() {
-            Some(s) => s,
-            None => return,
-        };
+        let (gtk, wk_opt, shown_url, show_web_actions, html_to_load, injection_plan) = {
+            let mut guard = lock_session();
+            let session = match guard.as_mut() {
+                Some(s) => s,
+                None => return,
+            };
 
-        session.last_loaded_url = destination.to_string();
-        Self::refresh_backend_injections(session, destination);
-        Self::update_lock_icon(session.gtk, destination);
+            session.last_loaded_url = destination.to_string();
+            let plan =
+                active_wv.and_then(|wv| Self::prepare_injection_plan(session, wv, destination));
 
-        let entry = handles.entry;
-        if !entry.is_null() && !ENTRY_FOCUSED.load(Ordering::SeqCst) {
             let clean_display = destination.split('?').next().unwrap_or(destination);
             let shown = if destination.starts_with("panda://") {
-                clean_display
+                clean_display.to_string()
             } else {
-                destination
+                destination.to_string()
             };
-            if let Ok(c_dest) = CString::new(shown) {
-                unsafe { (session.gtk.gtk_entry_set_text)(entry, c_dest.as_ptr()) };
-            }
-        }
-        let show_web_actions = !session.webapp_mode
-            && (destination.starts_with("http://") || destination.starts_with("https://"));
-        let wa_btn = handles.webapp_install_btn;
-        if !wa_btn.is_null() {
-            unsafe {
-                (session.gtk.gtk_widget_set_visible)(wa_btn, if show_web_actions { 1 } else { 0 })
-            };
-        }
-        let tx_btn = handles.translate_btn;
-        if !tx_btn.is_null() {
-            unsafe {
-                (session.gtk.gtk_widget_set_visible)(tx_btn, if show_web_actions { 1 } else { 0 })
-            };
-        }
-
-        if let (Some(webview), Some(webkit)) = (handles.webview, session.webkit.as_ref()) {
-            if destination.starts_with("http://") || destination.starts_with("https://") {
-                webkit.load_uri(webview, destination);
-            } else {
+            let show_web_actions = !session.webapp_mode
+                && (destination.starts_with("http://") || destination.starts_with("https://"));
+            let html_opt = if !(destination.starts_with("http://")
+                || destination.starts_with("https://"))
+            {
                 let exts = session.ext_mgr.list_extensions();
                 let downloads_list = session.downloads.list_downloads();
                 let lang_packs = session.translator_mgr.list_packs();
@@ -3657,7 +4889,22 @@ document.body&&document.body.appendChild(b);
                     sandbox_warning: session.sandbox_report.warning_message.clone(),
                     lfr_percent: session.lfr_tracker.lfr_percent(),
                 };
-                let html = pre_rendered_html.map(|s| s.to_string()).unwrap_or_else(|| {
+                if destination.starts_with("panda://newtab")
+                    && session.config.new_tab.wallpaper_enabled
+                    && session.config.appearance.remote_newtab_wallpaper
+                {
+                    let wp = session.wallpapers.select_for_rotation(
+                        &session.config.new_tab.wallpaper_rotation,
+                        session.tab_counter as u64,
+                    );
+                    if wp.local_path.is_empty() {
+                        let wp_mgr = session.wallpapers.clone();
+                        std::thread::spawn(move || {
+                            let _ = wp_mgr.refresh_local_cache_entry(&wp);
+                        });
+                    }
+                }
+                Some(pre_rendered_html.map(|s| s.to_string()).unwrap_or_else(|| {
                     InternalPagesRenderer::render_full_context_v4(
                         destination,
                         &session.config,
@@ -3676,15 +4923,56 @@ document.body&&document.body.appendChild(b);
                         &lang_packs,
                         &session.action_token,
                     )
-                });
+                }))
+            } else {
+                None
+            };
+            (
+                session.gtk,
+                session.webkit.clone(),
+                shown,
+                show_web_actions,
+                html_opt,
+                plan,
+            )
+        }; // <-- SESSION mutex is now released!
+
+        // Apply WebKit injections & content filters strictly UNLOCKED (prevents GLib re-entrant deadlock)
+        if let Some(plan) = injection_plan {
+            Self::apply_injection_plan(plan);
+        }
+
+        Self::update_lock_icon(gtk, destination);
+
+        let entry = handles.entry;
+        if !entry.is_null() && !ENTRY_FOCUSED.load(Ordering::SeqCst) {
+            if let Ok(c_dest) = CString::new(shown_url) {
+                unsafe { (gtk.gtk_entry_set_text)(entry, c_dest.as_ptr()) };
+            }
+        }
+        let wa_btn = handles.webapp_install_btn;
+        if !wa_btn.is_null() {
+            unsafe { (gtk.gtk_widget_set_visible)(wa_btn, if show_web_actions { 1 } else { 0 }) };
+        }
+        let tx_btn = handles.translate_btn;
+        if !tx_btn.is_null() {
+            unsafe { (gtk.gtk_widget_set_visible)(tx_btn, if show_web_actions { 1 } else { 0 }) };
+        }
+
+        if let (Some(webview), Some(webkit)) = (active_wv, wk_opt.as_ref()) {
+            if destination.starts_with("http://") || destination.starts_with("https://") {
+                webkit.load_uri(webview, destination);
+            } else if let Some(html) = html_to_load {
+                INTERNAL_PAGE_LOADING.store(true, Ordering::Release);
                 webkit.load_html(webview, &html, Some("panda://internal/"));
+                INTERNAL_PAGE_LOADING.store(false, Ordering::Release);
             }
         } else {
             let buffer = handles.text_buffer;
             if !buffer.is_null() {
                 let txt = format!("IlPanda Must Browser — {}", destination);
                 if let Ok(c_t) = CString::new(txt) {
-                    unsafe { (session.gtk.gtk_text_buffer_set_text)(buffer, c_t.as_ptr(), -1) };
+                    unsafe { (gtk.gtk_text_buffer_set_text)(buffer, c_t.as_ptr(), -1) };
                 }
             }
         }
@@ -3702,7 +4990,7 @@ document.body&&document.body.appendChild(b);
         }
 
         let (destination, cfg_snapshot) = {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
@@ -3744,9 +5032,19 @@ document.body&&document.body.appendChild(b);
                         .trim_matches(['[', ']'])
                         .parse::<std::net::IpAddr>()
                         .is_ok();
+                let looks_like_domain = !trimmed.contains(' ')
+                    && host_candidate
+                        .split(':')
+                        .next()
+                        .and_then(|h| h.rsplit_once('.'))
+                        .map(|(_, tld)| {
+                            (tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
+                                || tld.to_ascii_lowercase().starts_with("xn--")
+                        })
+                        .unwrap_or(false);
                 if is_local_or_ip {
                     format!("http://{}", trimmed)
-                } else if trimmed.contains('.') && !trimmed.contains(' ') {
+                } else if looks_like_domain {
                     format!("https://{}", trimmed)
                 } else {
                     session.config.search.default_engine.search_url(trimmed)
@@ -3763,7 +5061,7 @@ document.body&&document.body.appendChild(b);
                 https_only,
                 strip_track,
                 shield_on,
-                |u| ext_mgr_ref.should_block_url_by_extensions(u),
+                |u| ext_mgr_ref.should_block_top_level_by_extensions(u),
             );
             let dest = match decision {
                 NetworkDecision::Allow(u) => u,
@@ -3797,28 +5095,27 @@ document.body&&document.body.appendChild(b);
                             .must_engine
                             .preloader
                             .record_transition(&prev_host, &next_host);
-                        if let Some(ref webkit) = session.webkit {
-                            if let Some(ctx) = Self::shell_handles()
-                                .current_context
-                                .or_else(|| webkit.default_context())
-                            {
-                                for pred in session
-                                    .must_engine
-                                    .preloader
-                                    .predict_next_hosts(&next_host)
-                                    .into_iter()
-                                    .take(2)
+                        if !session.config.privacy.zero_telemetry {
+                            if let Some(ref webkit) = session.webkit {
+                                if let Some(ctx) = Self::shell_handles()
+                                    .current_context
+                                    .or_else(|| webkit.default_context())
                                 {
-                                    webkit.prefetch_dns(ctx, &pred);
+                                    for pred in session
+                                        .must_engine
+                                        .preloader
+                                        .predict_next_hosts(&next_host)
+                                        .into_iter()
+                                        .take(2)
+                                    {
+                                        webkit.prefetch_dns(ctx, &pred);
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 session.workspace.record_site_visit(&dest);
-                if shield_on {
-                    session.workspace.record_shield_savings(3, 49_152, 1);
-                }
                 if !session
                     .workspace
                     .active_profile()
@@ -3880,6 +5177,22 @@ document.body&&document.body.appendChild(b);
         Self::apply_theme_css(&cfg_snapshot, &destination);
         Self::rebuild_tabs_ui();
         Self::load_url_into_active_viewport(&destination, None);
+        // Sync optional Discord Rich Presence (zero sockets when disabled)
+        let (drpc, d_en, d_dom) = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => (
+                    s.discord_rpc.clone(),
+                    s.config.discord.rich_presence_enabled,
+                    s.config.discord.share_active_domain,
+                ),
+                None => return,
+            }
+        };
+        let host = url::Url::parse(&destination)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string));
+        drpc.sync_state(d_en, d_dom, host.as_deref());
     }
 
     fn handle_panda_action(action_url: &str) {
@@ -3893,7 +5206,7 @@ document.body&&document.body.appendChild(b);
             .map(|(_, v)| v.into_owned())
             .unwrap_or_default();
         let expected_tok = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard
                 .as_ref()
                 .map(|s| s.action_token.clone())
@@ -3923,14 +5236,17 @@ document.body&&document.body.appendChild(b);
                     }
                 }
                 let updated_cfg = {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     let session = match guard.as_mut() {
                         Some(s) => s,
                         None => return,
                     };
                     if session.config.apply_setting(&key, &val) {
-                        if key == "appearance.smart_dark_mode" {
-                            session.last_injected_origin.clear();
+                        if key == "appearance.smart_dark_mode"
+                            || key.starts_with("privacy.")
+                            || key.starts_with("media.")
+                        {
+                            Self::invalidate_all_injections(session);
                         }
                         let _ = session.config.save_to_file(&session.config_path);
                     }
@@ -4003,7 +5319,7 @@ document.body&&document.body.appendChild(b);
                     || key == "privacy.block_third_party_cookies"
                 {
                     let handles = Self::shell_handles();
-                    let guard = SESSION.lock().unwrap();
+                    let guard = lock_session();
                     if let Some(session) = guard.as_ref() {
                         if let Some(ref webkit) = session.webkit {
                             if key == "privacy.block_third_party_cookies" {
@@ -4070,12 +5386,12 @@ document.body&&document.body.appendChild(b);
                 };
                 if confirmed {
                     if let Ok(tmp_pkg) = Self::download_store_extension_to_temp(&input) {
-                        let mut guard = SESSION.lock().unwrap();
+                        let mut guard = lock_session();
                         if let Some(session) = guard.as_mut() {
                             if let Err(e) = session.ext_mgr.install_from_path(&tmp_pkg) {
                                 eprintln!("⚠️ Errore installazione estensione da Store: {}", e);
                             } else {
-                                session.last_injected_origin.clear();
+                                Self::invalidate_all_injections(session);
                             }
                         }
                         let _ = std::fs::remove_file(&tmp_pkg);
@@ -4090,7 +5406,7 @@ document.body&&document.body.appendChild(b);
             }
             "install-extension" => {
                 let (gtk, win) = {
-                    let guard = SESSION.lock().unwrap();
+                    let guard = lock_session();
                     match guard.as_ref() {
                         Some(s) => (s.gtk, Self::shell_handles().window),
                         None => return,
@@ -4132,12 +5448,12 @@ document.body&&document.body.appendChild(b);
                     (gtk.gtk_widget_destroy)(dialog);
 
                     if let Some(path) = chosen {
-                        let mut guard = SESSION.lock().unwrap();
+                        let mut guard = lock_session();
                         if let Some(session) = guard.as_mut() {
                             if let Err(e) = session.ext_mgr.install_from_path(&path) {
                                 eprintln!("⚠️ Errore installazione estensione: {}", e);
                             } else {
-                                session.last_injected_origin.clear();
+                                Self::invalidate_all_injections(session);
                             }
                         }
                     }
@@ -4155,10 +5471,10 @@ document.body&&document.body.appendChild(b);
                     }
                 }
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         let _ = session.ext_mgr.set_enabled(&id, enabled);
-                        session.last_injected_origin.clear();
+                        Self::invalidate_all_injections(session);
                     }
                 }
                 Self::load_url_into_active_viewport("panda://extensions", None);
@@ -4171,10 +5487,10 @@ document.body&&document.body.appendChild(b);
                     }
                 }
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         let _ = session.ext_mgr.uninstall(&id);
-                        session.last_injected_origin.clear();
+                        Self::invalidate_all_injections(session);
                     }
                 }
                 Self::load_url_into_active_viewport("panda://extensions", None);
@@ -4237,7 +5553,7 @@ document.body&&document.body.appendChild(b);
                     }
                 }
                 let (next_prof, remaining_empty, persistent_cnt) = {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     match guard.as_mut() {
                         Some(session) => {
                             if Self::is_safe_profile_dir_id(&id)
@@ -4308,7 +5624,7 @@ document.body&&document.body.appendChild(b);
                     name = "Personale".to_string();
                 }
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         match theme.as_str() {
                             "must_slate" => {
@@ -4424,7 +5740,7 @@ document.body&&document.body.appendChild(b);
                             None,
                             iso,
                         ) {
-                            let guard = SESSION.lock().unwrap();
+                            let guard = lock_session();
                             if let Some(session) = guard.as_ref() {
                                 let _ = session.webapp_mgr.install_webapp(&manifest);
                             }
@@ -4440,7 +5756,7 @@ document.body&&document.body.appendChild(b);
                     .map(|(_, v)| v.into_owned())
                     .unwrap_or_default();
                 if !id.is_empty() {
-                    let guard = SESSION.lock().unwrap();
+                    let guard = lock_session();
                     if let Some(session) = guard.as_ref() {
                         let _ = session.webapp_mgr.uninstall_webapp(&id);
                     }
@@ -4454,7 +5770,7 @@ document.body&&document.body.appendChild(b);
                     .map(|(_, v)| v.into_owned())
                     .unwrap_or_default();
                 let app_opt = {
-                    let guard = SESSION.lock().unwrap();
+                    let guard = lock_session();
                     guard.as_ref().and_then(|s| {
                         s.webapp_mgr
                             .list_installed_webapps()
@@ -4477,7 +5793,7 @@ document.body&&document.body.appendChild(b);
                     }
                 }
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         session.workspace.add_shortcut(&title, &sc_url);
                         if !session
@@ -4499,7 +5815,7 @@ document.body&&document.body.appendChild(b);
                     .map(|(_, v)| v.into_owned())
                     .unwrap_or_default();
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         if session.workspace.remove_shortcut(&id)
                             && !session
@@ -4531,7 +5847,7 @@ document.body&&document.body.appendChild(b);
                 }
                 if let Some(ptype) = PermissionType::from_key(&perm_key) {
                     let pstate = PermissionState::from_key(&state_key);
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         session
                             .permissions_map
@@ -4567,40 +5883,9 @@ document.body&&document.body.appendChild(b);
                     }
                 }
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
-                        if session.config.vault.configured && session.vault_key.is_none() {
-                            session.vault_error = Some(
-                                "La Cassaforte è già configurata: sbloccala prima di riconfigurarla."
-                                    .to_string(),
-                            );
-                        } else if password.chars().count() < 10 {
-                            session.vault_error = Some(
-                                "La Master Password deve avere almeno 10 caratteri.".to_string(),
-                            );
-                        } else {
-                            session.config.vault.unlock_mode = if mode == "explicit_approval" {
-                                VaultUnlockMode::ExplicitUserApproval
-                            } else {
-                                VaultUnlockMode::MasterPassword
-                            };
-                            session.config.vault.configured = true;
-                            let mut s = [0u8; 16];
-                            generate_random_bytes(&mut s);
-                            let salt_hex: String = s.iter().map(|b| format!("{:02x}", b)).collect();
-                            session.config.vault.master_password_salt_hex = Some(salt_hex);
-                            let key = SecureKey::derive_with_iterations(
-                                password.as_str(),
-                                &s,
-                                PBKDF2_DEFAULT_ITERATIONS,
-                            );
-                            session.vault_entries.clear();
-                            session.vault_key = Some(key);
-                            session.last_vault_activity = Instant::now();
-                            session.vault_error = None;
-                            Self::save_vault_to_disk(session);
-                            let _ = session.config.save_to_file(&session.config_path);
-                        }
+                        Self::vault_setup_locked(session, &mode, &password);
                     }
                 }
                 Self::load_url_into_active_viewport("panda://vault", None);
@@ -4613,119 +5898,15 @@ document.body&&document.body.appendChild(b);
                     }
                 }
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
-                        if !password.is_empty() {
-                            let prof_id = session
-                                .workspace
-                                .active_profile()
-                                .map(|p| p.id.clone())
-                                .unwrap_or_else(|| "default".to_string());
-                            let vault_path_opt = session
-                                .workspace
-                                .active_profile()
-                                .filter(|p| !p.is_temporary)
-                                .map(|p| {
-                                    session
-                                        .data_dir
-                                        .join("profiles")
-                                        .join(&p.id)
-                                        .join("vault.enc")
-                                });
-                            let mut unlocked_key: Option<SecureKey> = None;
-                            let loaded = if let Some(vault_path) =
-                                vault_path_opt.filter(|vp| vp.exists())
-                            {
-                                if let Ok(raw) = std::fs::read(&vault_path) {
-                                    if raw.starts_with(VAULT_V2_MAGIC) && raw.len() >= 37 + 16 {
-                                        let mut ib = [0u8; 4];
-                                        ib.copy_from_slice(&raw[5..9]);
-                                        let iters = u32::from_be_bytes(ib).clamp(10_000, 5_000_000);
-                                        let salt = &raw[9..25];
-                                        let mut nonce = [0u8; NONCE_LEN];
-                                        nonce.copy_from_slice(&raw[25..37]);
-                                        let aad = format!("ilpanda-vault-v2:{}", prof_id);
-                                        let k = SecureKey::derive_with_iterations(
-                                            password.as_str(),
-                                            salt,
-                                            iters,
-                                        );
-                                        if let Ok(pt) =
-                                            decrypt_aead(&k, &raw[37..], &nonce, aad.as_bytes())
-                                        {
-                                            unlocked_key = Some(k);
-                                            serde_json::from_slice::<Vec<VaultEntryView>>(&pt).ok()
-                                        } else {
-                                            None
-                                        }
-                                    } else if raw.len() > NONCE_LEN {
-                                        // Legacy v1 migration path
-                                        let salt_hex = session
-                                            .config
-                                            .vault
-                                            .master_password_salt_hex
-                                            .clone()
-                                            .unwrap_or_default();
-                                        let salt_bytes: Vec<u8> = (0..salt_hex.len())
-                                            .step_by(2)
-                                            .filter_map(|i| {
-                                                salt_hex
-                                                    .get(i..i + 2)
-                                                    .and_then(|h| u8::from_str_radix(h, 16).ok())
-                                            })
-                                            .collect();
-                                        let k = SecureKey::derive(password.as_str(), &salt_bytes);
-                                        let mut nonce = [0u8; NONCE_LEN];
-                                        nonce.copy_from_slice(&raw[..NONCE_LEN]);
-                                        if let Ok(pt) =
-                                            decrypt_profile_data(&k, &raw[NONCE_LEN..], &nonce)
-                                        {
-                                            unlocked_key = Some(k);
-                                            serde_json::from_slice::<Vec<VaultEntryView>>(&pt).ok()
-                                        } else {
-                                            None
-                                        }
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                }
-                            } else {
-                                let mut s = [0u8; 16];
-                                generate_random_bytes(&mut s);
-                                session.config.vault.master_password_salt_hex =
-                                    Some(s.iter().map(|b| format!("{:02x}", b)).collect());
-                                session.config.vault.configured = true;
-                                let _ = session.config.save_to_file(&session.config_path);
-                                unlocked_key = Some(SecureKey::derive_with_iterations(
-                                    password.as_str(),
-                                    &s,
-                                    PBKDF2_DEFAULT_ITERATIONS,
-                                ));
-                                Some(Vec::new())
-                            };
-                            if let (Some(entries), Some(k)) = (loaded, unlocked_key) {
-                                session.vault_entries = entries;
-                                session.vault_key = Some(k);
-                                session.last_vault_activity = Instant::now();
-                                session.vault_error = None;
-                            } else {
-                                session.vault_error = Some(
-                                    "Master Password errata o archivio non decifrabile."
-                                        .to_string(),
-                                );
-                            }
-                        } else {
-                            session.vault_error =
-                                Some("Inserisci la Master Password per sbloccare.".to_string());
-                        }
+                        Self::vault_unlock_locked(session, &password);
                     }
                 }
                 Self::load_url_into_active_viewport("panda://vault", None);
             }
             "vault-lock" => {
-                let mut guard = SESSION.lock().unwrap();
+                let mut guard = lock_session();
                 if let Some(session) = guard.as_mut() {
                     session.vault_key = None;
                     session.vault_entries.clear();
@@ -4747,7 +5928,7 @@ document.body&&document.body.appendChild(b);
                     }
                 }
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         if session.vault_key.is_some() {
                             session.last_vault_activity = Instant::now();
@@ -4772,7 +5953,7 @@ document.body&&document.body.appendChild(b);
                     .map(|(_, v)| v.into_owned())
                     .unwrap_or_default();
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         if session.vault_key.is_some() && !id.is_empty() {
                             session.vault_entries.retain(|e| e.id != id);
@@ -4790,7 +5971,7 @@ document.body&&document.body.appendChild(b);
                     )
                 };
                 if confirmed {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         if let Some(prof) = session
                             .workspace
@@ -4816,7 +5997,7 @@ document.body&&document.body.appendChild(b);
                 Self::load_url_into_active_viewport("panda://vault", None);
             }
             "gdpr-export" => {
-                let guard = SESSION.lock().unwrap();
+                let guard = lock_session();
                 if let Some(session) = guard.as_ref() {
                     let dl_dir = PathBuf::from(&session.config.general.download_dir);
                     let export_dir = dl_dir.join(format!(
@@ -4880,13 +6061,13 @@ document.body&&document.body.appendChild(b);
                 }
                 let trimmed_src = src.trim().to_string();
                 if !trimmed_src.is_empty() {
-                    let (mgr, dl_dir, ask_dl) = {
-                        let guard = SESSION.lock().unwrap();
+                    let (mgr, dl_cfg, req_p2p) = {
+                        let guard = lock_session();
                         match guard.as_ref() {
                             Some(s) => (
                                 s.downloads.clone(),
-                                PathBuf::from(&s.config.general.download_dir),
-                                s.config.general.ask_before_download,
+                                s.config.downloads.clone(),
+                                s.config.downloads.require_manual_approval_p2p,
                             ),
                             None => return,
                         }
@@ -4898,37 +6079,170 @@ document.body&&document.body.appendChild(b);
                             .unwrap_or("")
                             .ends_with(".torrent");
                     if is_p2p {
-                        let ok = unsafe {
-                            Self::confirm_dialog(
-                                "Conferma Download BitTorrent / Magnet",
-                                "L'annuncio ai tracker P2P condivide il tuo indirizzo IP pubblico con gli altri peer.\nContinuare?",
-                            )
-                        };
-                        if ok {
-                            if let Err(e) = mgr.start_magnet_or_torrent(&trimmed_src, &dl_dir) {
-                                eprintln!("⚠️ Torrent/Magnet error: {}", e);
+                        if req_p2p {
+                            let dl_dir = PathBuf::from(&dl_cfg.default_dir);
+                            let _ = mgr.enqueue_p2p_pending(&trimmed_src, &dl_dir);
+                        } else {
+                            let dl_dir = PathBuf::from(&dl_cfg.default_dir);
+                            let _ = mgr.start_magnet_or_torrent(&trimmed_src, &dl_dir);
+                        }
+                    } else {
+                        let file_guess = trimmed_src
+                            .split(['?', '#'])
+                            .next()
+                            .unwrap_or(&trimmed_src)
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or("download.bin");
+                        let cat = DownloadCategory::classify(file_guess, None);
+                        let suggested_dir = cat.resolve_dir(&dl_cfg);
+                        let final_dir = if dl_cfg.always_ask_location {
+                            unsafe {
+                                Self::choose_download_dir_dialog(&suggested_dir)
+                                    .unwrap_or(suggested_dir)
                             }
-                        }
-                    } else if !ask_dl
-                        || unsafe {
-                            Self::confirm_dialog(
-                                "Conferma Download File",
-                                &format!("Scaricare:\n{}?", trimmed_src),
-                            )
-                        }
-                    {
-                        let _ = mgr.start_http_download(
+                        } else {
+                            suggested_dir
+                        };
+                        match mgr.start_http_download_checked(
                             &trimmed_src,
-                            &dl_dir,
+                            &final_dir,
                             conns.clamp(2, 16) as u8,
-                        );
+                            false,
+                        ) {
+                            DownloadStartOutcome::DuplicateCompleted { path, .. } => {
+                                let force = unsafe {
+                                    Self::confirm_dialog(
+                                        "File già scaricato",
+                                        &format!("Il file è già presente:\n{}\nVuoi scaricarne una nuova copia?", path),
+                                    )
+                                };
+                                if force {
+                                    let _ = mgr.start_http_download_checked(
+                                        &trimmed_src,
+                                        &final_dir,
+                                        conns.clamp(2, 16) as u8,
+                                        true,
+                                    );
+                                }
+                            }
+                            DownloadStartOutcome::DuplicateActive(_)
+                            | DownloadStartOutcome::Started(_)
+                            | DownloadStartOutcome::PendingApproval(_) => {}
+                        }
                     }
                 }
                 Self::load_url_into_active_viewport("panda://downloads", None);
             }
+            "download-approve" => {
+                let id = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "id")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                let mgr = {
+                    let guard = lock_session();
+                    guard.as_ref().map(|s| s.downloads.clone())
+                };
+                if let Some(m) = mgr {
+                    if !id.is_empty() {
+                        let _ = m.approve_p2p_download(&id);
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://downloads", None);
+            }
+            "download-resume" => {
+                let id = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "id")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                let mgr = {
+                    let guard = lock_session();
+                    guard.as_ref().map(|s| s.downloads.clone())
+                };
+                if let Some(m) = mgr {
+                    if !id.is_empty() {
+                        let _ = m.resume_download(&id);
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://downloads", None);
+            }
+            "onboarding-skip" => {
+                {
+                    let mut guard = lock_session();
+                    if let Some(session) = guard.as_mut() {
+                        session.config.onboarding.completed = true;
+                        let _ = session.config.save_to_file(&session.config_path);
+                    }
+                }
+                Self::create_and_activate_profile_with_target(
+                    "Personale",
+                    false,
+                    "panda://newtab",
+                    true,
+                );
+            }
+            "ctx-remove-origin" => {
+                let origin = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "origin")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                {
+                    let mut guard = lock_session();
+                    if let Some(session) = guard.as_mut() {
+                        session
+                            .config
+                            .context_menu
+                            .allowed_origins
+                            .retain(|o| o != &origin);
+                        session.session_unlocked_ctx_origins.remove(&origin);
+                        Self::invalidate_all_injections(session);
+                        let _ = session.config.save_to_file(&session.config_path);
+                    }
+                }
+                Self::load_url_into_active_viewport("panda://settings?tab=generale", None);
+            }
+            "import-browser" => {
+                let key = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "browser")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                if let Some(target_browser) = SupportedBrowser::from_key(&key) {
+                    let profiles = detect_installed_browsers();
+                    if let Some(prof) = profiles.into_iter().find(|p| p.browser == target_browser) {
+                        let data = import_from_profile(
+                            &prof,
+                            ImportSelection {
+                                bookmarks: true,
+                                history: true,
+                                top_sites: true,
+                            },
+                        );
+                        let mut guard = lock_session();
+                        if let Some(session) = guard.as_mut() {
+                            let folder = format!("Importati da {}", data.browser_label);
+                            let bm_n = session
+                                .workspace
+                                .import_bookmarks_dedup(&folder, &data.bookmarks);
+                            let h_n = session.workspace.import_history_dedup(&data.history);
+                            let sc_n = session.workspace.fill_empty_shortcuts(&data.top_sites, 24);
+                            let _ = session.workspace.save_to_file(&session.workspace_path);
+                            println!(
+                                "📥 Importati da {}: {} segnalibri, {} cronologia, {} scorciatoie",
+                                data.browser_label, bm_n, h_n, sc_n
+                            );
+                        }
+                    }
+                }
+                Self::rebuild_sidebar_workspace_ui();
+                Self::load_url_into_active_viewport("panda://bookmarks", None);
+            }
             "download-torrent-file" => {
                 let (gtk, win, mgr, dl_dir) = {
-                    let guard = SESSION.lock().unwrap();
+                    let guard = lock_session();
                     match guard.as_ref() {
                         Some(s) => (
                             s.gtk,
@@ -4986,7 +6300,7 @@ document.body&&document.body.appendChild(b);
                     .map(|(_, v)| v.into_owned())
                     .unwrap_or_default();
                 let mgr = {
-                    let guard = SESSION.lock().unwrap();
+                    let guard = lock_session();
                     guard.as_ref().map(|s| s.downloads.clone())
                 };
                 if let Some(m) = mgr {
@@ -4998,7 +6312,7 @@ document.body&&document.body.appendChild(b);
             }
             "download-clear" => {
                 let mgr = {
-                    let guard = SESSION.lock().unwrap();
+                    let guard = lock_session();
                     guard.as_ref().map(|s| s.downloads.clone())
                 };
                 if let Some(m) = mgr {
@@ -5015,7 +6329,7 @@ document.body&&document.body.appendChild(b);
                     .trim()
                     .to_lowercase();
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         if cat == "off" || cat.is_empty() {
                             session.config.general.news_enabled = false;
@@ -5042,7 +6356,7 @@ document.body&&document.body.appendChild(b);
                     .map(|(_, v)| v.into_owned())
                     .unwrap_or_default();
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         session.config.apply_setting("general.news_language", &lang);
                         if session.config.general.news_enabled {
@@ -5060,7 +6374,7 @@ document.body&&document.body.appendChild(b);
             }
             "news-activate" => {
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         session.config.general.news_enabled = true;
                         session.news_items = fetch_news_cached(
@@ -5076,7 +6390,7 @@ document.body&&document.body.appendChild(b);
             }
             "news-refresh" => {
                 {
-                    let mut guard = SESSION.lock().unwrap();
+                    let mut guard = lock_session();
                     if let Some(session) = guard.as_mut() {
                         if session.config.general.news_enabled {
                             session.news_items = fetch_news_cached(
@@ -5097,7 +6411,7 @@ document.body&&document.body.appendChild(b);
                     .map(|(_, v)| v.into_owned())
                     .unwrap_or_default();
                 {
-                    let guard = SESSION.lock().unwrap();
+                    let guard = lock_session();
                     if let Some(session) = guard.as_ref() {
                         let _ = session.translator_mgr.install_pack(&lang);
                     }
@@ -5111,7 +6425,7 @@ document.body&&document.body.appendChild(b);
                     .map(|(_, v)| v.into_owned())
                     .unwrap_or_default();
                 {
-                    let guard = SESSION.lock().unwrap();
+                    let guard = lock_session();
                     if let Some(session) = guard.as_ref() {
                         let _ = session.translator_mgr.uninstall_pack(&lang);
                     }
@@ -5122,7 +6436,7 @@ document.body&&document.body.appendChild(b);
         }
     }
 
-    fn run_automatic_memory_sweep(session: &mut BrowserSession) -> usize {
+    fn run_automatic_memory_sweep(session: &mut BrowserSession) -> (usize, Vec<WebViewHandle>) {
         let timeout_secs = (session
             .config
             .performance
@@ -5139,6 +6453,24 @@ document.body&&document.body.appendChild(b);
         );
         let suspended = mgr.process_tab_suspensions(&mut session.tabs);
 
+        // H-12: Reclaim WebViews owned by suspended tabs (caller destroys GTK widgets unlocked)
+        let active_id = session
+            .tabs
+            .get(session.active_tab_idx)
+            .map(|t| t.id.clone());
+        let mut to_destroy = Vec::new();
+        for tab in &session.tabs {
+            if matches!(tab.state, TabState::Suspended { .. })
+                && active_id.as_deref() != Some(tab.id.as_str())
+            {
+                if let Some(wv) = session.tab_webviews.remove(&tab.id) {
+                    session.injected_tab_cache.remove(&tab.id);
+                    session.filter_applied_views.remove(&(wv.as_raw() as usize));
+                    to_destroy.push(wv);
+                }
+            }
+        }
+
         if let Some(ref webkit) = session.webkit {
             if let Some(ctx) = Self::shell_handles()
                 .current_context
@@ -5152,12 +6484,12 @@ document.body&&document.body.appendChild(b);
         }
 
         MustMemoryManager::compact_host_heap();
-        suspended
+        (suspended, to_destroy)
     }
 
     unsafe extern "C" fn on_auto_optimize_tick(_data: *mut c_void) -> c_int {
-        let suspended = {
-            let mut guard = SESSION.lock().unwrap();
+        let (suspended, to_destroy, gtk) = {
+            let mut guard = lock_session();
             match guard.as_mut() {
                 Some(session) => {
                     let lock_secs = (session.config.vault.auto_lock_minutes.max(1) as u64) * 60;
@@ -5166,13 +6498,17 @@ document.body&&document.body.appendChild(b);
                             >= std::time::Duration::from_secs(lock_secs)
                     {
                         session.vault_key = None;
+                        session.vault_salt = [0u8; 16];
+                        session.vault_iters = PBKDF2_DEFAULT_ITERATIONS;
                         session.vault_entries.clear();
                     }
-                    Self::run_automatic_memory_sweep(session)
+                    let (susp, views) = Self::run_automatic_memory_sweep(session);
+                    (susp, views, session.gtk)
                 }
                 None => return 1,
             }
         };
+        Self::destroy_tab_webviews(gtk, Self::shell_handles().card_box, to_destroy);
         if suspended > 0 {
             Self::rebuild_tabs_ui();
         }
@@ -5180,17 +6516,27 @@ document.body&&document.body.appendChild(b);
     }
 
     fn compact_ram_internal() {
-        let mut guard = SESSION.lock().unwrap();
-        if let Some(session) = guard.as_mut() {
-            let active = session.active_tab_idx;
-            for (idx, t) in session.tabs.iter_mut().enumerate() {
-                if idx != active {
-                    t.state = TabState::Inactive {
-                        last_interaction: Instant::now() - std::time::Duration::from_secs(3600),
-                    };
+        let (to_destroy, gtk_opt) = {
+            let mut guard = lock_session();
+            match guard.as_mut() {
+                Some(session) => {
+                    let active = session.active_tab_idx;
+                    for (idx, t) in session.tabs.iter_mut().enumerate() {
+                        if idx != active {
+                            t.state = TabState::Inactive {
+                                last_interaction: Instant::now()
+                                    - std::time::Duration::from_secs(3600),
+                            };
+                        }
+                    }
+                    let (_, views) = Self::run_automatic_memory_sweep(session);
+                    (views, Some(session.gtk))
                 }
+                None => (Vec::new(), None),
             }
-            let _ = Self::run_automatic_memory_sweep(session);
+        };
+        if let Some(gtk) = gtk_opt {
+            Self::destroy_tab_webviews(gtk, Self::shell_handles().card_box, to_destroy);
         }
     }
 
@@ -5205,62 +6551,216 @@ document.body&&document.body.appendChild(b);
         let Some(wv_handle) = WebViewHandle::from_raw(webview) else {
             return 0;
         };
-        let (webkit, current_uri, allow_by_policy, ask_user) = {
-            let guard = SESSION.lock().unwrap();
-            let Some(session) = guard.as_ref() else {
+        let (webkit, current_uri, origin, kind, policy_decision, prompt_label) = {
+            let mut guard = lock_session();
+            let Some(session) = guard.as_mut() else {
                 return 0;
             };
             let Some(wk) = session.webkit.clone() else {
                 return 0;
             };
             let cur = wk.current_uri(wv_handle).unwrap_or_default();
-            let origin = url::Url::parse(&cur)
-                .ok()
-                .and_then(|u| {
-                    u.host_str()
-                        .map(|h| format!("{}://{}", u.scheme(), h.to_ascii_lowercase()))
-                })
-                .unwrap_or_default();
-            let site_perms = session.permissions_map.get(&origin);
-            let mut allow = false;
-            let mut ask = true;
-            if let Some(map) = site_perms {
-                let any_allow = map.values().any(|st| {
-                    matches!(
-                        st,
-                        PermissionState::AlwaysAllow | PermissionState::AllowOnce
-                    )
-                });
-                let any_deny = map.values().any(|st| {
-                    matches!(
-                        st,
-                        PermissionState::AlwaysDeny | PermissionState::SimulatedFake
-                    )
-                });
-                if any_allow {
-                    allow = true;
-                    ask = false;
-                } else if any_deny {
-                    allow = false;
-                    ask = false;
+            let origin = Self::origin_key_from_url(&cur);
+            let kind = wk.classify_permission_request(req_handle);
+            // Block device enumeration silently to curb fingerprinting
+            if matches!(kind, WebKitPermissionKind::DeviceInfo) {
+                wk.permission_deny(req_handle);
+                return 1;
+            }
+            let mapped = match kind {
+                WebKitPermissionKind::Geolocation => {
+                    Some((PermissionType::Geolocation, "Posizione geografica (GPS)"))
+                }
+                WebKitPermissionKind::Notifications => {
+                    Some((PermissionType::Notifications, "Notifiche desktop"))
+                }
+                WebKitPermissionKind::Microphone => Some((PermissionType::Microphone, "Microfono")),
+                WebKitPermissionKind::Camera => Some((PermissionType::Camera, "Fotocamera")),
+                WebKitPermissionKind::CameraAndMicrophone => {
+                    Some((PermissionType::CameraMicrophone, "Fotocamera e Microfono"))
+                }
+                WebKitPermissionKind::Clipboard => {
+                    Some((PermissionType::Clipboard, "Appunti (Clipboard)"))
+                }
+                WebKitPermissionKind::DisplayCapture => {
+                    return {
+                        drop(guard);
+                        Self::prompt_and_respond_special_perm(
+                            &wk,
+                            req_handle,
+                            &cur,
+                            &origin,
+                            "Condivisione schermo",
+                        )
+                    };
+                }
+                WebKitPermissionKind::PointerLock => {
+                    return {
+                        drop(guard);
+                        Self::prompt_and_respond_special_perm(
+                            &wk,
+                            req_handle,
+                            &cur,
+                            &origin,
+                            "Blocco del puntatore",
+                        )
+                    };
+                }
+                WebKitPermissionKind::WebsiteDataAccess => {
+                    return {
+                        drop(guard);
+                        Self::prompt_and_respond_special_perm(
+                            &wk,
+                            req_handle,
+                            &cur,
+                            &origin,
+                            "Accesso ai dati/cookie cross-site",
+                        )
+                    };
+                }
+                WebKitPermissionKind::DeviceInfo | WebKitPermissionKind::Unknown => None,
+            };
+
+            let Some((ptype, label)) = mapped else {
+                // Unknown permission kinds fail closed (H-01)
+                wk.permission_deny(req_handle);
+                return 1;
+            };
+
+            let effective_state = if let Some(map) = session.permissions_map.get_mut(&origin) {
+                let st = if ptype == PermissionType::CameraMicrophone {
+                    let cam = map.get(&PermissionType::Camera).cloned();
+                    let mic = map.get(&PermissionType::Microphone).cloned();
+                    let both = map.get(&PermissionType::CameraMicrophone).cloned();
+                    if matches!(both, Some(PermissionState::AlwaysDeny))
+                        || matches!(cam, Some(PermissionState::AlwaysDeny))
+                        || matches!(mic, Some(PermissionState::AlwaysDeny))
+                    {
+                        Some(PermissionState::AlwaysDeny)
+                    } else if matches!(
+                        both,
+                        Some(PermissionState::AlwaysAllow | PermissionState::AllowOnce)
+                    ) {
+                        both
+                    } else if matches!(
+                        cam,
+                        Some(PermissionState::AlwaysAllow | PermissionState::AllowOnce)
+                    ) && matches!(
+                        mic,
+                        Some(PermissionState::AlwaysAllow | PermissionState::AllowOnce)
+                    ) {
+                        if cam == Some(PermissionState::AllowOnce)
+                            || mic == Some(PermissionState::AllowOnce)
+                        {
+                            Some(PermissionState::AllowOnce)
+                        } else {
+                            Some(PermissionState::AlwaysAllow)
+                        }
+                    } else {
+                        Some(PermissionState::AskEveryTime)
+                    }
+                } else {
+                    map.get(&ptype).cloned()
+                };
+                if st == Some(PermissionState::AllowOnce) {
+                    // Consume one-time grant immediately (H-01)
+                    map.insert(ptype, PermissionState::AskEveryTime);
+                    if ptype == PermissionType::CameraMicrophone {
+                        if map.get(&PermissionType::Camera) == Some(&PermissionState::AllowOnce) {
+                            map.insert(PermissionType::Camera, PermissionState::AskEveryTime);
+                        }
+                        if map.get(&PermissionType::Microphone) == Some(&PermissionState::AllowOnce)
+                        {
+                            map.insert(PermissionType::Microphone, PermissionState::AskEveryTime);
+                        }
+                    }
+                    if let Some(prof) = session
+                        .workspace
+                        .active_profile()
+                        .filter(|p| !p.is_temporary)
+                    {
+                        let p_path = session
+                            .data_dir
+                            .join("profiles")
+                            .join(&prof.id)
+                            .join("permissions.json");
+                        let _ = PermissionInterceptor::save_disk_sync(
+                            &p_path,
+                            &session.permissions_map,
+                        );
+                    }
+                }
+                st
+            } else {
+                None
+            };
+
+            let dec = match effective_state {
+                Some(PermissionState::AlwaysAllow | PermissionState::AllowOnce) => 1i8,
+                Some(PermissionState::AlwaysDeny | PermissionState::SimulatedFake) => -1i8,
+                _ => 0i8,
+            };
+            (wk, cur, origin, kind, dec, label)
+        };
+        let _ = kind;
+
+        match policy_decision {
+            1 => webkit.permission_allow(req_handle),
+            -1 => webkit.permission_deny(req_handle),
+            _ if current_uri.starts_with("http://") || current_uri.starts_with("https://") => {
+                if !Self::allow_permission_prompt(&origin) {
+                    webkit.permission_deny(req_handle);
+                    return 1;
+                }
+                let ok = Self::confirm_dialog(
+                    "Richiesta Permesso Sito",
+                    &format!(
+                        "Il sito\n{}\nchiede: {}.\nConsentire?",
+                        origin, prompt_label
+                    ),
+                );
+                if ok {
+                    webkit.permission_allow(req_handle);
+                } else {
+                    webkit.permission_deny(req_handle);
                 }
             }
-            (wk, cur, allow, ask)
-        };
-        if allow_by_policy {
-            webkit.permission_allow(req_handle);
-        } else if ask_user
-            && (current_uri.starts_with("http://") || current_uri.starts_with("https://"))
-        {
-            let ok = Self::confirm_dialog(
-                "Richiesta Permesso Sito",
-                &format!("Il sito\n{}\nchiede un permesso hardware/browser (Webcam, Microfono, Posizione o Notifiche).\nConsentire?", current_uri),
-            );
-            if ok {
-                webkit.permission_allow(req_handle);
-            } else {
-                webkit.permission_deny(req_handle);
+            _ => webkit.permission_deny(req_handle),
+        }
+        1
+    }
+
+    fn allow_permission_prompt(origin: &str) -> bool {
+        let now = Instant::now();
+        let mut last = LAST_PERM_PROMPT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ref prev_origin, prev_ts)) = *last {
+            if prev_origin == origin && now.duration_since(prev_ts).as_secs() < 5 {
+                return false;
             }
+        }
+        *last = Some((origin.to_string(), now));
+        true
+    }
+
+    unsafe fn prompt_and_respond_special_perm(
+        webkit: &WebKitAdapter,
+        req_handle: PermissionRequestHandle,
+        current_uri: &str,
+        origin: &str,
+        label: &str,
+    ) -> c_int {
+        if !(current_uri.starts_with("http://") || current_uri.starts_with("https://"))
+            || !Self::allow_permission_prompt(origin)
+        {
+            webkit.permission_deny(req_handle);
+            return 1;
+        }
+        let ok = Self::confirm_dialog(
+            "Richiesta Permesso Sensibile",
+            &format!("Il sito\n{}\nchiede: {}.\nConsentire?", origin, label),
+        );
+        if ok {
+            webkit.permission_allow(req_handle);
         } else {
             webkit.permission_deny(req_handle);
         }
@@ -5277,7 +6777,7 @@ document.body&&document.body.appendChild(b);
             return 0;
         };
         let webkit = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref().and_then(|s| s.webkit.clone()) {
                 Some(w) => w,
                 None => return 0,
@@ -5316,7 +6816,8 @@ document.body&&document.body.appendChild(b);
             return 0;
         }
 
-        let uri = match webkit.decision_uri(decision_handle) {
+        let nav_info = webkit.navigation_decision_info(decision_handle);
+        let uri = match nav_info.uri {
             Some(u) => u,
             None => return 0,
         };
@@ -5336,19 +6837,79 @@ document.body&&document.body.appendChild(b);
             return 1;
         }
 
+        // M-21: Never let subframes navigate to internal/action/external schemes or hijack main frame
+        if !nav_info.is_main_frame {
+            if !(scheme_clean.starts_with("http://")
+                || scheme_clean.starts_with("https://")
+                || scheme_clean.starts_with("blob:")
+                || scheme_clean == "about:blank")
+            {
+                webkit.decision_ignore(decision_handle);
+                return 1;
+            }
+            if scheme_clean.starts_with("http://") || scheme_clean.starts_with("https://") {
+                let blocked_sub = {
+                    let mut guard = lock_session();
+                    guard
+                        .as_mut()
+                        .map(|s| {
+                            let shield_on = s.config.privacy.must_shield_enabled
+                                && s.config.privacy.adblock_enabled;
+                            let ext_blk = s.ext_mgr.should_block_url_by_extensions(&uri);
+                            let sh_blk = shield_on && s.must_engine.shield.should_block(&uri);
+                            if ext_blk || sh_blk {
+                                s.workspace.record_shield_savings(1, 24_576, 1);
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false)
+                };
+                if blocked_sub {
+                    webkit.decision_ignore(decision_handle);
+                    return 1;
+                }
+            }
+            return 0;
+        }
+
+        // M-22: Block unsolicited popup windows and route user-initiated popups through privacy filters
+        if decision_type == 1 && !nav_info.is_user_gesture {
+            webkit.decision_ignore(decision_handle);
+            return 1;
+        }
+
+        let current_wv_uri = WebViewHandle::from_raw(webview)
+            .and_then(|wv| webkit.current_uri(wv))
+            .unwrap_or_default();
+
+        // Block web origins from navigating directly to file://
+        if scheme_clean.starts_with("file://")
+            && (current_wv_uri.starts_with("http://") || current_wv_uri.starts_with("https://"))
+        {
+            webkit.decision_ignore(decision_handle);
+            return 1;
+        }
+
         if uri.starts_with("panda://action/") {
             webkit.decision_ignore(decision_handle);
-            let current_wv_uri = WebViewHandle::from_raw(webview)
-                .and_then(|wv| webkit.current_uri(wv))
-                .unwrap_or_default();
             if Self::is_internal_webview_uri(&current_wv_uri) {
                 Self::navigate_to(&uri);
                 return 1;
             }
-            let is_official_store = current_wv_uri
-                .starts_with("https://chromewebstore.google.com/")
-                || current_wv_uri.starts_with("https://addons.mozilla.org/")
-                || current_wv_uri.starts_with("https://chrome.google.com/webstore");
+            let is_official_store = url::Url::parse(&current_wv_uri)
+                .ok()
+                .map(|u| {
+                    u.scheme() == "https"
+                        && match u.host_str().unwrap_or("") {
+                            "chromewebstore.google.com" => true,
+                            "addons.mozilla.org" => true,
+                            "chrome.google.com" => u.path().starts_with("/webstore"),
+                            _ => false,
+                        }
+                })
+                .unwrap_or(false);
             if is_official_store && uri.starts_with("panda://action/install-store?") {
                 let encoded: String =
                     url::form_urlencoded::byte_serialize(current_wv_uri.as_bytes()).collect();
@@ -5372,36 +6933,35 @@ document.body&&document.body.appendChild(b);
         }
         if uri.starts_with("magnet:") {
             webkit.decision_ignore(decision_handle);
-            let encoded: String = url::form_urlencoded::byte_serialize(uri.as_bytes()).collect();
-            Self::navigate_to(&Self::trusted_action_url(&format!(
-                "panda://action/download-start?url={}",
-                encoded
-            )));
+            let (mgr, dl_dir) = {
+                let guard = lock_session();
+                match guard.as_ref() {
+                    Some(s) => (
+                        s.downloads.clone(),
+                        PathBuf::from(&s.config.downloads.default_dir),
+                    ),
+                    None => return 1,
+                }
+            };
+            let _ = mgr.enqueue_p2p_pending(&uri, &dl_dir);
+            Self::navigate_to("panda://downloads");
             return 1;
         }
         let path_part = uri.split(['?', '#']).next().unwrap_or("");
         if path_part.ends_with(".torrent") {
             webkit.decision_ignore(decision_handle);
-            if uri.starts_with("file://") {
-                if let Ok(parsed_file) = url::Url::parse(&uri) {
-                    if let Ok(local_path) = parsed_file.to_file_path() {
-                        let encoded: String = url::form_urlencoded::byte_serialize(
-                            local_path.to_string_lossy().as_bytes(),
-                        )
-                        .collect();
-                        Self::navigate_to(&Self::trusted_action_url(&format!(
-                            "panda://action/download-start?url={}",
-                            encoded
-                        )));
-                        return 1;
-                    }
+            let (mgr, dl_dir) = {
+                let guard = lock_session();
+                match guard.as_ref() {
+                    Some(s) => (
+                        s.downloads.clone(),
+                        PathBuf::from(&s.config.downloads.default_dir),
+                    ),
+                    None => return 1,
                 }
-            }
-            let encoded: String = url::form_urlencoded::byte_serialize(uri.as_bytes()).collect();
-            Self::navigate_to(&Self::trusted_action_url(&format!(
-                "panda://action/download-start?url={}",
-                encoded
-            )));
+            };
+            let _ = mgr.enqueue_p2p_pending(&uri, &dl_dir);
+            Self::navigate_to("panda://downloads");
             return 1;
         }
         if path_part.ends_with(".crx") || path_part.ends_with(".xpi") {
@@ -5446,18 +7006,19 @@ document.body&&document.body.appendChild(b);
         if uri.starts_with("http://") || uri.starts_with("https://") {
             let mut redirect_to: Option<String> = None;
             let blocked = {
-                let mut guard = SESSION.lock().unwrap();
+                let mut guard = lock_session();
                 match guard.as_mut() {
                     Some(s) => {
                         let https_only = s.config.privacy.https_only_mode;
                         let strip_track = s.config.search.strip_tracking_params;
                         let shield_on = s.config.privacy.must_shield_enabled
                             && s.config.privacy.adblock_enabled;
-                        let ext_blk = s.ext_mgr.should_block_url_by_extensions(&uri);
+                        // H-11: Use top-level aware extension blocking for main-frame navigations
+                        let ext_blk = s.ext_mgr.should_block_top_level_by_extensions(&uri);
                         if ext_blk {
                             s.workspace.record_shield_savings(1, 24_576, 1);
                             true
-                        } else if decision_type == 0 {
+                        } else {
                             let upgraded = MustEngine::upgrade_https_if_needed(&uri, https_only);
                             let cleaned = if strip_track {
                                 MustEngine::strip_tracking_parameters(&upgraded)
@@ -5468,13 +7029,11 @@ document.body&&document.body.appendChild(b);
                                 s.workspace.record_shield_savings(1, 32_768, 1);
                                 true
                             } else {
-                                if cleaned != uri {
+                                if cleaned != uri || decision_type == 1 {
                                     redirect_to = Some(cleaned);
                                 }
                                 false
                             }
-                        } else {
-                            false
                         }
                     }
                     None => false,
@@ -5485,14 +7044,25 @@ document.body&&document.body.appendChild(b);
                 return 1;
             }
             if let Some(target_clean) = redirect_to {
-                if let Some(wv_handle) = WebViewHandle::from_raw(webview) {
-                    webkit.decision_ignore(decision_handle);
+                webkit.decision_ignore(decision_handle);
+                if decision_type == 1 {
+                    Self::open_url_in_new_tab(&target_clean);
+                } else if let Some(wv_handle) = WebViewHandle::from_raw(webview) {
                     webkit.load_uri(wv_handle, &target_clean);
-                    return 1;
                 }
+                return 1;
             }
+            return 0;
         }
-        0
+        // M-07: Strict scheme allowlist fallback
+        if scheme_clean.starts_with("blob:")
+            || scheme_clean == "about:blank"
+            || scheme_clean.starts_with("file://")
+        {
+            return 0;
+        }
+        webkit.decision_ignore(decision_handle);
+        1
     }
 
     fn download_store_extension_to_temp(raw: &str) -> Result<PathBuf, String> {
@@ -5525,10 +7095,17 @@ document.body&&document.body.appendChild(b);
             let out = std::process::Command::new("curl")
                 .args([
                     "-fsSL",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "--max-redirs",
+                    "3",
                     "--max-time",
                     "20",
                     "--max-filesize",
                     "2097152",
+                    "--",
                     &api_url,
                 ])
                 .output()
@@ -5545,10 +7122,13 @@ document.body&&document.body.appendChild(b);
             download_url = xpi_url.to_string();
             ext_suffix = "xpi";
         } else if let Ok(parsed) = url::Url::parse(trimmed) {
+            if parsed.scheme() != "https" {
+                return Err("Solo HTTPS è consentito per scaricare estensioni".into());
+            }
             let host = parsed.host_str().unwrap_or("");
             let path = parsed.path();
-            if host.contains("chromewebstore.google.com")
-                || (host.contains("chrome.google.com") && path.contains("/webstore"))
+            if host == "chromewebstore.google.com"
+                || (host == "chrome.google.com" && path.starts_with("/webstore"))
             {
                 let cid = path
                     .split('/')
@@ -5558,16 +7138,14 @@ document.body&&document.body.appendChild(b);
                     "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=131.0.6778.204&acceptformat=crx2,crx3&x=id%3D{}%26uc",
                     cid
                 );
-            } else if host.contains("addons.mozilla.org") && path.contains("/addon/") {
+            } else if host == "addons.mozilla.org" && path.contains("/addon/") {
                 let after = path.split("/addon/").nth(1).unwrap_or("");
                 let slug = after.split('/').next().unwrap_or("");
                 if !is_valid_slug(slug) {
                     return Err("Slug addon Firefox non trovato".into());
                 }
                 return Self::download_store_extension_to_temp(&format!("firefox:{}", slug));
-            } else if (parsed.scheme() == "https" || parsed.scheme() == "http")
-                && (path.ends_with(".crx") || path.ends_with(".xpi"))
-            {
+            } else if path.ends_with(".crx") || path.ends_with(".xpi") {
                 ext_suffix = if path.ends_with(".xpi") { "xpi" } else { "crx" };
                 download_url = parsed.to_string();
             } else {
@@ -5580,7 +7158,7 @@ document.body&&document.body.appendChild(b);
         }
 
         let tmp_dir = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard
                 .as_ref()
                 .map(|s| s.data_dir.join("tmp"))
@@ -5597,9 +7175,11 @@ document.body&&document.body.appendChild(b);
             .args([
                 "-fsSL",
                 "--proto",
-                "=http,https",
+                "=https",
                 "--proto-redir",
-                "=http,https",
+                "=https",
+                "--max-redirs",
+                "3",
                 "--max-time",
                 "25",
                 "--max-filesize",
@@ -5620,7 +7200,7 @@ document.body&&document.body.appendChild(b);
 
     fn popdown_menu() {
         let handles = Self::shell_handles();
-        let guard = SESSION.lock().unwrap();
+        let guard = lock_session();
         if let Some(session) = guard.as_ref() {
             if !handles.popover.is_null() {
                 unsafe { (session.gtk.gtk_popover_popdown)(handles.popover) };
@@ -5645,36 +7225,11 @@ document.body&&document.body.appendChild(b);
         let Ok(json) = serde_json::to_vec(&session.vault_entries) else {
             return;
         };
-        let salt_hex = session
-            .config
-            .vault
-            .master_password_salt_hex
-            .as_deref()
-            .unwrap_or("");
-        let mut salt = [0u8; 16];
-        let parsed_salt: Vec<u8> = (0..salt_hex.len())
-            .step_by(2)
-            .filter_map(|i| {
-                salt_hex
-                    .get(i..i + 2)
-                    .and_then(|h| u8::from_str_radix(h, 16).ok())
-            })
-            .collect();
-        if parsed_salt.len() == 16 {
-            salt.copy_from_slice(&parsed_salt);
-        } else {
-            generate_random_bytes(&mut salt);
-        }
-        let mut nonce = [0u8; NONCE_LEN];
-        generate_random_bytes(&mut nonce);
-        let aad = format!("ilpanda-vault-v2:{}", prof.id);
-        let ct = encrypt_aead(key, &json, &nonce, aad.as_bytes());
-        let mut blob = Vec::with_capacity(5 + 4 + 16 + NONCE_LEN + ct.len());
-        blob.extend_from_slice(VAULT_V2_MAGIC);
-        blob.extend_from_slice(&PBKDF2_DEFAULT_ITERATIONS.to_be_bytes());
-        blob.extend_from_slice(&salt);
-        blob.extend_from_slice(&nonce);
-        blob.extend_from_slice(&ct);
+        let iters = session.vault_iters.max(PBKDF2_DEFAULT_ITERATIONS);
+        let Ok(blob) = seal_vault_v2_with_key(key, &prof.id, &session.vault_salt, iters, &json)
+        else {
+            return;
+        };
         let vp = session
             .data_dir
             .join("profiles")
@@ -5689,13 +7244,29 @@ document.body&&document.body.appendChild(b);
             }
         }
         let tmp_vp = vp.with_extension(format!("enc.tmp.{}", std::process::id()));
-        if std::fs::write(&tmp_vp, blob).is_ok() {
+        let write_ok = {
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&tmp_vp, std::fs::Permissions::from_mode(0o600));
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&tmp_vp)
+                    .and_then(|mut f| f.write_all(&blob))
+                    .is_ok()
             }
+            #[cfg(not(unix))]
+            {
+                std::fs::write(&tmp_vp, &blob).is_ok()
+            }
+        };
+        if write_ok {
             let _ = std::fs::rename(&tmp_vp, &vp);
+        } else {
+            let _ = std::fs::remove_file(&tmp_vp);
         }
     }
 
@@ -5713,7 +7284,7 @@ document.body&&document.body.appendChild(b);
         reveal_chrome: bool,
     ) {
         let (prof_id, cfg_snapshot) = {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
@@ -5757,7 +7328,7 @@ document.body&&document.body.appendChild(b);
 
     fn activate_profile_by_id_with_target(id: &str, target_url: &str, reveal_chrome: bool) {
         let (is_temp, cfg_snapshot) = {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
@@ -5815,7 +7386,7 @@ document.body&&document.body.appendChild(b);
             return 0;
         }
         let rev = Self::shell_handles().revealer;
-        let guard = SESSION.lock().unwrap();
+        let guard = lock_session();
         if let Some(session) = guard.as_ref() {
             if !rev.is_null() {
                 (session.gtk.gtk_revealer_set_reveal_child)(rev, 1);
@@ -5841,7 +7412,7 @@ document.body&&document.body.appendChild(b);
             return 0;
         }
         let rev = Self::shell_handles().revealer;
-        let guard = SESSION.lock().unwrap();
+        let guard = lock_session();
         if let Some(session) = guard.as_ref() {
             if !rev.is_null() {
                 (session.gtk.gtk_revealer_set_reveal_child)(rev, 0);
@@ -5883,7 +7454,7 @@ document.body&&document.body.appendChild(b);
         if pop.is_null() {
             return;
         }
-        let guard = SESSION.lock().unwrap();
+        let guard = lock_session();
         if let Some(session) = guard.as_ref() {
             (session.gtk.gtk_popover_popup)(pop);
         }
@@ -5916,7 +7487,7 @@ document.body&&document.body.appendChild(b);
     }
 
     unsafe fn adjust_zoom(delta: i32) {
-        let mut guard = SESSION.lock().unwrap();
+        let mut guard = lock_session();
         let session = match guard.as_mut() {
             Some(s) => s,
             None => return,
@@ -5943,7 +7514,7 @@ document.body&&document.body.appendChild(b);
             Self::prompt_text_dialog("Nuova Sezione di Lavoro", "Es. Studio, Gaming, Dev...")
         {
             {
-                let mut guard = SESSION.lock().unwrap();
+                let mut guard = lock_session();
                 if let Some(session) = guard.as_mut() {
                     let ws_id = session.workspace.create_workspace(&name);
                     session.active_space = ws_id.clone();
@@ -5955,7 +7526,7 @@ document.body&&document.body.appendChild(b);
                     session.active_tab_idx = session.tabs.len() - 1;
                     let _ = session.workspace.save_to_file(&session.workspace_path);
                 }
-            }
+            };
             Self::rebuild_tabs_ui();
             Self::rebuild_sidebar_workspace_ui();
             Self::load_url_into_active_viewport("panda://newtab", None);
@@ -5964,8 +7535,8 @@ document.body&&document.body.appendChild(b);
 
     unsafe extern "C" fn on_select_workspace_clicked(_w: *mut c_void, data: *mut c_void) {
         let idx = data as usize;
-        let url_opt = {
-            let mut guard = SESSION.lock().unwrap();
+        let (url_opt, has_live_wv) = {
+            let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
@@ -5994,15 +7565,25 @@ document.body&&document.body.appendChild(b);
             {
                 session.active_tab_idx = pos;
             }
-            session
-                .tabs
-                .get(session.active_tab_idx)
-                .map(|t| t.current_url.clone())
+            let tab = session.tabs.get(session.active_tab_idx);
+            let live = tab
+                .map(|t| session.tab_webviews.contains_key(&t.id))
+                .unwrap_or(false);
+            (tab.map(|t| t.current_url.clone()), live)
         };
         Self::rebuild_tabs_ui();
         Self::rebuild_sidebar_workspace_ui();
         if let Some(u) = url_opt {
-            Self::load_url_into_active_viewport(&u, None);
+            if has_live_wv {
+                let (_, created) = Self::ensure_active_tab_webview();
+                if created {
+                    Self::load_url_into_active_viewport(&u, None);
+                } else {
+                    Self::sync_active_tab_chrome_without_reload(&u);
+                }
+            } else {
+                Self::load_url_into_active_viewport(&u, None);
+            }
         }
     }
 
@@ -6011,7 +7592,7 @@ document.body&&document.body.appendChild(b);
             Self::prompt_text_dialog("Nuova Cartella Segnalibri", "Es. Risorse, Ricerca, News...")
         {
             {
-                let mut guard = SESSION.lock().unwrap();
+                let mut guard = lock_session();
                 if let Some(session) = guard.as_mut() {
                     session.workspace.create_folder(&name);
                     let _ = session.workspace.save_to_file(&session.workspace_path);
@@ -6024,7 +7605,7 @@ document.body&&document.body.appendChild(b);
     unsafe extern "C" fn on_toggle_folder_clicked(_w: *mut c_void, data: *mut c_void) {
         let f_idx = data as usize;
         {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             if let Some(session) = guard.as_mut() {
                 if let Some(fid) = session
                     .workspace
@@ -6042,7 +7623,7 @@ document.body&&document.body.appendChild(b);
 
     unsafe extern "C" fn on_bookmark_current_page_clicked(_w: *mut c_void, _d: *mut c_void) {
         let (cur_title, cur_url) = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref().and_then(|s| s.tabs.get(s.active_tab_idx)) {
                 Some(t) => (t.title.clone(), t.current_url.clone()),
                 None => return,
@@ -6052,7 +7633,7 @@ document.body&&document.body.appendChild(b);
         if let Some(title_input) = Self::prompt_text_dialog("Salva nei Segnalibri", &default_label)
         {
             {
-                let mut guard = SESSION.lock().unwrap();
+                let mut guard = lock_session();
                 if let Some(session) = guard.as_mut() {
                     session.workspace.add_bookmark(None, &title_input, &cur_url);
                     let _ = session.workspace.save_to_file(&session.workspace_path);
@@ -6067,7 +7648,7 @@ document.body&&document.body.appendChild(b);
         let f_idx = packed >> 16;
         let b_idx = packed & 0xFFFF;
         let url_opt = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard.as_ref().and_then(|s| {
                 s.workspace
                     .active_profile()
@@ -6086,7 +7667,7 @@ document.body&&document.body.appendChild(b);
         let f_idx = packed >> 16;
         let b_idx = packed & 0xFFFF;
         {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             if let Some(session) = guard.as_mut() {
                 let ids = session
                     .workspace
@@ -6114,9 +7695,77 @@ document.body&&document.body.appendChild(b);
         Self::on_new_tab_clicked(w, d);
     }
 
+    fn open_url_in_new_tab(target_url: &str) {
+        let (to_destroy, gtk, cfg) = {
+            let mut guard = lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if let Some(prev) = session.tabs.get_mut(session.active_tab_idx) {
+                prev.state = TabState::Inactive {
+                    last_interaction: Instant::now(),
+                };
+            }
+            session.tab_counter += 1;
+            let id = format!("tab-{}", session.tab_counter);
+            let space = session.active_space.clone();
+            session.tabs.push(MustTab::new(
+                id,
+                Self::tab_title_for_url(target_url),
+                target_url,
+                space,
+            ));
+            session.active_tab_idx = session.tabs.len() - 1;
+            let (_, views) = Self::run_automatic_memory_sweep(session);
+            (views, session.gtk, session.config.clone())
+        };
+        Self::destroy_tab_webviews(gtk, Self::shell_handles().card_box, to_destroy);
+        Self::apply_theme_css(&cfg, target_url);
+        Self::rebuild_tabs_ui();
+        Self::load_url_into_active_viewport(target_url, None);
+    }
+
+    unsafe fn choose_download_dir_dialog(_suggested: &std::path::Path) -> Option<PathBuf> {
+        let (gtk, win) = {
+            let guard = lock_session();
+            let s = guard.as_ref()?;
+            (s.gtk, Self::shell_handles().window)
+        };
+        let title = CString::new("Scegli cartella di destinazione").ok()?;
+        let cancel = CString::new("Annulla").ok()?;
+        let save = CString::new("Salva qui").ok()?;
+        // GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER = 2
+        let dialog = (gtk.gtk_file_chooser_dialog_new)(
+            title.as_ptr(),
+            win,
+            2,
+            cancel.as_ptr(),
+            -6,
+            save.as_ptr(),
+            -3,
+            ptr::null(),
+        );
+        if dialog.is_null() {
+            return None;
+        }
+        let resp = (gtk.gtk_dialog_run)(dialog);
+        let mut chosen = None;
+        if resp == -3 {
+            let fname_ptr = (gtk.gtk_file_chooser_get_filename)(dialog);
+            if !fname_ptr.is_null() {
+                let s = CStr::from_ptr(fname_ptr).to_string_lossy().to_string();
+                chosen = Some(PathBuf::from(s));
+                (gtk.g_free)(fname_ptr as *mut c_void);
+            }
+        }
+        (gtk.gtk_widget_destroy)(dialog);
+        chosen
+    }
+
     unsafe extern "C" fn on_new_tab_clicked(_w: *mut c_void, _d: *mut c_void) {
-        {
-            let mut guard = SESSION.lock().unwrap();
+        Self::play_ui_sound();
+        let (url, to_destroy, gtk) = {
+            let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
@@ -6137,24 +7786,19 @@ document.body&&document.body.appendChild(b);
                 space,
             ));
             session.active_tab_idx = session.tabs.len() - 1;
-            let _ = Self::run_automatic_memory_sweep(session);
-        }
-        Self::rebuild_tabs_ui();
-        let url = {
-            let guard = SESSION.lock().unwrap();
-            guard
-                .as_ref()
-                .and_then(|s| s.tabs.get(s.active_tab_idx))
-                .map(|t| t.current_url.clone())
-                .unwrap_or_else(|| "panda://newtab".to_string())
+            let (_, views) = Self::run_automatic_memory_sweep(session);
+            (home, views, session.gtk)
         };
+        Self::destroy_tab_webviews(gtk, Self::shell_handles().card_box, to_destroy);
+        Self::rebuild_tabs_ui();
         Self::load_url_into_active_viewport(&url, None);
     }
 
     unsafe extern "C" fn on_select_tab_clicked(_w: *mut c_void, data: *mut c_void) {
+        Self::play_ui_sound();
         let idx = data as usize;
-        let (url, cfg) = {
-            let mut guard = SESSION.lock().unwrap();
+        let (url, cfg, has_live_wv, to_destroy, gtk) = {
+            let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
@@ -6166,25 +7810,44 @@ document.body&&document.body.appendChild(b);
                 prev.state = TabState::Inactive {
                     last_interaction: Instant::now(),
                 };
+                if let Some(g) = session.ctx_guards.get_mut(&prev.id) {
+                    g.reset();
+                }
             }
             session.active_tab_idx = idx;
             MustMemoryManager::unsuspend_tab(&mut session.tabs[idx]);
             session.tabs[idx].state = TabState::Active;
-            let _ = Self::run_automatic_memory_sweep(session);
+            let tab_id = session.tabs[idx].id.clone();
+            let live = session.tab_webviews.contains_key(&tab_id);
+            let (_, views) = Self::run_automatic_memory_sweep(session);
             (
                 session.tabs[idx].current_url.clone(),
                 session.config.clone(),
+                live,
+                views,
+                session.gtk,
             )
         };
+        Self::destroy_tab_webviews(gtk, Self::shell_handles().card_box, to_destroy);
         Self::apply_theme_css(&cfg, &url);
         Self::rebuild_tabs_ui();
-        Self::load_url_into_active_viewport(&url, None);
+        if has_live_wv {
+            // Preserve live tab DOM/scroll/video state without reloading (H-12)
+            let (_, created) = Self::ensure_active_tab_webview();
+            if created {
+                Self::load_url_into_active_viewport(&url, None);
+            } else {
+                Self::sync_active_tab_chrome_without_reload(&url);
+            }
+        } else {
+            Self::load_url_into_active_viewport(&url, None);
+        }
     }
 
     unsafe extern "C" fn on_close_tab_clicked(_w: *mut c_void, data: *mut c_void) {
         let idx = data as usize;
-        let (url, cfg) = {
-            let mut guard = SESSION.lock().unwrap();
+        let (url, cfg, to_destroy, gtk) = {
+            let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
@@ -6192,14 +7855,19 @@ document.body&&document.body.appendChild(b);
             if idx >= session.tabs.len() {
                 return;
             }
-            let closing_url = session.tabs[idx].current_url.clone();
-            if !closing_url.is_empty() && closing_url != "panda://newtab" {
-                session.closed_tabs.push(closing_url);
+            let closing_tab = session.tabs.remove(idx);
+            if !closing_tab.current_url.is_empty() && closing_tab.current_url != "panda://newtab" {
+                session.closed_tabs.push(closing_tab.current_url);
                 if session.closed_tabs.len() > 20 {
                     session.closed_tabs.remove(0);
                 }
             }
-            session.tabs.remove(idx);
+            let mut views = Vec::new();
+            session.injected_tab_cache.remove(&closing_tab.id);
+            if let Some(wv) = session.tab_webviews.remove(&closing_tab.id) {
+                session.filter_applied_views.remove(&(wv.as_raw() as usize));
+                views.push(wv);
+            }
             if session.tabs.is_empty() {
                 session.tab_counter += 1;
                 let id = format!("tab-{}", session.tab_counter);
@@ -6211,15 +7879,24 @@ document.body&&document.body.appendChild(b);
             } else if session.active_tab_idx >= session.tabs.len() {
                 session.active_tab_idx = session.tabs.len() - 1;
             }
-            let _ = Self::run_automatic_memory_sweep(session);
+            let (_, more_views) = Self::run_automatic_memory_sweep(session);
+            views.extend(more_views);
             (
                 session.tabs[session.active_tab_idx].current_url.clone(),
                 session.config.clone(),
+                views,
+                session.gtk,
             )
         };
+        Self::destroy_tab_webviews(gtk, Self::shell_handles().card_box, to_destroy);
         Self::apply_theme_css(&cfg, &url);
         Self::rebuild_tabs_ui();
-        Self::load_url_into_active_viewport(&url, None);
+        let (_, created) = Self::ensure_active_tab_webview();
+        if created {
+            Self::load_url_into_active_viewport(&url, None);
+        } else {
+            Self::sync_active_tab_chrome_without_reload(&url);
+        }
     }
 
     unsafe extern "C" fn on_entry_activate(_w: *mut c_void, _d: *mut c_void) {
@@ -6228,7 +7905,7 @@ document.body&&document.body.appendChild(b);
             return;
         }
         let text = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard.as_ref().and_then(|s| {
                 let p = (s.gtk.gtk_entry_get_text)(entry);
                 if p.is_null() {
@@ -6248,7 +7925,7 @@ document.body&&document.body.appendChild(b);
     unsafe extern "C" fn on_back_clicked(_w: *mut c_void, _d: *mut c_void) {
         let webview_opt = Self::shell_handles().webview;
         let (fallback_url, should_go_webkit) = {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
@@ -6277,15 +7954,17 @@ document.body&&document.body.appendChild(b);
 
         if should_go_webkit {
             if let Some(webview) = webview_opt {
-                let guard = SESSION.lock().unwrap();
+                let guard = lock_session();
                 if let Some(webkit) = guard.as_ref().and_then(|s| s.webkit.as_ref()) {
                     webkit.go_back(webview);
                 }
             }
         } else if let Some(url) = fallback_url {
             let cfg = {
-                let mut guard = SESSION.lock().unwrap();
-                let s = guard.as_mut().unwrap();
+                let mut guard = lock_session();
+                let Some(s) = guard.as_mut() else {
+                    return;
+                };
                 if let Some(tab) = s.tabs.get_mut(s.active_tab_idx) {
                     tab.current_url = url.clone();
                     tab.title = Self::tab_title_for_url(&url);
@@ -6301,7 +7980,7 @@ document.body&&document.body.appendChild(b);
     unsafe extern "C" fn on_forward_clicked(_w: *mut c_void, _d: *mut c_void) {
         let webview_opt = Self::shell_handles().webview;
         let (fallback_url, should_go_webkit) = {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
@@ -6330,15 +8009,17 @@ document.body&&document.body.appendChild(b);
 
         if should_go_webkit {
             if let Some(webview) = webview_opt {
-                let guard = SESSION.lock().unwrap();
+                let guard = lock_session();
                 if let Some(webkit) = guard.as_ref().and_then(|s| s.webkit.as_ref()) {
                     webkit.go_forward(webview);
                 }
             }
         } else if let Some(url) = fallback_url {
             let cfg = {
-                let mut guard = SESSION.lock().unwrap();
-                let s = guard.as_mut().unwrap();
+                let mut guard = lock_session();
+                let Some(s) = guard.as_mut() else {
+                    return;
+                };
                 if let Some(tab) = s.tabs.get_mut(s.active_tab_idx) {
                     tab.current_url = url.clone();
                     tab.title = Self::tab_title_for_url(&url);
@@ -6352,12 +8033,19 @@ document.body&&document.body.appendChild(b);
     }
 
     fn sync_webview_uri_to_bar(record_visit: bool) {
+        // CR-03: Never re-enter while internal HTML is being loaded
+        if INTERNAL_PAGE_LOADING.load(Ordering::Acquire) {
+            return;
+        }
         let handles = Self::shell_handles();
         let Some(webview) = handles.webview else {
             return;
         };
-        let (uri_opt, gtk, cfg_opt) = {
-            let mut guard = SESSION.lock().unwrap();
+        // Non-blocking try_lock guarantees zero re-entrant deadlock from WebKit signals
+        let (uri_opt, gtk, cfg_opt, injection_plan) = {
+            let Ok(mut guard) = SESSION.try_lock() else {
+                return;
+            };
             let Some(session) = guard.as_mut() else {
                 return;
             };
@@ -6390,7 +8078,7 @@ document.body&&document.body.appendChild(b);
                     let _ = session.workspace.save_to_file(&session.workspace_path);
                 }
             }
-            Self::refresh_backend_injections(session, &uri);
+            let plan = Self::prepare_injection_plan(session, webview, &uri);
             (
                 Some(uri),
                 session.gtk,
@@ -6399,8 +8087,13 @@ document.body&&document.body.appendChild(b);
                 } else {
                     None
                 },
+                plan,
             )
         };
+
+        if let Some(plan) = injection_plan {
+            Self::apply_injection_plan(plan);
+        }
 
         if let Some(uri) = uri_opt {
             if !handles.entry.is_null() && !ENTRY_FOCUSED.load(Ordering::SeqCst) {
@@ -6433,18 +8126,24 @@ document.body&&document.body.appendChild(b);
     }
 
     unsafe extern "C" fn on_webview_uri_changed(
-        _webview: *mut c_void,
+        webview: *mut c_void,
         _pspec: *mut c_void,
         _user_data: *mut c_void,
     ) {
+        if Some(webview) != Self::shell_handles().webview.map(|w| w.as_raw()) {
+            return;
+        }
         Self::sync_webview_uri_to_bar(false);
     }
 
     unsafe extern "C" fn on_webview_load_changed(
-        _webview: *mut c_void,
+        webview: *mut c_void,
         load_event: c_int,
         _user_data: *mut c_void,
     ) {
+        if Some(webview) != Self::shell_handles().webview.map(|w| w.as_raw()) {
+            return;
+        }
         // WEBKIT_LOAD_FINISHED = 3
         if load_event == 3 {
             Self::sync_webview_uri_to_bar(true);
@@ -6476,7 +8175,7 @@ document.body&&document.body.appendChild(b);
     unsafe extern "C" fn on_reload_clicked(_w: *mut c_void, _d: *mut c_void) {
         let webview_opt = Self::shell_handles().webview;
         let url_opt = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard
                 .as_ref()
                 .and_then(|s| s.tabs.get(s.active_tab_idx))
@@ -6489,7 +8188,7 @@ document.body&&document.body.appendChild(b);
             }
         }
         if let Some(webview) = webview_opt {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             if let Some(webkit) = guard.as_ref().and_then(|s| s.webkit.as_ref()) {
                 webkit.reload(webview);
             }
@@ -6498,7 +8197,7 @@ document.body&&document.body.appendChild(b);
 
     unsafe extern "C" fn on_home_clicked(_w: *mut c_void, _d: *mut c_void) {
         let home = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard
                 .as_ref()
                 .map(|s| s.config.general.homepage_url.clone())
@@ -6532,22 +8231,26 @@ document.body&&document.body.appendChild(b);
     unsafe extern "C" fn on_clear_browsing_data_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::popdown_menu();
         let handles = Self::shell_handles();
-        {
-            let mut guard = SESSION.lock().unwrap();
+        let wk_opt = {
+            let mut guard = lock_session();
             if let Some(session) = guard.as_mut() {
                 if let Some(prof) = session.workspace.active_profile_mut() {
                     prof.visited_sites.clear();
                 }
-                let _ = session.workspace.save_to_file(&session.workspace_path);
-                if let Some(ref webkit) = session.webkit {
-                    if let Some(ctx) = handles.current_context.or_else(|| webkit.default_context())
-                    {
-                        webkit.clear_context_cache(ctx);
-                    }
+                if !session.is_private {
+                    let _ = session.workspace.save_to_file(&session.workspace_path);
                 }
-                MustMemoryManager::compact_host_heap();
+                session.webkit.clone()
+            } else {
+                None
+            }
+        };
+        if let Some(webkit) = wk_opt {
+            if let Some(ctx) = handles.current_context.or_else(|| webkit.default_context()) {
+                webkit.clear_context_site_data(ctx);
             }
         }
+        MustMemoryManager::compact_host_heap();
         Self::navigate_to("panda://newtab");
     }
 
@@ -6598,7 +8301,7 @@ document.body&&document.body.appendChild(b);
             return;
         }
         let (gtk, cur_url, origin, host_label, perms_snapshot, is_lockdown, sandbox_label) = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             let Some(session) = guard.as_ref() else {
                 return;
             };
@@ -6611,7 +8314,7 @@ document.body&&document.body.appendChild(b);
                 if p.scheme() == "https" || p.scheme() == "http" {
                     let h = p.host_str().unwrap_or("Sito web").to_string();
                     (
-                        format!("{}://{}", p.scheme(), h.to_lowercase()),
+                        Self::origin_key_from_url(&url),
                         h.trim_start_matches("www.").to_string(),
                     )
                 } else {
@@ -6931,7 +8634,7 @@ document.body&&document.body.appendChild(b);
             Self::navigate_to("panda://permissions");
             return;
         }
-        let guard = SESSION.lock().unwrap();
+        let guard = lock_session();
         if let Some(session) = guard.as_ref() {
             (session.gtk.gtk_popover_popup)(pop);
         }
@@ -6940,7 +8643,7 @@ document.body&&document.body.appendChild(b);
     unsafe extern "C" fn on_site_sec_open_clicked(_w: *mut c_void, _d: *mut c_void) {
         let handles = Self::shell_handles();
         let gtk = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref() {
                 Some(s) => s.gtk,
                 None => return,
@@ -6957,7 +8660,7 @@ document.body&&document.body.appendChild(b);
     unsafe extern "C" fn on_site_sec_back_clicked(_w: *mut c_void, _d: *mut c_void) {
         let handles = Self::shell_handles();
         let gtk = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref() {
                 Some(s) => s.gtk,
                 None => return,
@@ -6982,7 +8685,7 @@ document.body&&document.body.appendChild(b);
         let idx = data as usize;
         let ptype = Self::site_perm_for_index(idx);
         let active = {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             let Some(session) = guard.as_mut() else {
                 return;
             };
@@ -6996,13 +8699,7 @@ document.body&&document.body.appendChild(b);
                 .get(session.active_tab_idx)
                 .map(|t| t.current_url.clone())
                 .unwrap_or_default();
-            let origin = url::Url::parse(&url)
-                .ok()
-                .and_then(|p| {
-                    p.host_str()
-                        .map(|h| format!("{}://{}", p.scheme(), h.to_lowercase()))
-                })
-                .unwrap_or(url);
+            let origin = Self::origin_key_from_url(&url);
             let new_state = if is_on {
                 PermissionState::AlwaysAllow
             } else {
@@ -7032,20 +8729,14 @@ document.body&&document.body.appendChild(b);
 
     unsafe extern "C" fn on_site_perms_reset_clicked(_w: *mut c_void, _d: *mut c_void) {
         {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             if let Some(session) = guard.as_mut() {
                 let url = session
                     .tabs
                     .get(session.active_tab_idx)
                     .map(|t| t.current_url.clone())
                     .unwrap_or_default();
-                let origin = url::Url::parse(&url)
-                    .ok()
-                    .and_then(|p| {
-                        p.host_str()
-                            .map(|h| format!("{}://{}", p.scheme(), h.to_lowercase()))
-                    })
-                    .unwrap_or(url);
+                let origin = Self::origin_key_from_url(&url);
                 session.permissions_map.remove(&origin);
                 if let Some(prof) = session
                     .workspace
@@ -7068,15 +8759,13 @@ document.body&&document.body.appendChild(b);
     unsafe extern "C" fn on_site_cookies_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::popdown_menu();
         let handles = Self::shell_handles();
-        {
-            let guard = SESSION.lock().unwrap();
-            if let Some(session) = guard.as_ref() {
-                if let Some(ref webkit) = session.webkit {
-                    if let Some(ctx) = handles.current_context.or_else(|| webkit.default_context())
-                    {
-                        webkit.clear_context_cache(ctx);
-                    }
-                }
+        let wk_opt = {
+            let guard = lock_session();
+            guard.as_ref().and_then(|s| s.webkit.clone())
+        };
+        if let Some(webkit) = wk_opt {
+            if let Some(ctx) = handles.current_context.or_else(|| webkit.default_context()) {
+                webkit.clear_context_cache(ctx);
             }
         }
         Self::navigate_to("panda://permissions");
@@ -7113,7 +8802,7 @@ document.body&&document.body.appendChild(b);
     unsafe extern "C" fn on_translate_page_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::popdown_menu();
         let script = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             let Some(session) = guard.as_ref() else {
                 return;
             };
@@ -7142,7 +8831,7 @@ document.body&&document.body.appendChild(b);
     unsafe extern "C" fn on_webapp_install_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::popdown_menu();
         let installed = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             let Some(session) = guard.as_ref() else {
                 return;
             };
@@ -7203,24 +8892,26 @@ document.body&&document.body.appendChild(b);
         let Some(webview) = Self::shell_handles().webview else {
             return;
         };
-        let guard = SESSION.lock().unwrap();
+        let guard = lock_session();
         if let Some(webkit) = guard.as_ref().and_then(|s| s.webkit.as_ref()) {
             webkit.run_javascript(webview, js);
         }
     }
 
     fn trigger_pip() {
-        Self::run_javascript_on_webview("window.__mustTogglePip && window.__mustTogglePip();");
+        Self::run_javascript_on_webview(
+            "(window.__mustTogglePiP && window.__mustTogglePiP()) || (window.__mustTogglePip && window.__mustTogglePip());",
+        );
     }
 
     fn install_dropped_extension_path(path: &std::path::Path) {
         {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             if let Some(session) = guard.as_mut() {
                 if let Err(e) = session.ext_mgr.install_from_path(path) {
                     eprintln!("⚠️ Errore installazione estensione trascinata: {}", e);
                 } else {
-                    session.last_injected_origin.clear();
+                    Self::invalidate_all_injections(session);
                 }
             }
         }
@@ -7234,7 +8925,7 @@ document.body&&document.body.appendChild(b);
         }
         if item.starts_with("magnet:") {
             let (mgr, dl_dir) = {
-                let guard = SESSION.lock().unwrap();
+                let guard = lock_session();
                 match guard.as_ref() {
                     Some(s) => (
                         s.downloads.clone(),
@@ -7270,7 +8961,7 @@ document.body&&document.body.appendChild(b);
             }
             if ext_lower == "torrent" {
                 let (mgr, dl_dir) = {
-                    let guard = SESSION.lock().unwrap();
+                    let guard = lock_session();
                     match guard.as_ref() {
                         Some(s) => (
                             s.downloads.clone(),
@@ -7322,7 +9013,7 @@ document.body&&document.body.appendChild(b);
         _user_data: *mut c_void,
     ) {
         let gtk = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref() {
                 Some(s) => s.gtk,
                 None => return,
@@ -7369,7 +9060,7 @@ document.body&&document.body.appendChild(b);
             return;
         }
         let gtk = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref() {
                 Some(s) => s.gtk,
                 None => return,
@@ -7387,7 +9078,7 @@ document.body&&document.body.appendChild(b);
             return;
         }
         let (gtk, now_fs) = {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
@@ -7406,7 +9097,7 @@ document.body&&document.body.appendChild(b);
 
     fn close_active_tab() {
         let idx_opt = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard.as_ref().map(|s| s.active_tab_idx)
         };
         if let Some(idx) = idx_opt {
@@ -7418,12 +9109,12 @@ document.body&&document.body.appendChild(b);
 
     fn reopen_last_closed_tab() {
         let url_opt = {
-            let mut guard = SESSION.lock().unwrap();
+            let mut guard = lock_session();
             guard.as_mut().and_then(|s| s.closed_tabs.pop())
         };
         if let Some(url) = url_opt {
             let (target_url, cfg) = {
-                let mut guard = SESSION.lock().unwrap();
+                let mut guard = lock_session();
                 let session = match guard.as_mut() {
                     Some(s) => s,
                     None => return,
@@ -7445,7 +9136,7 @@ document.body&&document.body.appendChild(b);
 
     fn switch_tab_by_offset(delta: isize) {
         let next_idx_opt = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard.as_ref().and_then(|s| {
                 let space_tabs: Vec<usize> = s
                     .tabs
@@ -7475,7 +9166,7 @@ document.body&&document.body.appendChild(b);
 
     fn switch_tab_by_number(num_1_to_9: usize) {
         let target_idx_opt = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard.as_ref().and_then(|s| {
                 let space_tabs: Vec<usize> = s
                     .tabs
@@ -7696,7 +9387,7 @@ document.body&&document.body.appendChild(b);
             padding: [ptr::null(); 8],
         };
         let gio = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref().and_then(|s| s.gio) {
                 Some(g) => g,
                 None => return,
@@ -7788,7 +9479,7 @@ document.body&&document.body.appendChild(b);
             _ => {}
         }
         let gio = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             guard.as_ref().and_then(|s| s.gio)
         };
         if let Some(g) = gio {
@@ -7806,7 +9497,7 @@ document.body&&document.body.appendChild(b);
         _user_data: *mut c_void,
     ) -> *mut c_void {
         let gio = {
-            let guard = SESSION.lock().unwrap();
+            let guard = lock_session();
             match guard.as_ref().and_then(|s| s.gio) {
                 Some(g) => g,
                 None => return ptr::null_mut(),
@@ -7848,24 +9539,43 @@ document.body&&document.body.appendChild(b);
 
     unsafe extern "C" fn on_window_destroy(_w: *mut c_void, _d: *mut c_void) {
         let handles = Self::shell_handles();
-        let mut guard = SESSION.lock().unwrap();
-        if let Some(session) = guard.as_mut() {
-            if session.config.privacy.clear_on_exit || session.is_private {
-                if let Some(prof) = session.workspace.active_profile_mut() {
-                    prof.visited_sites.clear();
-                }
-            }
-            let _ = session.workspace.save_to_file(&session.workspace_path);
-            if session.config.privacy.clear_on_exit || session.is_private {
-                if let Some(ref webkit) = session.webkit {
-                    if let Some(ctx) = handles.current_context.or_else(|| webkit.default_context())
-                    {
-                        webkit.clear_context_site_data(ctx);
+        let (should_clear, wk_opt, gtk_opt, drpc_opt) = {
+            let mut guard = lock_session();
+            if let Some(session) = guard.as_mut() {
+                session.ctx_guards.clear();
+                let clear = session.config.privacy.clear_on_exit || session.is_private;
+                if clear {
+                    if let Some(prof) = session.workspace.active_profile_mut() {
+                        prof.visited_sites.clear();
                     }
                 }
-                MustMemoryManager::compact_host_heap();
+                if !session.is_private {
+                    let _ = session.workspace.save_to_file(&session.workspace_path);
+                }
+                (
+                    clear,
+                    session.webkit.clone(),
+                    Some(session.gtk),
+                    Some(session.discord_rpc.clone()),
+                )
+            } else {
+                (false, None, None, None)
             }
-            (session.gtk.gtk_main_quit)();
+        };
+        if let Some(drpc) = drpc_opt {
+            drpc.disconnect();
+        }
+        // M-28: Run blocking clear_context_site_data strictly with SESSION unlocked
+        if should_clear {
+            if let Some(webkit) = wk_opt {
+                if let Some(ctx) = handles.current_context.or_else(|| webkit.default_context()) {
+                    webkit.clear_context_site_data(ctx);
+                }
+            }
+            MustMemoryManager::compact_host_heap();
+        }
+        if let Some(gtk) = gtk_opt {
+            (gtk.gtk_main_quit)();
         }
     }
 }

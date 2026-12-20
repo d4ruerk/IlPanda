@@ -464,17 +464,24 @@ pub fn fetch_news_cached(
         }
     }
 
+    let ua = format!("IlPanda/{} (Privacy RSS Reader)", crate::version());
     let output = Command::new("curl")
         .args([
             "-fsSL",
             "--proto",
-            "=http,https",
+            "=https",
             "--proto-redir",
-            "=http,https",
-            "--max-time",
+            "=https",
+            "--max-redirs",
+            "2",
+            "--max-filesize",
+            "2097152",
+            "--connect-timeout",
             "5",
+            "--max-time",
+            "8",
             "-A",
-            "IlPanda/1.1.2 (Privacy RSS Reader)",
+            &ua,
             "--",
             spec.url,
         ])

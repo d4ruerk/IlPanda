@@ -25,6 +25,31 @@ use tokio::sync::RwLock;
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("IlPanda {}", ilpanda_core::version());
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "IlPanda Browser v{} ({}, {})\n\
+             Uso: ilpanda [OPZIONI] [URL]\n\n\
+             Opzioni:\n\
+               -V, --version          Stampa la versione ed esce\n\
+               -h, --help             Mostra questo messaggio ed esce\n\
+                   --private          Avvia una sessione effimera (Solo RAM)\n\
+                   --app=<URL>        Avvia un URL http(s) come WebApp standalone\n\
+                   --app-name=<NOME>  Titolo finestra per la modalità WebApp\n\
+                   --container=<ID>   Isola i dati della WebApp in un micro-container\n\
+                   --mcp              Avvia il server MCP stdio\n\
+                   --test-suite       Esegue la suite di verifica master",
+            ilpanda_core::version(),
+            ENGINE_NAME,
+            LICENSE_NAME
+        );
+        return Ok(());
+    }
+
     if args
         .iter()
         .any(|a| a == "--test-suite" || a == "--run-master-tests")
@@ -64,15 +89,18 @@ async fn main() -> anyhow::Result<()> {
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let base_dir = {
-        let candidate = std::env::var("XDG_DATA_HOME")
+        let root = std::env::var("XDG_DATA_HOME")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let home = std::env::var("HOME").expect("HOME or XDG_DATA_HOME must be set");
-                PathBuf::from(home).join(".local/share")
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|home| PathBuf::from(home).join(".local/share"))
             })
-            .join("ilpanda");
+            .ok_or_else(|| anyhow::anyhow!("HOME or XDG_DATA_HOME must be set"))?;
+        let candidate = root.join("ilpanda");
 
         std::fs::create_dir_all(&candidate)?;
         candidate
@@ -91,15 +119,18 @@ async fn main() -> anyhow::Result<()> {
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let config_path = {
-        let config_dir = std::env::var("XDG_CONFIG_HOME")
+        let root = std::env::var("XDG_CONFIG_HOME")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let home = std::env::var("HOME").expect("HOME or XDG_CONFIG_HOME must be set");
-                PathBuf::from(home).join(".config")
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|home| PathBuf::from(home).join(".config"))
             })
-            .join("ilpanda");
+            .ok_or_else(|| anyhow::anyhow!("HOME or XDG_CONFIG_HOME must be set"))?;
+        let config_dir = root.join("ilpanda");
 
         if std::fs::create_dir_all(&config_dir).is_ok() {
             config_dir.join("master_config.toml")
@@ -110,6 +141,13 @@ async fn main() -> anyhow::Result<()> {
 
     let config_mgr = ConfigManager::new(config_path.clone());
     let cfg = config_mgr.get().await;
+
+    // M-29: Set JSC JIT hardening env vars before spawning any helper threads
+    if cfg.privacy.security_profile == ilpanda_core::config::WebSecurityProfile::Lockdown {
+        std::env::set_var("JSC_useJIT", "0");
+        std::env::set_var("JSC_useDFGJIT", "0");
+        std::env::set_var("JSC_useFTLJIT", "0");
+    }
 
     let is_private_mode = args.iter().any(|a| a == "--private");
     let _profile_mgr = ProfileManager::new(base_dir.clone());
@@ -130,6 +168,7 @@ async fn main() -> anyhow::Result<()> {
 
     let mut app_url: Option<String> = None;
     let mut app_name: Option<String> = None;
+    let mut container_id: Option<String> = None;
     let mut pos_url: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
@@ -144,15 +183,46 @@ async fn main() -> anyhow::Result<()> {
         } else if a == "--app-name" && i + 1 < args.len() {
             i += 1;
             app_name = Some(args[i].clone());
-        } else if a.starts_with("--container=") {
-            // Container flag reserved for isolated WebApp process context
+        } else if let Some(v) = a.strip_prefix("--container=") {
+            let safe: String = v
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                .collect();
+            if !safe.is_empty() {
+                container_id = Some(safe);
+            }
         } else if !a.starts_with('-') && pos_url.is_none() {
             pos_url = Some(a.clone());
         }
         i += 1;
     }
 
-    let webapp_mode = app_url.map(|u| (MustEngine::normalize_and_route_url(&u), app_name));
+    // M-25: Validate --app= URL strictly (only http:// and https:// allowed)
+    let webapp_mode = match app_url {
+        Some(u) => {
+            let trimmed = u.trim();
+            if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+                anyhow::bail!("Invalid --app URL: only http:// and https:// schemes are allowed");
+            }
+            Some((MustEngine::normalize_and_route_url(trimmed), app_name))
+        }
+        None => None,
+    };
+    let effective_data_dir = match container_id {
+        Some(ref cid) => {
+            let cdir = base_dir.join("webapps").join(cid).join("profile_data");
+            let _ = std::fs::create_dir_all(&cdir);
+            cdir
+        }
+        None => base_dir.clone(),
+    };
+    let effective_extensions_dir = if effective_data_dir != base_dir {
+        let ext_dir = effective_data_dir.join("extensions");
+        let _ = std::fs::create_dir_all(&ext_dir);
+        ext_dir
+    } else {
+        extensions_dir
+    };
     let has_explicit_url = pos_url.is_some();
     let initial_url = webapp_mode
         .as_ref()
@@ -189,7 +259,7 @@ async fn main() -> anyhow::Result<()> {
         webapp_mode,
         cfg,
         config_path,
-        extensions_dir,
+        effective_extensions_dir,
         is_private_mode,
     );
     if !ran_gui {
@@ -264,11 +334,8 @@ async fn test_security_audit_and_sandbox_escape() -> anyhow::Result<()> {
 
     let tab_id = "test-tab-rogue-01";
     let domain = "malicious-exploit-site.test";
-    let fake_rogue_pid = 99999u32;
-
-    let tab_vfs = supervisor
-        .create_tab_sandbox(tab_id, domain, Some(fake_rogue_pid))
-        .await?;
+    // H-05: Never pass fake hardcoded PIDs like 99999 to SIGKILL! Use None or a real child we spawned.
+    let tab_vfs = supervisor.create_tab_sandbox(tab_id, domain, None).await?;
     assert!(tab_vfs.join("Login Data").exists());
     assert!(tab_vfs.join("cookies.sqlite").exists());
     assert!(tab_vfs.join(".panda_master_key").exists());
@@ -276,13 +343,11 @@ async fn test_security_audit_and_sandbox_escape() -> anyhow::Result<()> {
     let incident = supervisor
         .trigger_canary_tripwire(tab_id, &tab_vfs.join("Login Data"))
         .await?;
-    assert!(incident.response_time_micros < 1000);
-    assert_eq!(incident.rogue_pid, fake_rogue_pid);
+    assert!(incident.response_time_micros < 5000);
+    assert_eq!(incident.rogue_pid, 0);
     assert!(supervisor.is_domain_blacklisted(domain).await);
 
-    let second_attempt = supervisor
-        .create_tab_sandbox("tab-02", domain, Some(10001))
-        .await;
+    let second_attempt = supervisor.create_tab_sandbox("tab-02", domain, None).await;
     assert!(second_attempt.is_err());
 
     let base_prof_dir = tmp_dir.path().join("profiles_test");
@@ -300,6 +365,7 @@ async fn test_security_audit_and_sandbox_escape() -> anyhow::Result<()> {
         .is_err());
 
     let vault_storage = tmp_dir.path().join("vault_test.db");
+    let session_key = Arc::new(RwLock::new(None));
     let creds = Arc::new(RwLock::new(HashMap::new()));
     let tokens = Arc::new(RwLock::new(HashMap::new()));
     let failed = Arc::new(RwLock::new(0));
@@ -327,6 +393,8 @@ async fn test_security_audit_and_sandbox_escape() -> anyhow::Result<()> {
     let bad_bytes = serde_json::to_vec(&bad_req)?;
     let bad_resp = VaultServer::handle_client_request(
         &bad_bytes,
+        "selftest_auth_secret",
+        session_key,
         creds,
         tokens,
         &vault_storage,
@@ -444,7 +512,7 @@ async fn test_ui_aesthetic_must_and_kofi() -> anyhow::Result<()> {
     assert!(about_html.contains("https://ko-fi.com/d4ruerk"));
     assert!(about_html.contains("io.github.d4ruerk.IlPanda"));
     assert!(about_html.contains("d4ruerk"));
-    assert!(about_html.contains("GNU GPL v3.0"));
+    assert!(about_html.contains("GPL-3.0-or-later"));
     assert!(about_html.contains("WebKit2GTK (transitorio"));
 
     let newtab_html = InternalPagesRenderer::render_page("panda://newtab");

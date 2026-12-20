@@ -7,6 +7,8 @@
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    must_sys::sandbox::apply_daemon_confinement(None);
+    if let Err(errno) = must_sys::sandbox::apply_daemon_confinement(None) {
+        anyhow::bail!("Landlock daemon confinement failed (errno {})", errno);
+    }
     ilpanda_mcp::run_mcp_stdio_server().await
 }

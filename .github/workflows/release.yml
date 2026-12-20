@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
@@ -22,7 +22,20 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - run: cargo run --locked --bin ilpanda -- --version
       - run: cargo run --locked --bin ilpanda -- --test-suite
+      - name: Verify R4 WebKit symbol confinement
+        run: |
+          if grep -rn "webkit_" crates/ --exclude-dir=must-backend-webkit --exclude-dir=must-sys; then
+            echo "ERROR: Found webkit_ symbols outside must-backend-webkit / must-sys"
+            exit 1
+          fi
+      - name: Verify R7 unsafe confinement outside must-sys and GTK shell
+        run: |
+          if grep -rnE '\bunsafe\s*(\{|fn\b|impl\b|trait\b)|\bextern\s+"C"' crates/ --exclude-dir=must-sys --exclude=gui.rs; then
+            echo "ERROR: Found unsafe or extern C outside must-sys / audited gui.rs"
+            exit 1
+          fi
 
   build-windows:
     name: Windows 11 (x86_64 Portable)
@@ -38,16 +51,18 @@ jobs:
       - name: Build Windows release binaries
         run: cargo build --release --locked --target x86_64-pc-windows-msvc --workspace
 
+      - name: Smoke check Windows binary (--version)
+        run: ./target/x86_64-pc-windows-msvc/release/ilpanda.exe --version
+
       - name: Package Windows 11 Portable ZIP
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          if (-not $tag -or $tag -eq "main") { $tag = "v1.1.2" }
+          if (-not $tag -or $tag -eq "main") { $tag = "v1.1.3" }
           $ver = $tag.TrimStart('v')
           $stage = "IlPanda-$ver-windows-x86_64-portable"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/x86_64-pc-windows-msvc/release/ilpanda.exe" "$stage/"
-          Copy-Item "target/x86_64-pc-windows-msvc/release/ilpanda-vaultd.exe" "$stage/"
           Copy-Item "target/x86_64-pc-windows-msvc/release/ilpanda-mcp.exe" "$stage/"
           Copy-Item "LICENSE","NOTICE","README.md","PRIVACY_POLICY.md" "$stage/"
           Compress-Archive -Path "$stage/*" -DestinationPath "$stage.zip" -Force
@@ -76,14 +91,16 @@ jobs:
       - name: Build macOS release binaries
         run: cargo build --release --locked --target ${{ matrix.target }} --workspace
 
+      - name: Smoke check macOS binary (--version)
+        run: ./target/${{ matrix.target }}/release/ilpanda --version
+
       - name: Package macOS app bundle archive
         run: |
-          TAG="${GITHUB_REF_NAME:-v1.1.2}"
+          TAG="${GITHUB_REF_NAME:-v1.1.3}"
           VER="${TAG#v}"
           APP_DIR="IlPanda.app/Contents/MacOS"
           mkdir -p "${APP_DIR}" "IlPanda.app/Contents/Resources"
           cp "target/${{ matrix.target }}/release/ilpanda" "${APP_DIR}/ilpanda"
-          cp "target/${{ matrix.target }}/release/ilpanda-vaultd" "${APP_DIR}/ilpanda-vaultd"
           cp "target/${{ matrix.target }}/release/ilpanda-mcp" "${APP_DIR}/ilpanda-mcp"
           cat > IlPanda.app/Contents/Info.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -123,7 +140,7 @@ jobs:
         run: |
           chmod +x scripts/build_flatpak.sh scripts/generate_icons.sh
           ./scripts/build_flatpak.sh
-          TAG="${GITHUB_REF_NAME:-v1.1.2}"
+          TAG="${GITHUB_REF_NAME:-v1.1.3}"
           VER="${TAG#v}"
           mv ../IlPanda-*.flatpak "IlPanda-${VER}-linux-x86_64.flatpak"
 
@@ -137,6 +154,8 @@ jobs:
     needs: [verify, build-windows, build-macos, build-linux-flatpak]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:

@@ -1,19 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #![forbid(unsafe_code)]
 
 //! Must Container Sandbox Supervisor (Docker-like per-tab isolation in Rust)
 //!
 //! Each tab runs inside an isolated ephemeral container specification with:
 //! - Ephemeral per-tab VFS rootfs & canary honeypot tripwires monitored via kernel inotify
-//! - Linux namespaces (user, uts, ipc) & PR_SET_NO_NEW_PRIVS for spawned worker processes
+//! - `PR_SET_NO_NEW_PRIVS` & Landlock LSM confinement for spawned worker processes
 //! - Resource limits (RLIMIT_AS RAM cap, RLIMIT_NOFILE descriptor cap)
-//! - Sub-millisecond SIGKILL + origin blacklisting on canary access
+//! - Immediate SIGKILL + origin blacklisting on canary access
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::RwLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -56,7 +57,8 @@ pub struct KernelContainerCapabilities {
     pub inside_flatpak: bool,
     pub unprivileged_userns_supported: bool,
     pub landlock_supported: bool,
-    pub seccomp_no_new_privs_supported: bool,
+    pub landlock_abi_version: i32,
+    pub no_new_privs_supported: bool,
     pub rlimit_supported: bool,
     pub inotify_supported: bool,
 }
@@ -71,14 +73,14 @@ impl KernelContainerCapabilities {
                 fs::read_to_string("/proc/sys/kernel/unprivileged_userns_clone")
                     .map(|s| s.trim() == "1")
                     .unwrap_or(!inside_flatpak);
-            let landlock_supported = fs::read_to_string("/sys/kernel/security/lsm")
-                .map(|s| s.split(',').any(|m| m.trim() == "landlock"))
-                .unwrap_or(false);
+            let landlock_abi_version = must_sys::sandbox::probe_landlock_abi();
+            let landlock_supported = landlock_abi_version > 0;
             Self {
                 inside_flatpak,
                 unprivileged_userns_supported,
                 landlock_supported,
-                seccomp_no_new_privs_supported: true,
+                landlock_abi_version,
+                no_new_privs_supported: true,
                 rlimit_supported: true,
                 inotify_supported: true,
             }
@@ -89,7 +91,8 @@ impl KernelContainerCapabilities {
                 inside_flatpak: false,
                 unprivileged_userns_supported: false,
                 landlock_supported: false,
-                seccomp_no_new_privs_supported: false,
+                landlock_abi_version: 0,
+                no_new_privs_supported: false,
                 rlimit_supported: false,
                 inotify_supported: false,
             }
@@ -123,7 +126,7 @@ pub struct SandboxSupervisor {
     active_sandboxes: Arc<RwLock<Vec<TabSandbox>>>,
     blacklisted_domains: Arc<RwLock<HashSet<String>>>,
     intrusion_log: Arc<RwLock<Vec<IntrusionIncident>>>,
-    #[allow(dead_code)]
+    unwatch_queue: Arc<Mutex<Vec<String>>>,
     is_running: Arc<AtomicBool>,
     default_limits: ContainerResourceLimits,
     capabilities: KernelContainerCapabilities,
@@ -138,10 +141,15 @@ impl SandboxSupervisor {
             active_sandboxes: Arc::new(RwLock::new(Vec::new())),
             blacklisted_domains: Arc::new(RwLock::new(HashSet::new())),
             intrusion_log: Arc::new(RwLock::new(Vec::new())),
+            unwatch_queue: Arc::new(Mutex::new(Vec::new())),
             is_running: Arc::new(AtomicBool::new(true)),
             default_limits: ContainerResourceLimits::default(),
             capabilities: KernelContainerCapabilities::probe(),
         }
+    }
+
+    pub fn shutdown(&self) {
+        self.is_running.store(false, Ordering::Release);
     }
 
     pub fn capabilities(&self) -> &KernelContainerCapabilities {
@@ -159,10 +167,12 @@ impl SandboxSupervisor {
         } else {
             ContainerIsolationLevel::LinuxNamespacesStrict
         };
-        let mut namespaces = vec!["ipc".to_string(), "uts".to_string()];
-        if self.capabilities.unprivileged_userns_supported {
-            namespaces.push("user".to_string());
-            namespaces.push("mnt".to_string());
+        let mut namespaces = Vec::new();
+        if self.capabilities.inside_flatpak {
+            namespaces.push("flatpak-bwrap".to_string());
+        }
+        if self.capabilities.landlock_supported {
+            namespaces.push("landlock".to_string());
         }
         ContainerSpec {
             container_id: format!("must-ctr-{}", tab_id),
@@ -176,7 +186,8 @@ impl SandboxSupervisor {
         }
     }
 
-    /// Spawns a child worker process confined with container rlimits, NO_NEW_PRIVS, and Linux namespaces (when allowed).
+    /// Spawns a child worker process confined with cleared environment, process_group(0),
+    /// container rlimits, NO_NEW_PRIVS, and Landlock LSM (when supported).
     pub fn spawn_isolated_tab_worker(
         spec: &ContainerSpec,
         program: &str,
@@ -185,6 +196,13 @@ impl SandboxSupervisor {
         let mut cmd = std::process::Command::new(program);
         cmd.args(args);
         cmd.current_dir(&spec.rootfs_path);
+        cmd.env_clear();
+        if let Ok(path) = std::env::var("PATH") {
+            cmd.env("PATH", path);
+        }
+        if let Ok(lang) = std::env::var("LANG") {
+            cmd.env("LANG", lang);
+        }
         cmd.env("MUST_CONTAINER_ID", &spec.container_id);
         cmd.env("MUST_ORIGIN", &spec.origin);
         cmd.env("HOME", &spec.rootfs_path);
@@ -193,10 +211,7 @@ impl SandboxSupervisor {
             max_memory_mb: spec.limits.max_memory_mb,
             max_open_files: spec.limits.max_open_files,
             no_new_privs: spec.no_new_privs,
-            try_user_namespaces: matches!(
-                spec.isolation_level,
-                ContainerIsolationLevel::LinuxNamespacesStrict
-            ) && spec.namespaces_enabled.iter().any(|n| n == "user"),
+            try_user_namespaces: false,
             use_landlock: spec.landlock_enabled,
             allow_rw_rootfs: Some(spec.rootfs_path.clone()),
         };
@@ -206,7 +221,7 @@ impl SandboxSupervisor {
         Ok(child)
     }
 
-    /// Creates an ephemeral virtual tab container filesystem and arms kernel Canary honeypots
+    /// Creates an ephemeral virtual tab container filesystem and arms kernel Canary honeypots.
     pub async fn create_tab_sandbox(
         &self,
         tab_id: &str,
@@ -229,7 +244,6 @@ impl SandboxSupervisor {
             .join(format!("must-container-{}", safe_tab_id));
         fs::create_dir_all(&tab_vfs)?;
 
-        // Plant alluring Honeypot / Canary Bait Files
         let canaries = vec![
             tab_vfs.join("Login Data"),
             tab_vfs.join("cookies.sqlite"),
@@ -266,8 +280,8 @@ impl SandboxSupervisor {
             .collect()
     }
 
-    /// Immediate Sub-Millisecond (< 1 ms) Canary Intrusion Handler:
-    /// Neutralizes the entire process group and sanitizes ephemeral memory
+    /// Immediate Canary Intrusion Handler:
+    /// Terminates the tracked worker process group (if `tab_pid` is set and valid) and purges the VFS.
     pub async fn trigger_canary_tripwire(
         &self,
         tab_id: &str,
@@ -283,8 +297,12 @@ impl SandboxSupervisor {
             let rogue_pid = sandbox.tab_pid.unwrap_or(0);
             let domain = sandbox.domain.clone();
 
-            if rogue_pid > 0 {
+            if rogue_pid > 1 {
                 must_sys::sandbox::kill_process_group(rogue_pid);
+            }
+
+            if let Ok(mut q) = self.unwatch_queue.lock() {
+                q.push(sandbox.tab_id.clone());
             }
 
             {
@@ -295,6 +313,18 @@ impl SandboxSupervisor {
             let _ = fs::remove_dir_all(&sandbox.vfs_path);
 
             let elapsed_micros = start.elapsed().as_micros() as u64;
+
+            let action_taken = if rogue_pid > 1 {
+                format!(
+                    "Container '{}' group -{} terminated with SIGKILL in {} µs; domain blacklisted; VFS purged",
+                    sandbox.container_spec.container_id, rogue_pid, elapsed_micros
+                )
+            } else {
+                format!(
+                    "Container '{}' domain blacklisted and VFS purged in {} µs (no child PID attached)",
+                    sandbox.container_spec.container_id, elapsed_micros
+                )
+            };
 
             let incident = IntrusionIncident {
                 timestamp_epoch_secs: std::time::SystemTime::now()
@@ -310,10 +340,7 @@ impl SandboxSupervisor {
                     .to_string(),
                 origin: domain,
                 response_time_micros: elapsed_micros,
-                action_taken: format!(
-                    "Container '{}' group -{} terminated with SIGKILL in {} µs (< 1 ms); domain blacklisted; VFS purged",
-                    sandbox.container_spec.container_id, rogue_pid, elapsed_micros
-                ),
+                action_taken,
                 security_level: "ZERO_TRUST_CONTAINER_INTERCEPTION".to_string(),
             };
 
@@ -326,40 +353,57 @@ impl SandboxSupervisor {
         }
     }
 
-    /// Spawns a background kernel inotify monitor thread watching all active tab container VFS directories
+    /// Spawns a background kernel inotify monitor thread watching all active tab container VFS directories.
+    /// Captures the caller's Tokio runtime handle before spawning the OS thread so tripwires actually fire.
     pub fn start_inotify_monitor(self: Arc<Self>) {
         #[cfg(target_os = "linux")]
-        std::thread::spawn(move || {
-            let mut watcher = match must_sys::sandbox::InotifyWatcher::new() {
-                Some(w) => w,
-                None => return,
-            };
+        {
+            let rt_handle = tokio::runtime::Handle::try_current().ok();
+            let weak_self = Arc::downgrade(&self);
+            std::thread::spawn(move || {
+                let mut watcher = match must_sys::sandbox::InotifyWatcher::new() {
+                    Some(w) => w,
+                    None => return,
+                };
 
-            while self.is_running.load(Ordering::Relaxed) {
-                if let Ok(guard) = self.active_sandboxes.try_read() {
-                    for sb in guard.iter() {
-                        watcher.watch_dir(&sb.tab_id, &sb.vfs_path);
+                while let Some(sup) = weak_self.upgrade() {
+                    if !sup.is_running.load(Ordering::Acquire) {
+                        break;
                     }
-                }
 
-                for (tab_id, vfs_path, fname) in watcher.poll_events() {
-                    if matches!(
-                        fname.as_str(),
-                        "Login Data" | "cookies.sqlite" | ".panda_master_key"
-                    ) {
-                        let sup = self.clone();
-                        let path = vfs_path.join(&fname);
-                        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                            rt.spawn(async move {
-                                let _ = sup.trigger_canary_tripwire(&tab_id, &path).await;
-                            });
+                    if let Ok(mut q) = sup.unwatch_queue.lock() {
+                        for key in q.drain(..) {
+                            watcher.unwatch_key(&key);
                         }
                     }
-                }
 
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-        });
+                    if let Ok(guard) = sup.active_sandboxes.try_read() {
+                        for sb in guard.iter() {
+                            watcher.watch_dir(&sb.tab_id, &sb.vfs_path);
+                        }
+                    }
+
+                    for (tab_id, vfs_path, fname) in watcher.poll_events() {
+                        if matches!(
+                            fname.as_str(),
+                            "Login Data" | "cookies.sqlite" | ".panda_master_key"
+                        ) {
+                            let sup_task = sup.clone();
+                            let path = vfs_path.join(&fname);
+                            watcher.unwatch_key(&tab_id);
+                            if let Some(ref rt) = rt_handle {
+                                rt.spawn(async move {
+                                    let _ = sup_task.trigger_canary_tripwire(&tab_id, &path).await;
+                                });
+                            }
+                        }
+                    }
+
+                    drop(sup);
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            });
+        }
     }
 
     pub async fn is_domain_blacklisted(&self, domain: &str) -> bool {
@@ -377,6 +421,9 @@ impl SandboxSupervisor {
         let mut lock = self.active_sandboxes.write().await;
         if let Some(idx) = lock.iter().position(|s| s.tab_id == tab_id) {
             let sandbox = lock.remove(idx);
+            if let Ok(mut q) = self.unwatch_queue.lock() {
+                q.push(sandbox.tab_id.clone());
+            }
             let _ = fs::remove_dir_all(&sandbox.vfs_path);
         }
     }

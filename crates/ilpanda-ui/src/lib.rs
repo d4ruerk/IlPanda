@@ -1635,28 +1635,51 @@ impl InternalPagesRenderer {
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407)
             >> 32;
-        let (backdrop_css, credit_html) = if config.appearance.remote_newtab_wallpaper {
+        let (backdrop_css, credit_html, wallpaper_source_url) = if config
+            .appearance
+            .remote_newtab_wallpaper
+            && config.new_tab.wallpaper_enabled
+        {
             let photo = &PHOTOS[(pseudo_rand as usize) % PHOTOS.len()];
+            let src_url = format!(
+                "https://unsplash.com/?utm_source=ilpanda&credit={}",
+                url_encode(photo.credit)
+            );
             (
                 format!(
                     "linear-gradient(180deg, rgba(8,12,11,0.52) 0%, rgba(8,12,11,0.14) 36%, rgba(8,12,11,0.18) 68%, rgba(8,12,11,0.68) 100%), url('{url}'), radial-gradient(ellipse at 50% 42%, rgba(214, 152, 78, 0.42) 0%, rgba(28, 60, 44, 0.78) 46%, #0b1310 100%)",
                     url = photo.url
                 ),
-                format!("Foto di {} (Opt-in)", escape_html(photo.credit)),
+                if config.new_tab.wallpaper_show_credits {
+                    format!(
+                        r#"<a class="nt-credit-badge" href="{src}" title="Apri pagina sorgente">Foto di {credit} &middot; Unsplash</a>"#,
+                        src = escape_html(&src_url),
+                        credit = escape_html(photo.credit)
+                    )
+                } else {
+                    String::new()
+                },
+                src_url,
             )
         } else if config.appearance.ambient_gradient {
             (
                 "radial-gradient(circle at 22% 24%, rgba(92, 118, 224, 0.24) 0%, transparent 48%), radial-gradient(circle at 78% 72%, rgba(20, 148, 128, 0.22) 0%, transparent 52%), radial-gradient(ellipse at 50% 38%, rgba(30, 44, 62, 0.72) 0%, #0d1118 100%)".to_string(),
                 "Sfondo locale (Zero Egress &mdash; opt-in foto in Impostazioni)".to_string(),
+                String::new(),
             )
         } else {
             (
                 "linear-gradient(180deg, #101218 0%, #141720 100%)".to_string(),
                 "Sfondo locale minimale (Zero Egress)".to_string(),
+                String::new(),
             )
         };
+        let _ = &wallpaper_source_url;
 
-        // Top shortcuts from user's pinned shortcuts + real visited sites only (zero pre-configured URLs)
+        // Top shortcuts from user's pinned shortcuts + real visited sites only (6x4 grid, max 24 slots)
+        let max_grid_slots = ((config.new_tab.grid_columns.clamp(4, 8) as usize)
+            * (config.new_tab.grid_max_rows.clamp(1, 6) as usize))
+            .min(24);
         let mut tiles_html = String::new();
         let mut shown_urls: Vec<String> = Vec::new();
         let tile_colors = [
@@ -1664,7 +1687,12 @@ impl InternalPagesRenderer {
         ];
 
         if let Some(prof) = workspace.active_profile() {
-            for (idx, sc) in prof.pinned_shortcuts.iter().take(16).enumerate() {
+            for (idx, sc) in prof
+                .pinned_shortcuts
+                .iter()
+                .take(max_grid_slots)
+                .enumerate()
+            {
                 shown_urls.push(sc.url.clone());
                 let initial = sc
                     .title
@@ -1675,13 +1703,14 @@ impl InternalPagesRenderer {
                     .to_string();
                 let color = tile_colors[idx % tile_colors.len()];
                 tiles_html.push_str(&format!(
-                    r##"<div class="nt-tile-wrap">
+                    r##"<div class="nt-tile-wrap" draggable="true" data-sc-idx="{idx}">
   <a class="nt-tile" href="{url}" title="{title}">
     <div class="nt-icon" style="--badge:{color};"><span>{initial}</span></div>
     <div class="nt-label">{title}</div>
   </a>
   <button type="button" class="nt-del" title="Rimuovi scorciatoia" aria-label="Rimuovi scorciatoia" onclick="__pandaGo('panda://action/shortcut-remove?id={id}');">&times;</button>
 </div>"##,
+                    idx = idx,
                     url = escape_html(&sc.url),
                     title = escape_html(&sc.title),
                     id = url_encode(&sc.id),
@@ -1690,7 +1719,7 @@ impl InternalPagesRenderer {
                 ));
             }
             for (idx, vs) in prof.visited_sites.iter().enumerate() {
-                if shown_urls.len() >= 16 {
+                if shown_urls.len() >= max_grid_slots {
                     break;
                 }
                 if shown_urls.iter().any(|u| u.starts_with(&vs.origin)) {
@@ -1876,9 +1905,19 @@ impl InternalPagesRenderer {
       font-variant-numeric: tabular-nums;
     }}
     .nt-tiles {{
-      display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
-      padding-top: 2px;
+      display: grid; grid-template-columns: repeat(6, 74px); justify-content: center; gap: 12px 10px;
+      padding-top: 2px; max-width: 520px; margin: 0 auto;
     }}
+    @media (max-width: 780px) {{
+      .nt-tiles {{ grid-template-columns: repeat(auto-fit, minmax(66px, 74px)); max-width: 100%; }}
+    }}
+    .nt-credit-badge {{
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
+      background: rgba(15, 17, 24, 0.62); backdrop-filter: blur(8px);
+      border: 1px solid rgba(255,255,255,0.14); color: rgba(255,255,255,0.92);
+      font-size: 11.5px; text-decoration: none;
+    }}
+    .nt-credit-badge:hover {{ background: rgba(25, 28, 38, 0.85); color: #FFFFFF; }}
     .nt-tile-wrap {{
       position: relative; width: 68px;
     }}
@@ -2031,7 +2070,7 @@ impl InternalPagesRenderer {
   </style>
 </head>
 <body>
-  <section class="nt-hero">
+  <section class="nt-hero" onclick="if(event.target===this && '{wp_src}' && {wp_click}) window.location.href='{wp_src}';">
     <div class="nt-top">
       <div id="nt-clock" class="nt-clock">--:--</div>
       <div class="nt-tiles">
@@ -2174,6 +2213,12 @@ impl InternalPagesRenderer {
             cat_pills = cat_pills,
             news_cards_html = news_cards_html,
             news_active_flag = news_active_flag,
+            wp_src = escape_html(&wallpaper_source_url),
+            wp_click = if config.new_tab.wallpaper_click_opens_source {
+                "true"
+            } else {
+                "false"
+            },
         )
     }
 
@@ -2624,6 +2669,143 @@ impl InternalPagesRenderer {
               <div class="label">Pacchetti lingua locali</div>
               <div class="desc">Inglese preinstallato di default; scarica pacchetti aggiuntivi offline.</div>
               <div class="cell-grid">{lang_packs_html}</div>
+            </div>
+          </div>
+          <div class="sec-title">Player Video Avanzato</div>
+          <div class="b-card">
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_ply}</span><div><div class="label">Velocit&agrave; massima riproduzione</div><div class="desc">Intervallo consentito 0.25x &ndash; 5x con tono vocale preservato.</div></div></div>
+              <select onchange="applySetting('media.speed_max', this.value)">
+                <option value="2.0" {ms_2}>2x</option>
+                <option value="3.0" {ms_3}>3x</option>
+                <option value="5.0" {ms_5}>5x</option>
+              </select>
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_ply}</span><div><div class="label">Ricorda velocit&agrave; per sito</div><div class="desc">Mantiene la velocit&agrave; scelta per la stessa origine nella sessione.</div></div></div>
+              {sw_media_rem}
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_ply}</span><div><div class="label">Boost volume massimo</div><div class="desc">Amplificazione Web Audio con limitatore anti-clipping sopra 100%.</div></div></div>
+              <select onchange="applySetting('media.volume_boost_max', this.value)">
+                <option value="100" {mv_100}>100%</option>
+                <option value="200" {mv_200}>200%</option>
+                <option value="300" {mv_300}>300%</option>
+                <option value="500" {mv_500}>500%</option>
+              </select>
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_ply}</span><div><div class="label">Sottotitoli automatici locali</div><div class="desc">Priorit&agrave; a tracce native, poi traduzione offline Zero-Cloud dei cue.</div></div></div>
+              {sw_media_subs}
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_ply}</span><div><div class="label">Lingua sottotitoli preferita</div><div class="desc">Selezionata automaticamente dal pulsante CC del player.</div></div></div>
+              <select onchange="applySetting('media.subtitles_language', this.value)">
+                <option value="auto" {ml_auto}>Automatica</option>
+                <option value="it" {ml_it}>Italiano</option>
+                <option value="en" {ml_en}>English</option>
+                <option value="es" {ml_es}>Espa&ntilde;ol</option>
+                <option value="fr" {ml_fr}>Fran&ccedil;ais</option>
+                <option value="de" {ml_de}>Deutsch</option>
+                <option value="pt" {ml_pt}>Portugu&ecirc;s</option>
+              </select>
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_ply}</span><div><div class="label">Pulsante download video</div><div class="desc">Abilita lo scaricamento diretto per sorgenti http(s) non protette da DRM.</div></div></div>
+              {sw_media_dl}
+            </div>
+          </div>
+          <div class="sec-title">Download, Categorie &amp; Resilienza</div>
+          <div class="b-card">
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_dl}</span><div><div class="label">Chiedi sempre dove salvare</div><div class="desc">Apre il selettore nativo suggerendo la cartella della categoria.</div></div></div>
+              {sw_dl_ask_loc}
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_dl}</span><div><div class="label">Ripresa automatica su rete instabile</div><div class="desc">Usa file temporanei <code>.ilpanda.part</code> e sidecar <code>.meta.json</code> atomici.</div></div></div>
+              {sw_dl_resume}
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_dl}</span><div><div class="label">Conferma manuale Torrent / Magnet</div><div class="desc">Blocca sempre l'avvio automatico dei collegamenti P2P.</div></div></div>
+              {sw_dl_p2p}
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella Video</div><div class="desc">Vuoto = usa cartella predefinita ({dl_dir}).</div></div></div>
+              <input type="text" value="{dl_video_dir}" placeholder="Predefinita" onchange="applySetting('downloads.video_dir', this.value)" />
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella Musica / Audio</div><div class="desc">Vuoto = usa cartella predefinita.</div></div></div>
+              <input type="text" value="{dl_music_dir}" placeholder="Predefinita" onchange="applySetting('downloads.music_dir', this.value)" />
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella Immagini</div><div class="desc">Vuoto = usa cartella predefinita.</div></div></div>
+              <input type="text" value="{dl_images_dir}" placeholder="Predefinita" onchange="applySetting('downloads.images_dir', this.value)" />
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_fld}</span><div><div class="label">Cartella File Generici</div><div class="desc">Vuoto = usa cartella predefinita.</div></div></div>
+              <input type="text" value="{dl_files_dir}" placeholder="Predefinita" onchange="applySetting('downloads.files_dir', this.value)" />
+            </div>
+          </div>
+          <div class="sec-title">Sblocco Tasto Destro (Smart ContextMenu)</div>
+          <div class="b-card">
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_shd}</span><div><div class="label">Rilevamento automatico blocchi</div><div class="desc">Dopo 3 click destri bloccati propone lo sblocco con notifica nativa.</div></div></div>
+              {sw_ctx_unblock}
+            </div>
+            <div class="b-row-col">
+              <div class="label">Siti sbloccati permanentemente</div>
+              <div class="desc">{ctx_allowed_html}</div>
+            </div>
+          </div>
+          <div class="sec-title">Nuova Scheda (Griglia 6&times;4) &amp; Sfondi Gratuiti</div>
+          <div class="b-card">
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_pal}</span><div><div class="label">Rotazione sfondi gratuiti</div><div class="desc">Solo fonti gratuite con attribuzione cliccabile in basso a sinistra.</div></div></div>
+              <select onchange="applySetting('new_tab.wallpaper_rotation', this.value)">
+                <option value="every_new_tab" {wr_tab}>Ogni nuova scheda</option>
+                <option value="daily" {wr_day}>Giornaliera</option>
+                <option value="weekly" {wr_week}>Settimanale</option>
+                <option value="static" {wr_stat}>Fissa / Locale</option>
+              </select>
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">Mostra crediti e apri sorgente al click</div><div class="desc">Badge in basso a sinistra e click sullo sfondo libero.</div></div></div>
+              {sw_nt_credits}
+            </div>
+          </div>
+          <div class="sec-title">Audio UI &amp; Discord Rich Presence</div>
+          <div class="b-card">
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_ply}</span><div><div class="label">Suoni di interazione del browser</div><div class="desc">Feedback acustico leggero e asincrono sui click (attivo di default).</div></div></div>
+              {sw_ui_sound}
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_sld}</span><div><div class="label">Volume suoni UI</div><div class="desc">Da 0.0 (muto) a 1.0 (massimo).</div></div></div>
+              <input type="number" min="0" max="1" step="0.1" value="{ui_sound_vol}" onchange="applySetting('audio.ui_sounds_volume', this.value)" />
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">Mostra attivit&agrave; su Discord (Rich Presence)</div><div class="desc">Disattivato di default: nessun socket IPC aperto quando spento.</div></div></div>
+              {sw_discord}
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_lock}</span><div><div class="label">Condividi dominio attivo su Discord</div><div class="desc">Se spento mostra solo &ldquo;Su IlPanda&rdquo;.</div></div></div>
+              {sw_discord_dom}
+            </div>
+          </div>
+          <div class="sec-title">Dati e Importazione Multi-Browser</div>
+          <div class="b-card">
+            <div class="b-row-col">
+              <div class="label">Importa da un altro browser</div>
+              <div class="desc">Rileva automaticamente Chrome, Firefox, Brave, Opera, Safari, Edge e Vivaldi (copia in sola lettura).</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <a class="btn btn-primary" href="panda://action/import-browser?browser=chrome">Chrome</a>
+                <a class="btn" href="panda://action/import-browser?browser=firefox">Firefox</a>
+                <a class="btn" href="panda://action/import-browser?browser=brave">Brave</a>
+                <a class="btn" href="panda://action/import-browser?browser=opera">Opera</a>
+                <a class="btn" href="panda://action/import-browser?browser=edge">Edge</a>
+                <a class="btn" href="panda://action/import-browser?browser=vivaldi">Vivaldi</a>
+                <a class="btn" href="panda://action/import-browser?browser=safari">Safari</a>
+              </div>
             </div>
           </div>
         </section>
@@ -3081,6 +3263,96 @@ impl InternalPagesRenderer {
             tx_it = sel(config.general.translation_target_lang == "it"),
             tx_en = sel(config.general.translation_target_lang == "en"),
             lang_packs_html = lang_packs_html,
+            ico_ply = Self::svg_icon("globe"),
+            ms_2 = sel((config.media.speed_max - 2.0).abs() < 0.1),
+            ms_3 = sel((config.media.speed_max - 3.0).abs() < 0.1),
+            ms_5 = sel(config.media.speed_max >= 4.5),
+            sw_media_rem = Self::toggle_switch(
+                config.media.speed_remember_per_site,
+                "applySetting('media.speed_remember_per_site', this.checked)"
+            ),
+            mv_100 = sel(config.media.volume_boost_max <= 100),
+            mv_200 = sel(config.media.volume_boost_max == 200),
+            mv_300 = sel(config.media.volume_boost_max == 300),
+            mv_500 = sel(config.media.volume_boost_max >= 400),
+            sw_media_subs = Self::toggle_switch(
+                config.media.subtitles_enabled,
+                "applySetting('media.subtitles_enabled', this.checked)"
+            ),
+            ml_auto = sel(config.media.subtitles_language == "auto"),
+            ml_it = sel(config.media.subtitles_language == "it"),
+            ml_en = sel(config.media.subtitles_language == "en"),
+            ml_es = sel(config.media.subtitles_language == "es"),
+            ml_fr = sel(config.media.subtitles_language == "fr"),
+            ml_de = sel(config.media.subtitles_language == "de"),
+            ml_pt = sel(config.media.subtitles_language == "pt"),
+            sw_media_dl = Self::toggle_switch(
+                config.media.download_enabled,
+                "applySetting('media.download_enabled', this.checked)"
+            ),
+            sw_dl_ask_loc = Self::toggle_switch(
+                config.downloads.always_ask_location,
+                "applySetting('downloads.always_ask_location', this.checked)"
+            ),
+            sw_dl_resume = Self::toggle_switch(
+                config.downloads.auto_resume,
+                "applySetting('downloads.auto_resume', this.checked)"
+            ),
+            sw_dl_p2p = Self::toggle_switch(
+                config.downloads.require_manual_approval_p2p,
+                "applySetting('downloads.require_manual_approval_p2p', this.checked)"
+            ),
+            dl_video_dir = escape_html(&config.downloads.video_dir),
+            dl_music_dir = escape_html(&config.downloads.music_dir),
+            dl_images_dir = escape_html(&config.downloads.images_dir),
+            dl_files_dir = escape_html(&config.downloads.files_dir),
+            sw_ctx_unblock = Self::toggle_switch(
+                config.context_menu.smart_unblock_enabled,
+                "applySetting('context_menu.smart_unblock_enabled', this.checked)"
+            ),
+            ctx_allowed_html = if config.context_menu.allowed_origins.is_empty() {
+                "Nessun sito salvato.".to_string()
+            } else {
+                config
+                    .context_menu
+                    .allowed_origins
+                    .iter()
+                    .map(|o| {
+                        format!(
+                            r#"<span class="pill" style="margin:2px 4px 2px 0;">{} <a href="panda://action/ctx-remove-origin?origin={}" style="color:#F87171;margin-left:5px;">&times;</a></span>"#,
+                            escape_html(o),
+                            url_encode(o)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            },
+            wr_tab = sel(config.new_tab.wallpaper_rotation
+                == ilpanda_core::config::WallpaperRotation::EveryNewTab),
+            wr_day =
+                sel(config.new_tab.wallpaper_rotation
+                    == ilpanda_core::config::WallpaperRotation::Daily),
+            wr_week = sel(config.new_tab.wallpaper_rotation
+                == ilpanda_core::config::WallpaperRotation::Weekly),
+            wr_stat = sel(config.new_tab.wallpaper_rotation
+                == ilpanda_core::config::WallpaperRotation::Static),
+            sw_nt_credits = Self::toggle_switch(
+                config.new_tab.wallpaper_show_credits,
+                "applySetting('new_tab.wallpaper_show_credits', this.checked)"
+            ),
+            sw_ui_sound = Self::toggle_switch(
+                config.audio.ui_sounds_enabled,
+                "applySetting('audio.ui_sounds_enabled', this.checked)"
+            ),
+            ui_sound_vol = format_args!("{:.1}", config.audio.ui_sounds_volume),
+            sw_discord = Self::toggle_switch(
+                config.discord.rich_presence_enabled,
+                "applySetting('discord.rich_presence_enabled', this.checked)"
+            ),
+            sw_discord_dom = Self::toggle_switch(
+                config.discord.share_active_domain,
+                "applySetting('discord.share_active_domain', this.checked)"
+            ),
             dl_dir = escape_html(&config.general.download_dir),
             sw_ask_dl = Self::toggle_switch(
                 config.general.ask_before_download,
@@ -3235,12 +3507,47 @@ impl InternalPagesRenderer {
                     )
                 }
             };
-            let (status_tag, status_badge) = match &dl.status {
-                DownloadStatus::Queued => ("active", r#"<span class="pill pill-muted">In coda</span>"#.to_string()),
-                DownloadStatus::Downloading => ("active", r#"<span class="pill" style="background:rgba(56,189,248,0.16);color:#38BDF8;">In corso</span>"#.to_string()),
-                DownloadStatus::Completed => ("done", r#"<span class="pill">Completato</span>"#.to_string()),
-                DownloadStatus::Failed(err) => ("done", format!(r#"<span class="pill" style="background:rgba(239,68,68,0.16);color:#F87171;">Errore: {}</span>"#, escape_html(err))),
+            let (status_tag, status_badge, action_btn) = match &dl.status {
+                DownloadStatus::PendingApproval => (
+                    "active",
+                    r#"<span class="pill" style="background:rgba(245,158,11,0.18);color:#FCD34D;">Richiede autorizzazione manuale</span>"#.to_string(),
+                    format!(
+                        r#"<a class="btn btn-primary" href="panda://action/download-approve?id={}">Autorizza e avvia</a>"#,
+                        url_encode(&dl.id)
+                    ),
+                ),
+                DownloadStatus::Queued => ("active", r#"<span class="pill pill-muted">In coda</span>"#.to_string(), String::new()),
+                DownloadStatus::Downloading => ("active", r#"<span class="pill" style="background:rgba(56,189,248,0.16);color:#38BDF8;">In download</span>"#.to_string(), String::new()),
+                DownloadStatus::WaitingForNetwork => (
+                    "active",
+                    r#"<span class="pill" style="background:rgba(245,158,11,0.16);color:#FCD34D;">In attesa di rete &mdash; ripresa automatica</span>"#.to_string(),
+                    format!(
+                        r#"<a class="btn" href="panda://action/download-resume?id={}">Riprendi ora</a>"#,
+                        url_encode(&dl.id)
+                    ),
+                ),
+                DownloadStatus::Paused => (
+                    "active",
+                    r#"<span class="pill pill-muted">Pronto per la ripresa</span>"#.to_string(),
+                    format!(
+                        r#"<a class="btn btn-primary" href="panda://action/download-resume?id={}">Riprendi</a>"#,
+                        url_encode(&dl.id)
+                    ),
+                ),
+                DownloadStatus::Completed => ("done", r#"<span class="pill">Completato</span>"#.to_string(), String::new()),
+                DownloadStatus::Failed(err) => (
+                    "done",
+                    format!(r#"<span class="pill" style="background:rgba(239,68,68,0.16);color:#F87171;">Errore: {}</span>"#, escape_html(err)),
+                    format!(
+                        r#"<a class="btn" href="panda://action/download-resume?id={}">Riprova</a>"#,
+                        url_encode(&dl.id)
+                    ),
+                ),
             };
+            let cat_badge = format!(
+                r#"<span class="pill pill-muted">{}</span>"#,
+                dl.category.label_it()
+            );
             let pct = if dl.total_bytes > 0 {
                 ((dl.downloaded_bytes as f64 / dl.total_bytes as f64) * 100.0).clamp(0.0, 100.0)
                     as u32
@@ -3249,29 +3556,25 @@ impl InternalPagesRenderer {
             } else {
                 25
             };
-            let size_label = if dl.total_bytes > 0 {
-                format!(
-                    "{:.2} / {:.2} MB",
-                    dl.downloaded_bytes as f64 / 1_048_576.0,
-                    dl.total_bytes as f64 / 1_048_576.0
-                )
-            } else {
-                format!("{:.2} MB", dl.downloaded_bytes as f64 / 1_048_576.0)
-            };
+            let size_label = ilpanda_core::downloads::format_progress_summary(
+                dl.downloaded_bytes,
+                dl.total_bytes,
+            );
 
             rows.push_str(&format!(
                 r##"<div class="card dl-card" data-status="{status_tag}" data-search="{search}">
   <div class="row" style="border-bottom:none;padding:0;">
     <div style="flex:1;min-width:0;">
       <div class="label" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        {name} {kind_badge} {status_badge}
+        {name} {cat_badge} {kind_badge} {status_badge}
       </div>
       <div class="desc">{note} &bull; {size_label} &bull; <code>{dest}</code></div>
       <div style="margin-top:8px;height:5px;background:#111216;border-radius:999px;overflow:hidden;">
         <div style="height:100%;width:{pct}%;background:linear-gradient(90deg,#7B8CFF,#10B981);"></div>
       </div>
     </div>
-    <div style="display:flex;gap:8px;align-items:center;">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      {action_btn}
       <a class="btn btn-danger" href="panda://action/download-remove?id={id}">Rimuovi</a>
     </div>
   </div>
@@ -3279,10 +3582,12 @@ impl InternalPagesRenderer {
                 status_tag = status_tag,
                 search = escape_html(&dl.filename.to_lowercase()),
                 name = escape_html(&dl.filename),
+                cat_badge = cat_badge,
                 kind_badge = kind_badge,
                 status_badge = status_badge,
+                action_btn = action_btn,
                 note = escape_html(&dl.detail_note),
-                size_label = size_label,
+                size_label = escape_html(&size_label),
                 dest = escape_html(&dl.dest_path),
                 pct = pct,
                 id = url_encode(&dl.id),
@@ -3709,8 +4014,24 @@ impl InternalPagesRenderer {
         </select>
       </div>
 
+      <div class="ob-field">
+        <span class="ob-lbl">Importa dati (facoltativo)</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <a class="btn" href="panda://action/import-browser?browser=chrome">Chrome</a>
+          <a class="btn" href="panda://action/import-browser?browser=firefox">Firefox</a>
+          <a class="btn" href="panda://action/import-browser?browser=brave">Brave</a>
+          <a class="btn" href="panda://action/import-browser?browser=opera">Opera</a>
+          <a class="btn" href="panda://action/import-browser?browser=edge">Edge</a>
+          <a class="btn" href="panda://action/import-browser?browser=vivaldi">Vivaldi</a>
+          <a class="btn" href="panda://action/import-browser?browser=safari">Safari</a>
+        </div>
+      </div>
+
       <div class="ob-actions">
-        <a href="panda://action/profile-select-start?temp=1" style="color:#9CA3AF;font-size:0.86em;display:inline-flex;align-items:center;gap:6px;">{ico_user} Ospite (Solo RAM)</a>
+        <div style="display:flex;gap:14px;align-items:center;">
+          <a href="panda://action/profile-select-start?temp=1" style="color:#9CA3AF;font-size:0.86em;display:inline-flex;align-items:center;gap:6px;">{ico_user} Ospite (Solo RAM)</a>
+          <a href="panda://action/onboarding-skip" style="color:#9CA3AF;font-size:0.86em;">Salta / Configura pi&ugrave; tardi</a>
+        </div>
         <button type="button" class="btn btn-primary" onclick="finishOnboarding()" style="padding:9px 20px;">Inizia</button>
       </div>
     </div>
@@ -4387,7 +4708,7 @@ impl InternalPagesRenderer {
                     r##"<div class="row vault-row" data-search="{search}">
   <div style="min-width:0;">
     <div class="label">{dom}</div>
-    <div class="desc">Utente: <code>{usr}</code> &bull; Password: <code class="v-pwd" data-pwd="{pwd_attr}" data-shown="0">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</code></div>
+    <div class="desc">Utente: <code>{usr}</code> &bull; Password: <code class="v-pwd" data-id="{id}" data-shown="0">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</code></div>
   </div>
   <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
     <button type="button" class="btn" style="padding:4px 9px;font-size:0.8em;" onclick="togglePwd(this)">Mostra</button>
@@ -4398,7 +4719,6 @@ impl InternalPagesRenderer {
                     search = escape_html(&format!("{} {}", e.domain, e.username).to_lowercase()),
                     dom = escape_html(&e.domain),
                     usr = escape_html(&e.username),
-                    pwd_attr = escape_html(&e.password),
                     id = url_encode(&e.id),
                 ));
             }
@@ -4451,6 +4771,13 @@ impl InternalPagesRenderer {
       if (b1) b1.className = (m === 'master_password') ? 'btn btn-primary' : 'btn';
       if (b2) b2.className = (m === 'explicit_approval') ? 'btn btn-primary' : 'btn';
     }}
+    function sendVaultMsg(payload) {{
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ilpandaVault) {{
+        window.webkit.messageHandlers.ilpandaVault.postMessage(JSON.stringify(payload));
+        return true;
+      }}
+      return false;
+    }}
     function setupVault() {{
       const err = document.getElementById('setupErr');
       const p1 = (document.getElementById('spw1').value || '');
@@ -4463,11 +4790,21 @@ impl InternalPagesRenderer {
         if (err) {{ err.textContent = 'Le due password non coincidono.'; err.style.display = 'block'; }}
         return;
       }}
-      __pandaGo('panda://action/vault-setup?mode=' + encodeURIComponent(setupMode) + '&password=' + encodeURIComponent(p1));
+      if (sendVaultMsg({{ action: 'setup', mode: setupMode, password: p1 }})) {{
+        document.getElementById('spw1').value = '';
+        document.getElementById('spw2').value = '';
+      }} else {{
+        __pandaGo('panda://action/vault-setup?mode=' + encodeURIComponent(setupMode) + '&password=' + encodeURIComponent(p1));
+      }}
     }}
     function unlockVault() {{
-      const p = document.getElementById('mpw').value;
-      __pandaGo('panda://action/vault-unlock?password=' + encodeURIComponent(p));
+      const inp = document.getElementById('mpw');
+      const p = inp.value;
+      if (sendVaultMsg({{ action: 'unlock', password: p }})) {{
+        inp.value = '';
+      }} else {{
+        __pandaGo('panda://action/vault-unlock?password=' + encodeURIComponent(p));
+      }}
     }}
     function genPass() {{
       const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%&*-_';
@@ -4482,24 +4819,24 @@ impl InternalPagesRenderer {
       const row = btn.closest('.vault-row');
       const code = row ? row.querySelector('.v-pwd') : null;
       if (!code) return;
+      const id = code.getAttribute('data-id') || '';
       const shown = code.getAttribute('data-shown') === '1';
       if (shown) {{
         code.textContent = '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
         code.setAttribute('data-shown', '0');
         btn.textContent = 'Mostra';
       }} else {{
-        code.textContent = code.getAttribute('data-pwd') || '';
-        code.setAttribute('data-shown', '1');
+        sendVaultMsg({{ action: 'reveal', id: id }});
         btn.textContent = 'Nascondi';
+        code.setAttribute('data-shown', '1');
       }}
     }}
     function copyPwd(btn) {{
       const row = btn.closest('.vault-row');
       const code = row ? row.querySelector('.v-pwd') : null;
       if (!code) return;
-      const val = code.getAttribute('data-pwd') || '';
-      if (navigator.clipboard && navigator.clipboard.writeText) {{
-        navigator.clipboard.writeText(val);
+      const id = code.getAttribute('data-id') || '';
+      if (sendVaultMsg({{ action: 'copy', id: id }})) {{
         btn.textContent = 'Copiata!';
         setTimeout(() => btn.textContent = 'Copia', 1200);
       }}
@@ -4509,7 +4846,11 @@ impl InternalPagesRenderer {
       const u = document.getElementById('vusr').value.trim();
       const p = document.getElementById('vpwd').value;
       if (d && u && p) {{
-        __pandaGo('panda://action/vault-add?domain=' + encodeURIComponent(d) + '&user=' + encodeURIComponent(u) + '&pass=' + encodeURIComponent(p));
+        if (sendVaultMsg({{ action: 'add', domain: d, user: u, pass: p }})) {{
+          document.getElementById('vpwd').value = '';
+        }} else {{
+          __pandaGo('panda://action/vault-add?domain=' + encodeURIComponent(d) + '&user=' + encodeURIComponent(u) + '&pass=' + encodeURIComponent(p));
+        }}
       }}
     }}
     function filterVault() {{

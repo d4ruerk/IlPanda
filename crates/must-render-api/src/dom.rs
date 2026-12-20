@@ -3,7 +3,7 @@
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct NodeId {
     pub idx: u32,
-    pub gen: u32,
+    pub generation: u32,
 }
 
 #[repr(C)]

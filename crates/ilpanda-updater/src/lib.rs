@@ -48,9 +48,11 @@ impl PartialOrd for SemVer {
 impl SemVer {
     pub fn parse(s: &str) -> Option<Self> {
         let cleaned = s.trim().trim_start_matches('v');
-        let (core, has_pre) = match cleaned.split_once('-') {
+        // Strip SemVer build metadata (+...) before parsing core and pre-release (L-10)
+        let no_build = cleaned.split('+').next().unwrap_or(cleaned);
+        let (core, has_pre) = match no_build.split_once('-') {
             Some((c, pre)) => (c, !pre.trim().is_empty()),
-            None => (cleaned, false),
+            None => (no_build, false),
         };
         let parts: Vec<&str> = core.split('.').collect();
         if parts.len() != 3 {
@@ -112,6 +114,14 @@ impl PandaUpdater {
         };
 
         if latest_semver > current_semver {
+            let safe_release_url = if release
+                .html_url
+                .starts_with("https://github.com/d4ruerk/IlPanda/")
+            {
+                release.html_url.clone()
+            } else {
+                "https://github.com/d4ruerk/IlPanda/releases".to_string()
+            };
             let is_flatpak = Self::is_flatpak_environment();
             let instruction_message = if is_flatpak {
                 format!(
@@ -121,14 +131,14 @@ impl PandaUpdater {
             } else {
                 format!(
                     "🐼 Nuova versione {} disponibile per il download su GitHub: {}",
-                    release.tag_name, release.html_url
+                    release.tag_name, safe_release_url
                 )
             };
 
             UpdateStatus::UpdateAvailable {
                 current_version: self.current_version.clone(),
                 latest_version: release.tag_name.clone(),
-                release_url: release.html_url.clone(),
+                release_url: safe_release_url,
                 is_flatpak,
                 instruction_message,
             }

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
@@ -33,15 +34,33 @@ pub struct WebAppIcon {
 
 pub struct WebAppManager {
     webapps_dir: PathBuf,
+    /// Optional explicit directory where XDG `.desktop` launchers are written.
+    /// Defaults to `None` so tests / background operations never pollute the host menu (M-30).
+    desktop_output_dir: Option<PathBuf>,
 }
 
 impl WebAppManager {
+    /// Creates a manager confined strictly inside `webapps_dir` (never writes to `$HOME/.local/share/applications`).
     pub fn new(webapps_dir: PathBuf) -> Self {
         fs::create_dir_all(&webapps_dir).unwrap_or_default();
-        Self { webapps_dir }
+        Self {
+            webapps_dir,
+            desktop_output_dir: None,
+        }
     }
 
-    /// Universal WebApp Engine: Generates a synthetic PWA manifest for any given URL if manifest.json is absent
+    /// Creates a manager explicitly authorized by user GUI action to install `.desktop` launchers
+    /// into `desktop_dir` (e.g. XDG applications directory).
+    pub fn with_desktop_dir(webapps_dir: PathBuf, desktop_dir: PathBuf) -> Self {
+        fs::create_dir_all(&webapps_dir).unwrap_or_default();
+        Self {
+            webapps_dir,
+            desktop_output_dir: Some(desktop_dir),
+        }
+    }
+
+    /// Universal WebApp Engine: Generates a synthetic PWA manifest for any given URL if manifest.json is absent.
+    /// Includes scheme, host (IPv6-safe), and non-default port in the derived ID to avoid collisions (L-29).
     pub fn create_synthetic_manifest(
         url_str: &str,
         page_title: Option<&str>,
@@ -49,26 +68,50 @@ impl WebAppManager {
         isolation_mode: WebAppIsolationMode,
     ) -> anyhow::Result<WebAppManifest> {
         let parsed_url = Url::parse(url_str)?;
+        let scheme = parsed_url.scheme();
+        if scheme != "http" && scheme != "https" {
+            anyhow::bail!("WebApp start_url must use http:// or https://");
+        }
         let host = parsed_url.host_str().unwrap_or("webapp");
         let name = page_title
             .filter(|t| !t.trim().is_empty())
             .unwrap_or(host)
             .to_string();
 
+        let port_suffix = match parsed_url.port() {
+            Some(p) => format!("_{}", p),
+            None => String::new(),
+        };
+        let host_slug: String = host
+            .trim_matches(['[', ']'])
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let scope_port = match parsed_url.port() {
+            Some(p) => format!(":{}", p),
+            None => String::new(),
+        };
+
         let icon_src = detected_icon_url
             .map(|i| i.to_string())
-            .unwrap_or_else(|| format!("{}://{}/favicon.ico", parsed_url.scheme(), host));
+            .unwrap_or_else(|| format!("{}://{}{}/favicon.ico", scheme, host, scope_port));
 
         let app_id = format!(
-            "io.github.d4ruerk.IlPanda.webapp.{}",
-            host.replace('.', "_")
+            "io.github.d4ruerk.IlPanda.webapp.{}{}",
+            host_slug, port_suffix
         );
 
         Ok(WebAppManifest {
             id: app_id,
             name,
             start_url: url_str.to_string(),
-            scope: format!("{}://{}/", parsed_url.scheme(), host),
+            scope: format!("{}://{}{}/", scheme, host, scope_port),
             display: "standalone".to_string(),
             theme_color: Some("#2ecc71".to_string()),
             background_color: Some("#121214".to_string()),
@@ -98,7 +141,7 @@ impl WebAppManager {
         Ok(trimmed)
     }
 
-    /// Resolves standard XDG desktop entry location (isolated with IlPanda prefix so system apps cannot be shadowed)
+    /// Resolves standard XDG desktop entry location (isolated with IlPanda prefix so system apps cannot be shadowed).
     pub fn xdg_desktop_file(app_id: &str) -> Option<PathBuf> {
         let safe_id = Self::validate_app_id(app_id).ok()?;
         let base = std::env::var("XDG_DATA_HOME")
@@ -119,6 +162,15 @@ impl WebAppManager {
         Some(base.join("applications").join(fname))
     }
 
+    fn desktop_entry_path_in(&self, dir: &std::path::Path, safe_id: &str) -> PathBuf {
+        let fname = if safe_id.starts_with("io.github.d4ruerk.IlPanda.") {
+            format!("{}.desktop", safe_id)
+        } else {
+            format!("io.github.d4ruerk.IlPanda.webapp.{}.desktop", safe_id)
+        };
+        dir.join(fname)
+    }
+
     fn escape_desktop_arg(val: &str) -> String {
         val.replace('\\', "\\\\")
             .replace('"', "\\\"")
@@ -129,7 +181,8 @@ impl WebAppManager {
             .replace(['\n', '\r', '\0'], " ")
     }
 
-    /// Installs WebApp and registers it locally (including user XDG .desktop launcher when writable)
+    /// Installs or updates a WebApp inside `webapps_dir`.
+    /// Only writes a `.desktop` launcher into `desktop_output_dir` when explicitly configured by the GUI (M-25, M-30).
     pub fn install_webapp(&self, manifest: &WebAppManifest) -> anyhow::Result<PathBuf> {
         let safe_id = Self::validate_app_id(&manifest.id)?;
         if !matches!(
@@ -150,24 +203,24 @@ impl WebAppManager {
         let json_data = serde_json::to_string_pretty(manifest)?;
         fs::write(manifest_file, json_data)?;
 
-        // Generate Desktop entry (DynamicLauncher compatible)
         let desktop_entry = self.generate_desktop_entry(manifest);
         let desktop_file = app_dir.join(format!("{}.desktop", safe_id));
         fs::write(desktop_file, &desktop_entry)?;
 
-        if let Some(xdg_desktop) = Self::xdg_desktop_file(safe_id) {
-            if let Some(parent) = xdg_desktop.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if !xdg_desktop.exists() {
-                let _ = fs::write(xdg_desktop, &desktop_entry);
+        if let Some(ref out_dir) = self.desktop_output_dir {
+            let _ = fs::create_dir_all(out_dir);
+            let target_desktop = self.desktop_entry_path_in(out_dir, safe_id);
+            let tmp_desktop =
+                target_desktop.with_extension(format!("desktop.tmp.{}", std::process::id()));
+            if fs::write(&tmp_desktop, &desktop_entry).is_ok() {
+                let _ = fs::rename(&tmp_desktop, &target_desktop);
             }
         }
 
         Ok(app_dir)
     }
 
-    /// Generates standard FreeDesktop / Flatpak DynamicLauncher .desktop content
+    /// Generates standard FreeDesktop / Flatpak DynamicLauncher .desktop content.
     pub fn generate_desktop_entry(&self, manifest: &WebAppManifest) -> String {
         let safe_id = Self::validate_app_id(&manifest.id).unwrap_or("webapp");
         let container_flag = match &manifest.isolation_mode {
@@ -182,8 +235,10 @@ impl WebAppManager {
         };
         let escaped_url = Self::escape_desktop_arg(&manifest.start_url);
         let escaped_name = Self::escape_desktop_arg(&manifest.name);
-        let exec_bin = if std::path::Path::new("/.flatpak-info").exists() {
-            "flatpak run io.github.d4ruerk.IlPanda"
+        let is_flatpak = std::env::var_os("FLATPAK_ID").is_some()
+            || std::path::Path::new("/.flatpak-info").exists();
+        let exec_bin = if is_flatpak {
+            "flatpak run --command=ilpanda io.github.d4ruerk.IlPanda"
         } else {
             "ilpanda"
         };
@@ -193,7 +248,7 @@ impl WebAppManager {
             Version=1.0\n\
             Type=Application\n\
             Name={}\n\
-            Comment=IlPanda WebApp\n\
+            Comment=WebApp installata tramite IlPanda Browser\n\
             Exec={} --app=\"{}\" --app-name=\"{}\"{}\n\
             Icon=io.github.d4ruerk.IlPanda\n\
             Terminal=false\n\
@@ -236,10 +291,11 @@ impl WebAppManager {
             }
             fs::remove_dir_all(&app_canon)?;
         }
-        if let Some(xdg_desktop) = Self::xdg_desktop_file(safe_id) {
-            if let Ok(meta) = fs::symlink_metadata(&xdg_desktop) {
+        if let Some(ref out_dir) = self.desktop_output_dir {
+            let target_desktop = self.desktop_entry_path_in(out_dir, safe_id);
+            if let Ok(meta) = fs::symlink_metadata(&target_desktop) {
                 if !meta.file_type().is_symlink() {
-                    let _ = fs::remove_file(xdg_desktop);
+                    let _ = fs::remove_file(target_desktop);
                 }
             }
         }

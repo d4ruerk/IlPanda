@@ -14,12 +14,15 @@ pub const KEY_LEN: usize = 32;
 pub const NONCE_LEN: usize = 12;
 pub const POLY1305_TAG_LEN: usize = 16;
 
+pub const PBKDF2_MIN_ITERATIONS: u32 = 10_000;
+pub const PBKDF2_MAX_ITERATIONS: u32 = 1_200_000;
 #[cfg(not(debug_assertions))]
 pub const PBKDF2_DEFAULT_ITERATIONS: u32 = 600_000;
 #[cfg(debug_assertions)]
 pub const PBKDF2_DEFAULT_ITERATIONS: u32 = 25_000;
 
 pub const VAULT_V2_MAGIC: &[u8; 5] = b"MVLT2";
+pub const VAULT_V3_MAGIC: &[u8; 5] = b"MVLT3";
 
 /// Secure memory key container that automatically zeroizes its contents when dropped
 pub struct SecureKey {
@@ -40,17 +43,54 @@ impl SecureKey {
         Self::derive_with_iterations(passphrase, salt, PBKDF2_DEFAULT_ITERATIONS)
     }
 
-    /// Derive a 256-bit key using RFC 2898 PBKDF2-HMAC-SHA256 with explicit iteration count
+    /// Derive a 256-bit key using RFC 2898 PBKDF2-HMAC-SHA256 with precomputed HMAC pad states (M-15).
     pub fn derive_with_iterations(passphrase: &str, salt: &[u8], iterations: u32) -> Self {
         let iters = iterations.max(1);
-        let mut u = hmac_sha256_block1(passphrase.as_bytes(), salt);
+        let key_bytes = passphrase.as_bytes();
+        let mut key_block = [0u8; 64];
+        if key_bytes.len() > 64 {
+            let digest = Sha256::digest(key_bytes);
+            key_block[..32].copy_from_slice(&digest);
+        } else {
+            key_block[..key_bytes.len()].copy_from_slice(key_bytes);
+        }
+        let mut ipad = [0x36u8; 64];
+        let mut opad = [0x5cu8; 64];
+        for i in 0..64 {
+            ipad[i] ^= key_block[i];
+            opad[i] ^= key_block[i];
+        }
+        let mut inner_base = Sha256::new();
+        inner_base.update(ipad);
+        let mut outer_base = Sha256::new();
+        outer_base.update(opad);
+        key_block.zeroize();
+        ipad.zeroize();
+        opad.zeroize();
+
+        let mut inner = inner_base.clone();
+        inner.update(salt);
+        inner.update(1u32.to_be_bytes());
+        let inner_hash = inner.finalize();
+
+        let mut outer = outer_base.clone();
+        outer.update(inner_hash);
+        let mut u = [0u8; 32];
+        u.copy_from_slice(&outer.finalize());
         let mut t = u;
+
         for _ in 1..iters {
-            u = hmac_sha256(passphrase.as_bytes(), &u);
+            let mut inner_i = inner_base.clone();
+            inner_i.update(u);
+            let ih = inner_i.finalize();
+            let mut outer_i = outer_base.clone();
+            outer_i.update(ih);
+            u.copy_from_slice(&outer_i.finalize());
             for (ti, ui) in t.iter_mut().zip(u.iter()) {
                 *ti ^= *ui;
             }
         }
+        u.zeroize();
         Self { bytes: t }
     }
 }
@@ -115,13 +155,6 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     out.copy_from_slice(&outer.finalize());
     key_block.zeroize();
     out
-}
-
-fn hmac_sha256_block1(key: &[u8], salt: &[u8]) -> [u8; 32] {
-    let mut msg = Vec::with_capacity(salt.len() + 4);
-    msg.extend_from_slice(salt);
-    msg.extend_from_slice(&1u32.to_be_bytes());
-    hmac_sha256(key, &msg)
 }
 
 // ============================================================================
@@ -190,6 +223,10 @@ fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
 }
 
 fn chacha20_xor(key: &[u8; 32], initial_counter: u32, nonce: &[u8; 12], input: &[u8]) -> Vec<u8> {
+    assert!(
+        (input.len() as u64) <= (u32::MAX as u64 - initial_counter as u64) * 64,
+        "ChaCha20 counter overflow (L-02)"
+    );
     let mut output = Vec::with_capacity(input.len());
     let mut counter = initial_counter;
     for chunk in input.chunks(64) {
@@ -197,7 +234,9 @@ fn chacha20_xor(key: &[u8; 32], initial_counter: u32, nonce: &[u8; 12], input: &
         for (b, k) in chunk.iter().zip(block.iter()) {
             output.push(b ^ k);
         }
-        counter = counter.wrapping_add(1);
+        counter = counter
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("ChaCha20 block counter overflow"));
     }
     output
 }
@@ -466,61 +505,96 @@ pub fn decrypt_profile_data(
     decrypt_aead(key, ciphertext_with_tag, nonce, b"ilpanda-must-v1")
 }
 
-/// Encrypt vault payload using versioned v2 envelope:
-/// `MVLT2 (5B) || iterations BE (4B) || salt (16B) || nonce (12B) || ciphertext || Poly1305 tag (16B)`
-/// with AAD bound to `ilpanda-vault-v2:<profile_id>`.
+/// Seals a vault payload using an already-derived key and explicit per-profile `(salt, iterations)`.
+/// Uses `MVLT3` envelope where the entire header (`MVLT3 || iters || salt || nonce`) is authenticated in AAD (M-16).
+pub fn seal_vault_v2_with_key(
+    key: &SecureKey,
+    profile_id: &str,
+    salt: &[u8; 16],
+    iterations: u32,
+    plaintext: &[u8],
+) -> anyhow::Result<Vec<u8>> {
+    let iters = iterations.clamp(PBKDF2_MIN_ITERATIONS, PBKDF2_MAX_ITERATIONS);
+    let mut nonce = [0u8; NONCE_LEN];
+    try_generate_random_bytes(&mut nonce).map_err(|e| anyhow::anyhow!(e))?;
+
+    let mut header = Vec::with_capacity(5 + 4 + 16 + NONCE_LEN);
+    header.extend_from_slice(VAULT_V3_MAGIC);
+    header.extend_from_slice(&iters.to_be_bytes());
+    header.extend_from_slice(salt);
+    header.extend_from_slice(&nonce);
+
+    let mut aad = format!("ilpanda-vault-v3:{}:", profile_id).into_bytes();
+    aad.extend_from_slice(&header);
+    let ct = encrypt_aead(key, plaintext, &nonce, &aad);
+
+    header.extend_from_slice(&ct);
+    Ok(header)
+}
+
+/// Opens a `MVLT3` (authenticated header) or legacy `MVLT2` vault payload and returns
+/// `(plaintext, derived_key, salt, iterations)` so subsequent saves reuse the exact same KDF parameters (H-02).
+pub fn open_vault_v2_returning_key(
+    passphrase: &str,
+    profile_id: &str,
+    blob: &[u8],
+) -> anyhow::Result<(Vec<u8>, SecureKey, [u8; 16], u32)> {
+    let header_len = 5 + 4 + 16 + NONCE_LEN;
+    if blob.len() < header_len + POLY1305_TAG_LEN {
+        anyhow::bail!("Vault blob truncated");
+    }
+    let magic = &blob[..5];
+    let is_v3 = magic == VAULT_V3_MAGIC;
+    let is_v2 = magic == VAULT_V2_MAGIC;
+    if !is_v3 && !is_v2 {
+        anyhow::bail!("Invalid vault magic header");
+    }
+    let mut iter_bytes = [0u8; 4];
+    iter_bytes.copy_from_slice(&blob[5..9]);
+    let iters = u32::from_be_bytes(iter_bytes);
+    if !(PBKDF2_MIN_ITERATIONS..=PBKDF2_MAX_ITERATIONS).contains(&iters) {
+        anyhow::bail!("Out-of-range PBKDF2 iteration count in vault header");
+    }
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&blob[9..25]);
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce.copy_from_slice(&blob[25..37]);
+    let ct = &blob[37..];
+
+    let key = SecureKey::derive_with_iterations(passphrase, &salt, iters);
+    let aad = if is_v3 {
+        let mut v = format!("ilpanda-vault-v3:{}:", profile_id).into_bytes();
+        v.extend_from_slice(&blob[..header_len]);
+        v
+    } else {
+        format!("ilpanda-vault-v2:{}", profile_id).into_bytes()
+    };
+    let pt = decrypt_aead(&key, ct, &nonce, &aad)?;
+    Ok((pt, key, salt, iters))
+}
+
+/// Encrypt vault payload using versioned v3 envelope (authenticated header).
 pub fn encrypt_vault_v2(
     passphrase: &str,
     profile_id: &str,
     plaintext: &[u8],
     iterations: u32,
 ) -> anyhow::Result<Vec<u8>> {
-    let iters = iterations.max(10_000);
+    let iters = iterations.clamp(PBKDF2_MIN_ITERATIONS, PBKDF2_MAX_ITERATIONS);
     let mut salt = [0u8; 16];
     try_generate_random_bytes(&mut salt).map_err(|e| anyhow::anyhow!(e))?;
-    let mut nonce = [0u8; NONCE_LEN];
-    try_generate_random_bytes(&mut nonce).map_err(|e| anyhow::anyhow!(e))?;
-
     let key = SecureKey::derive_with_iterations(passphrase, &salt, iters);
-    let aad = format!("ilpanda-vault-v2:{}", profile_id);
-    let ct = encrypt_aead(&key, plaintext, &nonce, aad.as_bytes());
-
-    let mut out = Vec::with_capacity(5 + 4 + 16 + NONCE_LEN + ct.len());
-    out.extend_from_slice(VAULT_V2_MAGIC);
-    out.extend_from_slice(&iters.to_be_bytes());
-    out.extend_from_slice(&salt);
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&ct);
-    Ok(out)
+    seal_vault_v2_with_key(&key, profile_id, &salt, iters, plaintext)
 }
 
-/// Decrypt a v2 vault payload encrypted by [`encrypt_vault_v2`].
+/// Decrypt a v2/v3 vault payload encrypted by [`encrypt_vault_v2`].
 pub fn decrypt_vault_v2(
     passphrase: &str,
     profile_id: &str,
     blob: &[u8],
 ) -> anyhow::Result<Vec<u8>> {
-    let header_len = 5 + 4 + 16 + NONCE_LEN;
-    if blob.len() < header_len + POLY1305_TAG_LEN {
-        anyhow::bail!("Vault v2 blob truncated");
-    }
-    if &blob[..5] != VAULT_V2_MAGIC {
-        anyhow::bail!("Invalid vault v2 magic header");
-    }
-    let mut iter_bytes = [0u8; 4];
-    iter_bytes.copy_from_slice(&blob[5..9]);
-    let iters = u32::from_be_bytes(iter_bytes);
-    if !(10_000..=5_000_000).contains(&iters) {
-        anyhow::bail!("Out-of-range PBKDF2 iteration count in vault header");
-    }
-    let salt = &blob[9..25];
-    let mut nonce = [0u8; NONCE_LEN];
-    nonce.copy_from_slice(&blob[25..37]);
-    let ct = &blob[37..];
-
-    let key = SecureKey::derive_with_iterations(passphrase, salt, iters);
-    let aad = format!("ilpanda-vault-v2:{}", profile_id);
-    decrypt_aead(&key, ct, &nonce, aad.as_bytes())
+    let (pt, _key, _salt, _iters) = open_vault_v2_returning_key(passphrase, profile_id, blob)?;
+    Ok(pt)
 }
 
 #[cfg(test)]

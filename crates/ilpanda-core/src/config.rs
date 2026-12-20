@@ -159,19 +159,36 @@ impl Default for GeneralConfig {
         };
         #[cfg(target_os = "macos")]
         let dl = {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "~".to_string());
-            format!("{}/Downloads", home)
+            std::env::var("HOME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|home| format!("{}/Downloads", home))
+                .unwrap_or_else(|| {
+                    std::env::temp_dir()
+                        .join("IlPanda-Downloads")
+                        .to_string_lossy()
+                        .to_string()
+                })
         };
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let dl = std::env::var("XDG_DOWNLOAD_DIR").unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "~".to_string());
-            let scaricati = format!("{}/Scaricati", home);
-            if std::path::Path::new(&scaricati).exists() {
-                scaricati
-            } else {
-                format!("{}/Downloads", home)
-            }
-        });
+        let dl = std::env::var("XDG_DOWNLOAD_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if let Some(home) = std::env::var("HOME").ok().filter(|s| !s.trim().is_empty()) {
+                    let scaricati = format!("{}/Scaricati", home);
+                    if std::path::Path::new(&scaricati).exists() {
+                        scaricati
+                    } else {
+                        format!("{}/Downloads", home)
+                    }
+                } else {
+                    std::env::temp_dir()
+                        .join("IlPanda-Downloads")
+                        .to_string_lossy()
+                        .to_string()
+                }
+            });
         Self {
             startup_behavior: StartupBehavior::NewTab,
             homepage_url: "panda://newtab".to_string(),
@@ -285,7 +302,7 @@ impl Default for PrivacyConfig {
             adblock_enabled: true,
             must_shield_enabled: true,
             must_shield_auto_update: true,
-            must_shield_version: "1.1.2".to_string(),
+            must_shield_version: env!("CARGO_PKG_VERSION").to_string(),
             tab_suspension_enabled: true,
             tab_suspension_timeout_minutes: 15,
             https_only_mode: true,
@@ -379,6 +396,167 @@ impl Default for VaultConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MediaConfig {
+    pub speed_min: f32,
+    pub speed_max: f32,
+    pub speed_remember_per_site: bool,
+    pub volume_boost_max: u16,
+    pub subtitles_enabled: bool,
+    pub subtitles_language: String,
+    pub subtitles_engine: String,
+    pub download_enabled: bool,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            speed_min: 0.25,
+            speed_max: 5.0,
+            speed_remember_per_site: true,
+            volume_boost_max: 500,
+            subtitles_enabled: true,
+            subtitles_language: "auto".to_string(),
+            subtitles_engine: "local".to_string(),
+            download_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ContextMenuConfig {
+    pub smart_unblock_enabled: bool,
+    pub trigger_click_count: u8,
+    pub allowed_origins: Vec<String>,
+}
+
+impl Default for ContextMenuConfig {
+    fn default() -> Self {
+        Self {
+            smart_unblock_enabled: true,
+            trigger_click_count: 3,
+            allowed_origins: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DownloadsConfig {
+    pub always_ask_location: bool,
+    pub default_dir: String,
+    pub video_dir: String,
+    pub music_dir: String,
+    pub images_dir: String,
+    pub files_dir: String,
+    pub auto_resume: bool,
+    pub checkpoint_interval_secs: u64,
+    pub require_manual_approval_p2p: bool,
+}
+
+impl Default for DownloadsConfig {
+    fn default() -> Self {
+        Self {
+            always_ask_location: true,
+            default_dir: GeneralConfig::default().download_dir,
+            video_dir: String::new(),
+            music_dir: String::new(),
+            images_dir: String::new(),
+            files_dir: String::new(),
+            auto_resume: true,
+            checkpoint_interval_secs: 2,
+            require_manual_approval_p2p: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WallpaperRotation {
+    EveryNewTab,
+    #[default]
+    Daily,
+    Weekly,
+    Static,
+}
+
+impl WallpaperRotation {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::EveryNewTab => "every_new_tab",
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+            Self::Static => "static",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "every_new_tab" | "newtab" => Self::EveryNewTab,
+            "weekly" | "week" => Self::Weekly,
+            "static" | "fixed" => Self::Static,
+            _ => Self::Daily,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NewTabConfig {
+    pub grid_columns: u8,
+    pub grid_max_rows: u8,
+    pub wallpaper_enabled: bool,
+    pub wallpaper_rotation: WallpaperRotation,
+    pub wallpaper_show_credits: bool,
+    pub wallpaper_click_opens_source: bool,
+    pub wallpaper_free_sources_only: bool,
+}
+
+impl Default for NewTabConfig {
+    fn default() -> Self {
+        Self {
+            grid_columns: 6,
+            grid_max_rows: 4,
+            wallpaper_enabled: true,
+            wallpaper_rotation: WallpaperRotation::Daily,
+            wallpaper_show_credits: true,
+            wallpaper_click_opens_source: true,
+            wallpaper_free_sources_only: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct OnboardingConfig {
+    pub completed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AudioConfig {
+    pub ui_sounds_enabled: bool,
+    pub ui_sounds_volume: f32,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            ui_sounds_enabled: true,
+            ui_sounds_volume: 0.6,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct DiscordConfig {
+    pub rich_presence_enabled: bool,
+    pub share_active_domain: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct MasterConfig {
@@ -387,6 +565,13 @@ pub struct MasterConfig {
     pub search: SearchConfig,
     pub privacy: PrivacyConfig,
     pub performance: PerformanceConfig,
+    pub media: MediaConfig,
+    pub context_menu: ContextMenuConfig,
+    pub downloads: DownloadsConfig,
+    pub new_tab: NewTabConfig,
+    pub onboarding: OnboardingConfig,
+    pub audio: AudioConfig,
+    pub discord: DiscordConfig,
     pub profiles: ProfileConfig,
     pub vault: VaultConfig,
 }
@@ -456,26 +641,44 @@ impl MasterConfig {
 
     /// Apply a key/value setting update from the Settings UI (`panda://action/set`).
     pub fn apply_setting(&mut self, key: &str, val: &str) -> bool {
-        let parse_bool = |v: &str| {
-            matches!(
-                v.trim().to_lowercase().as_str(),
-                "true" | "1" | "on" | "yes"
-            )
+        let parse_bool_strict = |v: &str| -> Option<bool> {
+            match v.trim().to_lowercase().as_str() {
+                "true" | "1" | "on" | "yes" => Some(true),
+                "false" | "0" | "off" | "no" => Some(false),
+                _ => None,
+            }
         };
+        let is_safe_nav_url = |raw: &str| -> bool {
+            let t = raw.trim();
+            t.starts_with("https://")
+                || t.starts_with("http://")
+                || (t.starts_with("panda://") && !t.starts_with("panda://action/"))
+        };
+        macro_rules! set_bool {
+            ($field:expr) => {
+                if let Some(b) = parse_bool_strict(val) {
+                    $field = b;
+                    true
+                } else {
+                    false
+                }
+            };
+        }
+        let parse_bool = |v: &str| parse_bool_strict(v).unwrap_or(false);
         match key {
             "general.startup" => {
-                self.general.startup_behavior = match val {
+                self.general.startup_behavior = match val.trim() {
                     "restore" => StartupBehavior::RestoreSession,
                     "newtab" => StartupBehavior::NewTab,
-                    other if other.starts_with("http") || other.starts_with("panda://") => {
+                    other if is_safe_nav_url(other) => {
                         StartupBehavior::CustomUrl(other.to_string())
                     }
-                    _ => StartupBehavior::NewTab,
+                    _ => return false,
                 };
                 true
             }
             "general.homepage" => {
-                if !val.trim().is_empty() {
+                if is_safe_nav_url(val) {
                     self.general.homepage_url = val.trim().to_string();
                     true
                 } else {
@@ -491,22 +694,10 @@ impl MasterConfig {
                     false
                 }
             }
-            "general.ask_before_download" => {
-                self.general.ask_before_download = parse_bool(val);
-                true
-            }
-            "general.bookmarks_bar" => {
-                self.general.bookmarks_bar_visible = parse_bool(val);
-                true
-            }
-            "general.show_profile_picker" => {
-                self.general.show_profile_picker_on_startup = parse_bool(val);
-                true
-            }
-            "general.news_enabled" => {
-                self.general.news_enabled = parse_bool(val);
-                true
-            }
+            "general.ask_before_download" => set_bool!(self.general.ask_before_download),
+            "general.bookmarks_bar" => set_bool!(self.general.bookmarks_bar_visible),
+            "general.show_profile_picker" => set_bool!(self.general.show_profile_picker_on_startup),
+            "general.news_enabled" => set_bool!(self.general.news_enabled),
             "general.news_category" => {
                 let clean = val.trim().to_lowercase();
                 if matches!(
@@ -585,10 +776,7 @@ impl MasterConfig {
                     true
                 }
                 hex if hex.starts_with('#') => false,
-                _ => {
-                    self.appearance.theme_mode = ThemeMode::Adaptive;
-                    true
-                }
+                _ => false,
             },
             "appearance.custom_color" => {
                 let trimmed = val.trim();
@@ -780,6 +968,151 @@ impl MasterConfig {
                 self.performance.disable_page_cache = parse_bool(val);
                 true
             }
+            "media.speed_max" => {
+                if let Ok(v) = val.trim().parse::<f32>() {
+                    self.media.speed_max = v.clamp(1.0, 5.0);
+                    true
+                } else {
+                    false
+                }
+            }
+            "media.speed_remember_per_site" => set_bool!(self.media.speed_remember_per_site),
+            "media.volume_boost_max" => {
+                if let Ok(v) = val.trim().parse::<u16>() {
+                    self.media.volume_boost_max = v.clamp(100, 500);
+                    true
+                } else {
+                    false
+                }
+            }
+            "media.subtitles_enabled" => set_bool!(self.media.subtitles_enabled),
+            "media.subtitles_language" => {
+                let clean = val.trim().to_lowercase();
+                if matches!(
+                    clean.as_str(),
+                    "auto" | "off" | "it" | "en" | "es" | "fr" | "de" | "pt"
+                ) {
+                    self.media.subtitles_language = clean;
+                    true
+                } else {
+                    false
+                }
+            }
+            "media.download_enabled" => set_bool!(self.media.download_enabled),
+            "context_menu.smart_unblock_enabled" => {
+                set_bool!(self.context_menu.smart_unblock_enabled)
+            }
+            "context_menu.trigger_click_count" => {
+                if let Ok(n) = val.trim().parse::<u8>() {
+                    self.context_menu.trigger_click_count = n.clamp(1, 10);
+                    true
+                } else {
+                    false
+                }
+            }
+            "downloads.always_ask_location" => set_bool!(self.downloads.always_ask_location),
+            "downloads.default_dir" => {
+                let t = val.trim();
+                if !t.is_empty() && !t.contains('\0') {
+                    self.downloads.default_dir = t.to_string();
+                    self.general.download_dir = t.to_string();
+                    true
+                } else {
+                    false
+                }
+            }
+            "downloads.video_dir" => {
+                let t = val.trim();
+                if !t.contains('\0') {
+                    self.downloads.video_dir = t.to_string();
+                    true
+                } else {
+                    false
+                }
+            }
+            "downloads.music_dir" => {
+                let t = val.trim();
+                if !t.contains('\0') {
+                    self.downloads.music_dir = t.to_string();
+                    true
+                } else {
+                    false
+                }
+            }
+            "downloads.images_dir" => {
+                let t = val.trim();
+                if !t.contains('\0') {
+                    self.downloads.images_dir = t.to_string();
+                    true
+                } else {
+                    false
+                }
+            }
+            "downloads.files_dir" => {
+                let t = val.trim();
+                if !t.contains('\0') {
+                    self.downloads.files_dir = t.to_string();
+                    true
+                } else {
+                    false
+                }
+            }
+            "downloads.auto_resume" => set_bool!(self.downloads.auto_resume),
+            "downloads.checkpoint_interval_secs" => {
+                if let Ok(n) = val.trim().parse::<u64>() {
+                    self.downloads.checkpoint_interval_secs = n.clamp(1, 60);
+                    true
+                } else {
+                    false
+                }
+            }
+            "downloads.require_manual_approval_p2p" => {
+                set_bool!(self.downloads.require_manual_approval_p2p)
+            }
+            "new_tab.grid_columns" => {
+                if let Ok(n) = val.trim().parse::<u8>() {
+                    self.new_tab.grid_columns = n.clamp(4, 8);
+                    true
+                } else {
+                    false
+                }
+            }
+            "new_tab.grid_max_rows" => {
+                if let Ok(n) = val.trim().parse::<u8>() {
+                    self.new_tab.grid_max_rows = n.clamp(1, 6);
+                    true
+                } else {
+                    false
+                }
+            }
+            "new_tab.wallpaper_enabled" => set_bool!(self.new_tab.wallpaper_enabled),
+            "new_tab.wallpaper_rotation" => {
+                self.new_tab.wallpaper_rotation = WallpaperRotation::from_key(val);
+                true
+            }
+            "new_tab.wallpaper_show_credits" => set_bool!(self.new_tab.wallpaper_show_credits),
+            "new_tab.wallpaper_click_opens_source" => {
+                set_bool!(self.new_tab.wallpaper_click_opens_source)
+            }
+            "new_tab.wallpaper_free_sources_only" => {
+                set_bool!(self.new_tab.wallpaper_free_sources_only)
+            }
+            "onboarding.completed" => set_bool!(self.onboarding.completed),
+            "audio.ui_sounds_enabled" => set_bool!(self.audio.ui_sounds_enabled),
+            "audio.ui_sounds_volume" => {
+                if let Ok(v) = val.trim().parse::<f32>() {
+                    if v.is_finite() {
+                        self.audio.ui_sounds_volume = v.clamp(0.0, 1.0);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            "discord.rich_presence_enabled" => set_bool!(self.discord.rich_presence_enabled),
+            "discord.share_active_domain" => set_bool!(self.discord.share_active_domain),
             _ => false,
         }
     }

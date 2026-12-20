@@ -566,7 +566,7 @@ impl Default for MustNetworkPipeline {
 impl MustNetworkPipeline {
     pub fn new() -> Self {
         Self {
-            shield: MustShieldEngine::new("1.1.0"),
+            shield: MustShieldEngine::new(env!("CARGO_PKG_VERSION")),
             stats: MustPipelineStats::default(),
         }
     }
@@ -766,22 +766,31 @@ fn host_matches_domain_set(host: &str, set: &HashSet<String>) -> bool {
 }
 
 #[inline]
-fn is_tracking_param(k: &str) -> bool {
-    k.len() >= 2
-        && (k.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("utm_"))
-            || k.eq_ignore_ascii_case("fbclid")
-            || k.eq_ignore_ascii_case("gclid")
-            || k.eq_ignore_ascii_case("msclkid")
-            || k.eq_ignore_ascii_case("mc_eid")
-            || k.eq_ignore_ascii_case("igshid")
-            || k.eq_ignore_ascii_case("si")
-            || k.eq_ignore_ascii_case("spm")
-            || k.eq_ignore_ascii_case("yclid")
-            || k.eq_ignore_ascii_case("_hsenc")
-            || k.eq_ignore_ascii_case("scm")
-            || k.eq_ignore_ascii_case("pvid")
-            || k.eq_ignore_ascii_case("algo_pvid")
-            || k.eq_ignore_ascii_case("algo_exp_id"))
+fn is_tracking_param_for_host(host: &str, k: &str) -> bool {
+    if k.len() < 2 {
+        return false;
+    }
+    // L-24: `si` is only a tracking share param on YouTube/Spotify; avoid breaking generic `?si=` params.
+    if k.eq_ignore_ascii_case("si") {
+        let hl = host.trim_end_matches('.').to_ascii_lowercase();
+        return hl == "youtu.be"
+            || hl == "youtube.com"
+            || hl.ends_with(".youtube.com")
+            || hl == "open.spotify.com";
+    }
+    k.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("utm_"))
+        || k.eq_ignore_ascii_case("fbclid")
+        || k.eq_ignore_ascii_case("gclid")
+        || k.eq_ignore_ascii_case("msclkid")
+        || k.eq_ignore_ascii_case("mc_eid")
+        || k.eq_ignore_ascii_case("igshid")
+        || k.eq_ignore_ascii_case("spm")
+        || k.eq_ignore_ascii_case("yclid")
+        || k.eq_ignore_ascii_case("_hsenc")
+        || k.eq_ignore_ascii_case("scm")
+        || k.eq_ignore_ascii_case("pvid")
+        || k.eq_ignore_ascii_case("algo_pvid")
+        || k.eq_ignore_ascii_case("algo_exp_id")
 }
 
 /// Core Must Architecture Engine
@@ -803,7 +812,7 @@ impl Default for MustEngine {
 
 impl MustEngine {
     pub const ARCHITECTURE_NAME: &'static str = "Must";
-    pub const ARCHITECTURE_VERSION: &'static str = "1.1.0";
+    pub const ARCHITECTURE_VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     pub fn new() -> Self {
         let mut policies = HashSet::new();
@@ -838,7 +847,7 @@ impl MustEngine {
             scheduler: MustProcessScheduler::new(),
             pipeline: MustNetworkPipeline::new(),
             preloader: MustSpeculativePreloader::new(),
-            shield: MustShieldEngine::new("1.1.0"),
+            shield: MustShieldEngine::new(env!("CARGO_PKG_VERSION")),
         }
     }
 
@@ -918,7 +927,10 @@ impl MustEngine {
             return input_url.to_string();
         }
         if let Ok(mut parsed) = Url::parse(input_url) {
-            let has_tracker = parsed.query_pairs().any(|(k, _)| is_tracking_param(&k));
+            let host = parsed.host_str().unwrap_or("").to_string();
+            let has_tracker = parsed
+                .query_pairs()
+                .any(|(k, _)| is_tracking_param_for_host(&host, &k));
             if !has_tracker {
                 return input_url.to_string();
             }
@@ -932,7 +944,7 @@ impl MustEngine {
                 let decoded_key: String = url::form_urlencoded::parse(raw_key.as_bytes())
                     .map(|(k, _)| k.into_owned())
                     .collect();
-                if !is_tracking_param(&decoded_key) {
+                if !is_tracking_param_for_host(&host, &decoded_key) {
                     kept_segments.push(seg.to_string());
                 }
             }
@@ -1160,19 +1172,577 @@ impl MustEngine {
     return true;
   };
 
-  window.__mustMediaControl = function(cmd) {
+  window.__mustMediaControl = function(rawCmd) {
+    var cmd = String(rawCmd || '').toLowerCase();
     var v = findVideo();
     if (!v) return false;
     if (cmd === 'playpause') { if (v.paused) v.play(); else v.pause(); }
     else if (cmd === 'play') { v.play(); }
     else if (cmd === 'pause') { v.pause(); }
     else if (cmd === 'next') { v.currentTime = Math.min(v.duration || (v.currentTime + 10), v.currentTime + 10); }
-    else if (cmd === 'prev') { v.currentTime = Math.max(0, v.currentTime - 10); }
+    else if (cmd === 'prev' || cmd === 'previous') { v.currentTime = Math.max(0, v.currentTime - 10); }
     else if (cmd === 'mute') { v.muted = !v.muted; }
     else if (cmd === 'pip') { window.__mustTogglePiP(); }
     return true;
   };
 })();"##
+    }
+
+    /// Advanced isolated-world HTML5 Video Player Controller (§10):
+    /// - Closed Shadow DOM overlay (zero `window.__must*` globals exposed to page scripts)
+    /// - Playback speed `0.25x..=5.0x` with `preservesPitch = true`, quick presets, fine slider & loop guard
+    /// - Volume `0%..=500%` using lazy Web Audio `GainNode` + `DynamicsCompressorNode` limiter above 100%
+    ///   with CORS safety check and automatic reset to 100% per video source
+    /// - Direct `http(s)` video download trigger via isolated `ilpandaMedia` script message handler
+    /// - Local/Zero-Cloud subtitles & `"CC"` quick language selector (native `<track>` priority,
+    ///   local offline dictionary cue translation via sanitized `VTTCue`, or local `.vtt`/`.srt` file upload)
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_advanced_video_player_script(
+        speed_min: f32,
+        speed_max: f32,
+        remember_speed_per_site: bool,
+        volume_boost_max: u16,
+        subtitles_enabled: bool,
+        preferred_sub_lang: &str,
+        download_enabled: bool,
+        packs_json: &str,
+    ) -> String {
+        let s_min = speed_min.clamp(0.25, 1.0);
+        let s_max = speed_max.clamp(1.0, 5.0);
+        let v_max = volume_boost_max.clamp(100, 500);
+        let pref_lang_json =
+            serde_json::to_string(preferred_sub_lang).unwrap_or_else(|_| "\"auto\"".to_string());
+        let remember_flag = if remember_speed_per_site {
+            "true"
+        } else {
+            "false"
+        };
+        let subs_flag = if subtitles_enabled { "true" } else { "false" };
+        let dl_flag = if download_enabled { "true" } else { "false" };
+        let safe_packs = if packs_json.trim().is_empty() {
+            "{}"
+        } else {
+            packs_json
+        };
+
+        format!(
+            r##"(function() {{
+  "use strict";
+  const CFG = {{
+    speedMin: {s_min},
+    speedMax: {s_max},
+    rememberPerSite: {remember_flag},
+    volMax: {v_max},
+    subsEnabled: {subs_flag},
+    prefLang: {pref_lang_json},
+    dlEnabled: {dl_flag}
+  }};
+  const PACKS = {safe_packs};
+  const LANG_NAMES = {{
+    off: "Off",
+    auto: "Auto",
+    it: "Italiano",
+    en: "Inglese",
+    es: "Spagnolo",
+    fr: "Francese",
+    de: "Tedesco",
+    pt: "Portoghese"
+  }};
+  const attached = new WeakMap();
+  const audioNodes = new WeakMap();
+  const SITE_KEY = "__ilpanda_vp_rate_" + location.origin;
+  let globalSpeed = 1.0;
+  try {{
+    if (CFG.rememberPerSite) {{
+      const saved = parseFloat(sessionStorage.getItem(SITE_KEY) || "1");
+      if (isFinite(saved) && saved >= CFG.speedMin && saved <= CFG.speedMax) globalSpeed = saved;
+    }}
+  }} catch (_) {{}}
+
+  function normalizeLang(raw) {{
+    if (!raw) return "en";
+    if (raw === "auto") return (navigator.language || "it").toLowerCase().slice(0, 2);
+    return String(raw).toLowerCase().slice(0, 2);
+  }}
+
+  function compileDict(srcLang) {{
+    const dict = PACKS[srcLang] || PACKS.en || {{}};
+    const keys = Object.keys(dict).sort((a, b) => b.length - a.length);
+    return keys.map(k => ({{
+      re: new RegExp("\\b" + k.replace(/[.*+?^${{}}()|[\]\\]/g, "\\$&") + "\\b", "gi"),
+      rep: dict[k]
+    }}));
+  }}
+
+  function translateText(text, compiled) {{
+    if (!text || !compiled.length) return text;
+    let out = String(text);
+    for (let i = 0; i < compiled.length; i++) {{
+      out = out.replace(compiled[i].re, compiled[i].rep);
+    }}
+    return out;
+  }}
+
+  function isCorsSafeForAudio(video) {{
+    try {{
+      const src = video.currentSrc || video.src || "";
+      if (!src || src.startsWith("blob:") || src.startsWith("data:")) return true;
+      const u = new URL(src, location.href);
+      if (u.origin === location.origin) return true;
+      return video.crossOrigin !== null && video.crossOrigin !== "";
+    }} catch (_) {{
+      return false;
+    }}
+  }}
+
+  function ensureAudioBoost(video, pct) {{
+    if (pct <= 100) {{
+      video.volume = Math.max(0, Math.min(1, pct / 100));
+      const st = audioNodes.get(video);
+      if (st && st.gain) st.gain.gain.value = 1.0;
+      return {{ ok: true, msg: "" }};
+    }}
+    if (!isCorsSafeForAudio(video)) {{
+      video.volume = 1.0;
+      return {{ ok: false, msg: "Boost >100% bloccato da policy CORS del sito" }};
+    }}
+    try {{
+      let st = audioNodes.get(video);
+      if (!st) {{
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return {{ ok: false, msg: "Web Audio non disponibile" }};
+        const ctx = new AC();
+        const src = ctx.createMediaElementSource(video);
+        const gain = ctx.createGain();
+        const limiter = ctx.createDynamicsCompressor();
+        limiter.threshold.value = -3;
+        limiter.knee.value = 6;
+        limiter.ratio.value = 12;
+        limiter.attack.value = 0.003;
+        limiter.release.value = 0.15;
+        src.connect(gain);
+        gain.connect(limiter);
+        limiter.connect(ctx.destination);
+        st = {{ ctx, src, gain, limiter }};
+        audioNodes.set(video, st);
+      }}
+      if (st.ctx.state === "suspended") st.ctx.resume().catch(() => {{}});
+      video.volume = 1.0;
+      st.gain.gain.value = Math.max(1.0, Math.min(CFG.volMax / 100, pct / 100));
+      return {{ ok: true, msg: "" }};
+    }} catch (_) {{
+      return {{ ok: false, msg: "Boost audio non supportato su questa sorgente" }};
+    }}
+  }}
+
+  function parseSrtOrVtt(raw) {{
+    const lines = String(raw || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+    const cues = [];
+    const toSec = (t) => {{
+      const m = t.trim().replace(",", ".").match(/(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)/);
+      if (!m) return 0;
+      return (parseInt(m[1] || "0", 10) * 3600) + (parseInt(m[2], 10) * 60) + parseFloat(m[3]);
+    }};
+    for (let i = 0; i < lines.length; i++) {{
+      const line = lines[i];
+      if (!line.includes("-->")) continue;
+      const parts = line.split("-->");
+      const start = toSec(parts[0]);
+      const end = toSec(parts[1].split(" ")[0]);
+      const textLines = [];
+      i++;
+      while (i < lines.length && lines[i].trim() !== "") {{
+        textLines.push(lines[i].replace(/<[^>]*>/g, ""));
+        i++;
+      }}
+      if (end > start && textLines.length) cues.push({{ start, end, text: textLines.join("\n") }});
+    }}
+    return cues;
+  }}
+
+  function applySubtitleSelection(video, mode, statusEl) {{
+    const tracks = video.textTracks || [];
+    for (let i = 0; i < tracks.length; i++) {{
+      tracks[i].mode = "disabled";
+    }}
+    if (mode === "off") {{
+      statusEl.textContent = "Sottotitoli disattivati";
+      return;
+    }}
+    const target = normalizeLang(mode);
+    for (let i = 0; i < tracks.length; i++) {{
+      const t = tracks[i];
+      const tl = (t.language || "").toLowerCase().slice(0, 2);
+      if ((t.kind === "subtitles" || t.kind === "captions") && tl === target) {{
+        t.mode = "showing";
+        statusEl.textContent = "Traccia nativa attiva (" + (t.label || target.toUpperCase()) + ")";
+        return;
+      }}
+    }}
+    let sourceTrack = null;
+    for (let i = 0; i < tracks.length; i++) {{
+      const t = tracks[i];
+      if ((t.kind === "subtitles" || t.kind === "captions") && t.label && !t.label.startsWith("IlPanda Locale")) {{
+        sourceTrack = t;
+        break;
+      }}
+    }}
+    if (sourceTrack) {{
+      sourceTrack.mode = "hidden";
+      const srcLang = (sourceTrack.language || "en").toLowerCase().slice(0, 2);
+      const compiled = compileDict(srcLang);
+      let localTrack = null;
+      for (let i = 0; i < tracks.length; i++) {{
+        if (tracks[i].label === "IlPanda Locale (" + target.toUpperCase() + ")") {{
+          localTrack = tracks[i];
+          break;
+        }}
+      }}
+      if (!localTrack) {{
+        localTrack = video.addTextTrack("subtitles", "IlPanda Locale (" + target.toUpperCase() + ")", target);
+      }}
+      const rebuild = () => {{
+        try {{
+          while (localTrack.cues && localTrack.cues.length) localTrack.removeCue(localTrack.cues[0]);
+          const cues = sourceTrack.cues || [];
+          for (let j = 0; j < cues.length; j++) {{
+            const c = cues[j];
+            const cleanText = translateText(String(c.text || "").replace(/<[^>]*>/g, ""), compiled);
+            localTrack.addCue(new VTTCue(c.startTime, c.endTime, cleanText));
+          }}
+        }} catch (_) {{}}
+      }};
+      rebuild();
+      localTrack.mode = "showing";
+      statusEl.textContent = "Traduzione locale attiva (" + srcLang.toUpperCase() + " \u2192 " + target.toUpperCase() + ")";
+      return;
+    }}
+    statusEl.textContent = "Nessuna traccia sottotitoli nel video (solo locale Zero-Cloud)";
+  }}
+
+  function attachController(video) {{
+    if (attached.has(video)) return;
+    const rect = video.getBoundingClientRect();
+    if (rect.width > 0 && rect.width < 160 && rect.height > 0 && rect.height < 90) return;
+
+    const host = document.createElement("div");
+    host.setAttribute("data-ilpanda-vp", "1");
+    host.style.cssText = "position:fixed;z-index:2147483640;pointer-events:none;opacity:0;transition:opacity 160ms ease;";
+    const shadow = host.attachShadow({{ mode: "closed" }});
+
+    const style = document.createElement("style");
+    style.textContent = [
+      ":host{{all:initial;font:600 11px/1.2 system-ui,-apple-system,sans-serif;color:#F3F4F6;}}",
+      ".bar{{pointer-events:auto;display:flex;align-items:center;gap:5px;padding:4px 8px;border-radius:10px;",
+      "background:rgba(19,20,27,0.88);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,0.14);",
+      "box-shadow:0 8px 24px rgba(0,0,0,0.45);user-select:none;}}",
+      "button{{all:unset;cursor:pointer;padding:3px 6px;border-radius:6px;background:rgba(255,255,255,0.08);",
+      "color:#E5E7EB;font-weight:600;font-size:11px;transition:background 120ms;}}",
+      "button:hover{{background:rgba(123,140,255,0.35);}}",
+      "button:disabled{{opacity:0.4;cursor:not-allowed;}}",
+      ".sep{{width:1px;height:14px;background:rgba(255,255,255,0.14);margin:0 1px;}}",
+      ".panel{{pointer-events:auto;margin-top:4px;padding:8px 10px;border-radius:10px;background:rgba(19,20,27,0.95);",
+      "border:1px solid rgba(255,255,255,0.14);box-shadow:0 12px 30px rgba(0,0,0,0.55);display:none;min-width:220px;}}",
+      ".panel.open{{display:block;}}",
+      ".row{{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;}}",
+      ".row:last-child{{margin-bottom:0;}}",
+      ".presets{{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;}}",
+      "input[type=range]{{width:120px;accent-color:#7B8CFF;}}",
+      "select{{background:#1F2230;color:#F3F4F6;border:1px solid rgba(255,255,255,0.18);border-radius:6px;padding:2px 6px;font-size:11px;}}",
+      ".warn{{color:#F59E0B;font-size:10px;margin-top:3px;}}",
+      ".danger{{color:#F87171;font-size:10px;margin-top:3px;}}",
+      ".note{{color:#9CA3AF;font-size:10px;margin-top:4px;font-weight:500;}}"
+    ].join("");
+    shadow.appendChild(style);
+
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    const btnSpeed = document.createElement("button");
+    btnSpeed.textContent = globalSpeed.toFixed(2).replace(/\.00$/, "") + "x";
+    btnSpeed.title = "Velocit\u00e0 riproduzione (0.25x - " + CFG.speedMax + "x)";
+
+    const btnVol = document.createElement("button");
+    btnVol.textContent = "100%";
+    btnVol.title = "Amplificazione volume (0% - " + CFG.volMax + "%)";
+
+    const btnCC = document.createElement("button");
+    btnCC.textContent = "CC";
+    btnCC.title = "Sottotitoli locali e lingua";
+
+    const btnDl = document.createElement("button");
+    btnDl.textContent = "\u2193";
+    btnDl.title = "Scarica video";
+
+    bar.appendChild(btnSpeed);
+    bar.appendChild(btnVol);
+    bar.appendChild(btnCC);
+    if (CFG.dlEnabled) {{
+      const sep = document.createElement("span");
+      sep.className = "sep";
+      bar.appendChild(sep);
+      bar.appendChild(btnDl);
+    }}
+    shadow.appendChild(bar);
+
+    const speedPanel = document.createElement("div");
+    speedPanel.className = "panel";
+    const sRow = document.createElement("div");
+    sRow.className = "row";
+    const sLbl = document.createElement("span");
+    sLbl.textContent = "Velocit\u00e0";
+    const sRange = document.createElement("input");
+    sRange.type = "range";
+    sRange.min = String(CFG.speedMin);
+    sRange.max = String(CFG.speedMax);
+    sRange.step = "0.05";
+    sRange.value = String(globalSpeed);
+    sRow.appendChild(sLbl);
+    sRow.appendChild(sRange);
+    speedPanel.appendChild(sRow);
+    const presetsDiv = document.createElement("div");
+    presetsDiv.className = "presets";
+    [0.5, 1, 1.25, 1.5, 2, 3, 5].filter(v => v >= CFG.speedMin && v <= CFG.speedMax).forEach(val => {{
+      const b = document.createElement("button");
+      b.textContent = val + "x";
+      b.onclick = () => setRate(val);
+      presetsDiv.appendChild(b);
+    }});
+    speedPanel.appendChild(presetsDiv);
+    shadow.appendChild(speedPanel);
+
+    const volPanel = document.createElement("div");
+    volPanel.className = "panel";
+    const vRow = document.createElement("div");
+    vRow.className = "row";
+    const vLbl = document.createElement("span");
+    vLbl.textContent = "Volume";
+    const vRange = document.createElement("input");
+    vRange.type = "range";
+    vRange.min = "0";
+    vRange.max = String(CFG.volMax);
+    vRange.step = "5";
+    vRange.value = "100";
+    vRow.appendChild(vLbl);
+    vRow.appendChild(vRange);
+    volPanel.appendChild(vRow);
+    const vWarn = document.createElement("div");
+    vWarn.className = "note";
+    vWarn.textContent = "Limitatore anti-clipping attivo sopra 100%";
+    volPanel.appendChild(vWarn);
+    shadow.appendChild(volPanel);
+
+    const ccPanel = document.createElement("div");
+    ccPanel.className = "panel";
+    const ccRow = document.createElement("div");
+    ccRow.className = "row";
+    const ccLbl = document.createElement("span");
+    ccLbl.textContent = "Lingua CC";
+    const ccSelect = document.createElement("select");
+    Object.keys(LANG_NAMES).forEach(code => {{
+      const opt = document.createElement("option");
+      opt.value = code;
+      opt.textContent = LANG_NAMES[code];
+      ccSelect.appendChild(opt);
+    }});
+    ccSelect.value = CFG.subsEnabled ? (LANG_NAMES[CFG.prefLang] ? CFG.prefLang : "auto") : "off";
+    ccRow.appendChild(ccLbl);
+    ccRow.appendChild(ccSelect);
+    ccPanel.appendChild(ccRow);
+    const ccStatus = document.createElement("div");
+    ccStatus.className = "note";
+    ccStatus.textContent = "Modalit\u00e0 locale Zero-Cloud";
+    const ccFileBtn = document.createElement("button");
+    ccFileBtn.textContent = "Carica .vtt / .srt locale";
+    ccFileBtn.style.marginTop = "6px";
+    const ccFile = document.createElement("input");
+    ccFile.type = "file";
+    ccFile.accept = ".vtt,.srt";
+    ccFile.style.display = "none";
+    ccFileBtn.onclick = () => ccFile.click();
+    ccFile.onchange = () => {{
+      const f = ccFile.files && ccFile.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {{
+        const cues = parseSrtOrVtt(reader.result);
+        const tr = video.addTextTrack("subtitles", "Locale: " + f.name, "und");
+        cues.forEach(c => {{
+          try {{ tr.addCue(new VTTCue(c.start, c.end, c.text)); }} catch (_) {{}}
+        }});
+        for (let i = 0; i < video.textTracks.length; i++) video.textTracks[i].mode = "disabled";
+        tr.mode = "showing";
+        ccStatus.textContent = "Caricati " + cues.length + " sottotitoli da " + f.name;
+      }};
+      reader.readAsText(f);
+    }};
+    ccPanel.appendChild(ccStatus);
+    ccPanel.appendChild(ccFileBtn);
+    ccPanel.appendChild(ccFile);
+    shadow.appendChild(ccPanel);
+
+    let lastRateGuard = [];
+    let currentVol = 100;
+    let lastSrc = video.currentSrc || video.src || "";
+
+    function setRate(val) {{
+      const clamped = Math.max(CFG.speedMin, Math.min(CFG.speedMax, Number(val) || 1));
+      globalSpeed = clamped;
+      try {{
+        video.preservesPitch = true;
+        if ("webkitPreservesPitch" in video) video.webkitPreservesPitch = true;
+        video.playbackRate = clamped;
+      }} catch (_) {{}}
+      sRange.value = String(clamped);
+      btnSpeed.textContent = clamped.toFixed(2).replace(/\.00$/, "") + "x";
+      try {{
+        if (CFG.rememberPerSite) sessionStorage.setItem(SITE_KEY, String(clamped));
+      }} catch (_) {{}}
+    }}
+
+    function updateDownloadState() {{
+      const src = video.currentSrc || video.src || "";
+      const hasDrm = !!video.mediaKeys;
+      const isDirect = /^https?:\/\//i.test(src) && !hasDrm;
+      btnDl.disabled = !isDirect;
+      btnDl.title = isDirect
+        ? "Scarica video corrente"
+        : (hasDrm
+            ? "Contenuto protetto (DRM): download non disponibile"
+            : "Flusso streaming segmentato (blob/MSE): download diretto non disponibile");
+    }}
+
+    function closeAllPanels(except) {{
+      [speedPanel, volPanel, ccPanel].forEach(p => {{ if (p !== except) p.classList.remove("open"); }});
+    }}
+
+    btnSpeed.onclick = (e) => {{ e.stopPropagation(); const open = !speedPanel.classList.contains("open"); closeAllPanels(speedPanel); speedPanel.classList.toggle("open", open); }};
+    btnVol.onclick = (e) => {{ e.stopPropagation(); const open = !volPanel.classList.contains("open"); closeAllPanels(volPanel); volPanel.classList.toggle("open", open); }};
+    btnCC.onclick = (e) => {{ e.stopPropagation(); const open = !ccPanel.classList.contains("open"); closeAllPanels(ccPanel); ccPanel.classList.toggle("open", open); }};
+    btnDl.onclick = (e) => {{
+      e.stopPropagation();
+      const src = video.currentSrc || video.src || "";
+      if (!/^https?:\/\//i.test(src) || video.mediaKeys) return;
+      try {{
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ilpandaMedia) {{
+          window.webkit.messageHandlers.ilpandaMedia.postMessage(JSON.stringify({{ action: "download", url: src }}));
+        }}
+      }} catch (_) {{}}
+    }};
+
+    sRange.oninput = () => setRate(sRange.value);
+    vRange.oninput = () => {{
+      currentVol = Math.max(0, Math.min(CFG.volMax, parseInt(vRange.value, 10) || 100));
+      const res = ensureAudioBoost(video, currentVol);
+      if (!res.ok) {{
+        currentVol = 100;
+        vRange.value = "100";
+        vWarn.className = "warn";
+        vWarn.textContent = res.msg;
+      }} else if (currentVol > 200) {{
+        vWarn.className = "danger";
+        vWarn.textContent = "\u26a0\ufe0f Volume molto elevato (" + currentVol + "%) — proteggi udito e casse";
+      }} else {{
+        vWarn.className = "note";
+        vWarn.textContent = "Limitatore anti-clipping attivo sopra 100%";
+      }}
+      btnVol.textContent = currentVol + "%";
+    }};
+    ccSelect.onchange = () => applySubtitleSelection(video, ccSelect.value, ccStatus);
+
+    video.addEventListener("ratechange", () => {{
+      const now = Date.now();
+      lastRateGuard = lastRateGuard.filter(t => now - t < 1000);
+      if (Math.abs(video.playbackRate - globalSpeed) > 0.01 && lastRateGuard.length < 2) {{
+        lastRateGuard.push(now);
+        try {{ video.playbackRate = globalSpeed; }} catch (_) {{}}
+      }}
+    }});
+
+    const resetOnSourceChange = () => {{
+      const nextSrc = video.currentSrc || video.src || "";
+      if (nextSrc !== lastSrc) {{
+        lastSrc = nextSrc;
+        currentVol = 100;
+        vRange.value = "100";
+        btnVol.textContent = "100%";
+        ensureAudioBoost(video, 100);
+        updateDownloadState();
+      }}
+    }};
+    video.addEventListener("emptied", resetOnSourceChange);
+    video.addEventListener("loadedmetadata", () => {{
+      resetOnSourceChange();
+      updateDownloadState();
+      if (CFG.subsEnabled && ccSelect.value !== "off") {{
+        applySubtitleSelection(video, ccSelect.value, ccStatus);
+      }}
+    }});
+
+    let hoverTimer = null;
+    const position = () => {{
+      const r = video.getBoundingClientRect();
+      if (r.width < 160 || r.height < 90 || r.bottom < 0 || r.top > window.innerHeight) {{
+        host.style.opacity = "0";
+        return;
+      }}
+      host.style.top = Math.max(8, r.top + 8) + "px";
+      host.style.left = Math.max(8, Math.min(window.innerWidth - 240, r.right - 220)) + "px";
+    }};
+    const show = () => {{
+      updateDownloadState();
+      position();
+      host.style.opacity = "1";
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(() => {{
+        if (!speedPanel.classList.contains("open") && !volPanel.classList.contains("open") && !ccPanel.classList.contains("open")) {{
+          host.style.opacity = "0";
+        }}
+      }}, 2600);
+    }};
+    video.addEventListener("mousemove", show, {{ passive: true }});
+    video.addEventListener("mouseenter", show, {{ passive: true }});
+    host.addEventListener("mousemove", show, {{ passive: true }});
+    video.addEventListener("keydown", (ev) => {{
+      if (ev.key === "[") setRate(globalSpeed - 0.25);
+      else if (ev.key === "]") setRate(globalSpeed + 0.25);
+      else if (ev.key === "\\") setRate(1.0);
+    }});
+
+    document.documentElement.appendChild(host);
+    attached.set(video, host);
+    setRate(globalSpeed);
+    updateDownloadState();
+    window.addEventListener("scroll", position, {{ passive: true }});
+    window.addEventListener("resize", position, {{ passive: true }});
+  }}
+
+  function scan() {{
+    const vids = document.querySelectorAll("video");
+    for (let i = 0; i < vids.length; i++) attachController(vids[i]);
+  }}
+  if (document.readyState === "loading") {{
+    document.addEventListener("DOMContentLoaded", scan, {{ once: true }});
+  }} else {{
+    scan();
+  }}
+  let moPending = false;
+  const mo = new MutationObserver(() => {{
+    if (moPending) return;
+    moPending = true;
+    const sched = window.requestIdleCallback || ((cb) => setTimeout(cb, 250));
+    sched(() => {{ moPending = false; scan(); }});
+  }});
+  if (document.documentElement) mo.observe(document.documentElement, {{ childList: true, subtree: true }});
+}})();"##,
+            s_min = s_min,
+            s_max = s_max,
+            remember_flag = remember_flag,
+            v_max = v_max,
+            subs_flag = subs_flag,
+            pref_lang_json = pref_lang_json,
+            dl_flag = dl_flag,
+            safe_packs = safe_packs,
+        )
     }
 }
 
@@ -1187,7 +1757,7 @@ pub struct MustShieldEngine {
 
 impl Default for MustShieldEngine {
     fn default() -> Self {
-        Self::new("1.1.2")
+        Self::new(env!("CARGO_PKG_VERSION"))
     }
 }
 
@@ -1259,12 +1829,83 @@ impl MustShieldEngine {
         self.blocked_domains.remove(&domain.trim().to_lowercase());
     }
 
-    /// Original Must Shield cosmetic CSS rules hiding ad containers and sponsored banners
+    /// Parses a rulepack payload (plain domains, hosts syntax `0.0.0.0 domain`, or ABP `||domain^`)
+    /// and inserts valid domains into the active block set (M-18).
+    pub fn load_custom_rulepack(&mut self, payload: &[u8]) -> usize {
+        let text = String::from_utf8_lossy(payload);
+        let mut added = 0usize;
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+                continue;
+            }
+            let candidate = if let Some(rest) = line.strip_prefix("||") {
+                rest.trim_end_matches('^').split('/').next().unwrap_or("")
+            } else if line.starts_with("0.0.0.0 ") || line.starts_with("127.0.0.1 ") {
+                line.split_whitespace().nth(1).unwrap_or("")
+            } else {
+                line
+            };
+            let clean = candidate.trim().to_ascii_lowercase();
+            if !clean.is_empty()
+                && clean.contains('.')
+                && clean
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+                && self.blocked_domains.insert(clean)
+            {
+                added += 1;
+            }
+        }
+        added
+    }
+
+    /// Compiles blocked domains & tracker paths (plus optional extra WebExtension DNR rules)
+    /// into a WebKit Content Blocker JSON ruleset for real subresource blocking (H-10).
+    pub fn to_content_blocker_json(&self, extra_rules: &[serde_json::Value]) -> String {
+        let mut rules = Vec::with_capacity(
+            self.blocked_domains.len() + self.blocked_path_prefixes.len() + extra_rules.len(),
+        );
+        let mut domains: Vec<&String> = self.blocked_domains.iter().collect();
+        domains.sort();
+        for dom in domains {
+            if dom.is_empty()
+                || !dom
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            {
+                continue;
+            }
+            let esc = dom.replace('.', "\\.");
+            rules.push(serde_json::json!({
+                "trigger": {
+                    "url-filter": format!("^https?://([a-z0-9-]+\\.)*{}[:/]", esc),
+                    "load-type": ["third-party"]
+                },
+                "action": { "type": "block" }
+            }));
+        }
+        for path in &self.blocked_path_prefixes {
+            let esc = path.replace('.', "\\.");
+            rules.push(serde_json::json!({
+                "trigger": {
+                    "url-filter": format!("^https?://[^/]+.*{}", esc),
+                    "resource-type": ["script", "image", "xmlhttprequest", "ping", "raw", "media"],
+                    "load-type": ["third-party"]
+                },
+                "action": { "type": "block" }
+            }));
+        }
+        rules.extend(extra_rules.iter().cloned());
+        serde_json::to_string(&rules).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Tightened cosmetic CSS rules hiding ad containers without matching `download-container` / `thread-container` (M-26).
     pub fn cosmetic_css() -> &'static str {
-        "[id*='google_ads'], [class*='ad-container'], [class*='advertisement'], \
-         [class*='sponsored-post'], iframe[src*='doubleclick'], iframe[src*='adservice'], \
-         iframe[src*='googlesyndication'], [id*='ad_banner'], \
-         [class*='ad_slot'], [data-ad-slot] { display: none !important; height: 0 !important; visibility: hidden !important; }"
+        "[id^='google_ads_'], [id^='ad_banner_'], ins.adsbygoogle, .adsbygoogle, \
+         .ad-banner, .ad-slot, .adsbox, .sponsored-post, [data-ad-slot], \
+         [data-testid='ad'], iframe[src*='doubleclick.net'], iframe[src*='adservice.google.com'], \
+         iframe[src*='googlesyndication.com'] { display: none !important; height: 0 !important; visibility: hidden !important; }"
     }
 
     /// Original Must Shield telemetry neutralizer script (prevents tracker SDK crashes)
@@ -1612,5 +2253,299 @@ impl MustMemoryManager {
         Self::compact_host_heap();
         let total_kb: usize = tabs.iter().map(|t| t.estimated_memory_kb).sum();
         total_kb / 4
+    }
+}
+
+// ============================================================================
+// Smart ContextMenu Unblocker (v1.1.3 Spec Part I — Isolated World Stealth)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum BlockTechnique {
+    LegacyInline,        // L1
+    EventPreventDefault, // L2
+    PointerIntercept,    // L3
+    CssOrOverlay,        // L4
+    StrictAntiTamper,    // L5
+}
+
+impl BlockTechnique {
+    pub fn as_tag(self) -> &'static str {
+        match self {
+            Self::LegacyInline => "L1",
+            Self::EventPreventDefault => "L2",
+            Self::PointerIntercept => "L3",
+            Self::CssOrOverlay => "L4",
+            Self::StrictAntiTamper => "L5",
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Self {
+        match tag.trim().to_ascii_uppercase().as_str() {
+            "L1" => Self::LegacyInline,
+            "L3" => Self::PointerIntercept,
+            "L4" => Self::CssOrOverlay,
+            "L5" => Self::StrictAntiTamper,
+            _ => Self::EventPreventDefault,
+        }
+    }
+
+    pub fn label_it(self) -> &'static str {
+        match self {
+            Self::LegacyInline => "L1 (Attributo inline / legacy)",
+            Self::EventPreventDefault => "L2 (Event listener preventDefault)",
+            Self::PointerIntercept => "L3 (Intercettazione mousedown/pointerdown)",
+            Self::CssOrOverlay => "L4 (Overlay CSS trasparente)",
+            Self::StrictAntiTamper => "L5 (Anti-tampering strict)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ContextMenuGuardState {
+    pub blocked_clicks: u8,
+    pub active_origin: Option<String>,
+    pub detected_level: Option<BlockTechnique>,
+}
+
+impl ContextMenuGuardState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.blocked_clicks = 0;
+        self.active_origin = None;
+        self.detected_level = None;
+    }
+
+    /// Records a single blocked right-click on `origin`.
+    /// Resets automatically if the origin changed; returns `true` and resets
+    /// counter to `0` once `blocked_clicks >= threshold`.
+    pub fn record_blocked_click(
+        &mut self,
+        origin: &str,
+        level: BlockTechnique,
+        threshold: u8,
+    ) -> bool {
+        let thresh = threshold.max(1);
+        if self.active_origin.as_deref() != Some(origin) {
+            self.blocked_clicks = 0;
+            self.active_origin = Some(origin.to_string());
+        }
+        self.detected_level = Some(level);
+        self.blocked_clicks = self.blocked_clicks.saturating_add(1);
+        if self.blocked_clicks >= thresh {
+            self.blocked_clicks = 0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl MustEngine {
+    /// Generates the stealth Smart ContextMenu Guard script injected strictly
+    /// into the isolated WebKit script world `ilpanda_ctx` (zero `window.__must*` globals).
+    pub fn generate_context_menu_guard_script(
+        origin_unlocked: bool,
+        detected_level: Option<BlockTechnique>,
+    ) -> String {
+        let unlocked_js = if origin_unlocked { "true" } else { "false" };
+        let level_num = match detected_level {
+            Some(BlockTechnique::LegacyInline) => 1,
+            Some(BlockTechnique::EventPreventDefault) => 2,
+            Some(BlockTechnique::PointerIntercept) => 3,
+            Some(BlockTechnique::CssOrOverlay) => 4,
+            Some(BlockTechnique::StrictAntiTamper) => 5,
+            None => 2,
+        };
+        format!(
+            r##"(function() {{
+  "use strict";
+  const UNLOCKED = {unlocked_js};
+  const LEVEL = {level_num};
+  function sendBlocked(lvl) {{
+    try {{
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ilpandaCtx) {{
+        window.webkit.messageHandlers.ilpandaCtx.postMessage(JSON.stringify({{
+          action: "blocked",
+          level: lvl,
+          is_top: window === window.top
+        }}));
+      }}
+    }} catch (_) {{}}
+  }}
+  function hasInlineBlock(el) {{
+    let cur = el;
+    while (cur) {{
+      if (typeof cur.getAttribute === "function") {{
+        const attr = cur.getAttribute("oncontextmenu");
+        if (attr && /return\s+false|preventDefault/i.test(attr)) return true;
+      }}
+      if (typeof cur.oncontextmenu === "function") return true;
+      cur = cur.parentElement;
+    }}
+    return typeof document.oncontextmenu === "function" || typeof window.oncontextmenu === "function";
+  }}
+  function hasTransparentOverlay(x, y) {{
+    try {{
+      if (typeof document.elementsFromPoint !== "function") return false;
+      const stack = document.elementsFromPoint(x, y);
+      let sawOverlay = false;
+      for (let i = 0; i < Math.min(stack.length, 6); i++) {{
+        const el = stack[i];
+        const tag = (el.tagName || "").toUpperCase();
+        if (tag === "IMG" || tag === "VIDEO") return sawOverlay;
+        const st = window.getComputedStyle(el);
+        const op = parseFloat(st.opacity || "1");
+        const bg = st.backgroundColor || "";
+        if ((op < 0.05 || bg === "rgba(0, 0, 0, 0)" || bg === "transparent") &&
+            (st.position === "absolute" || st.position === "fixed")) {{
+          sawOverlay = true;
+        }}
+      }}
+    }} catch (_) {{}}
+    return false;
+  }}
+
+  if (!UNLOCKED) {{
+    let ptrBlockedAt = 0;
+    window.addEventListener("pointerdown", function(e) {{
+      if (!e.isTrusted || e.button !== 2) return;
+      queueMicrotask(() => {{
+        if (e.defaultPrevented) {{
+          ptrBlockedAt = Date.now();
+          sendBlocked("L3");
+        }}
+      }});
+    }}, {{ capture: false, passive: true }});
+    window.addEventListener("contextmenu", function(e) {{
+      if (!e.isTrusted) return;
+      const inline = hasInlineBlock(e.target);
+      const overlay = hasTransparentOverlay(e.clientX, e.clientY);
+      queueMicrotask(() => {{
+        if (Date.now() - ptrBlockedAt < 180) return;
+        if (e.defaultPrevented) {{
+          sendBlocked(inline ? "L1" : (overlay ? "L4" : "L2"));
+        }} else if (inline && e.returnValue === false) {{
+          sendBlocked("L1");
+        }}
+      }});
+    }}, {{ capture: false }});
+    return;
+  }}
+
+  // Adaptive surgical unblock according to detected level
+  if (LEVEL >= 1) {{
+    try {{
+      document.oncontextmenu = null;
+      window.oncontextmenu = null;
+      if (document.body && document.body.hasAttribute("oncontextmenu")) {{
+        document.body.removeAttribute("oncontextmenu");
+      }}
+    }} catch (_) {{}}
+  }}
+  if (LEVEL >= 2) {{
+    window.addEventListener("contextmenu", function(e) {{
+      if (!e.isTrusted) return;
+      e.stopImmediatePropagation();
+    }}, {{ capture: true }});
+  }}
+  if (LEVEL >= 3) {{
+    const stopRightBtn = function(e) {{
+      if (!e.isTrusted || e.button !== 2) return;
+      e.stopImmediatePropagation();
+    }};
+    window.addEventListener("mousedown", stopRightBtn, {{ capture: true }});
+    window.addEventListener("pointerdown", stopRightBtn, {{ capture: true }});
+    window.addEventListener("mouseup", stopRightBtn, {{ capture: true }});
+  }}
+  if (LEVEL >= 4) {{
+    try {{
+      const s = document.createElement("style");
+      s.textContent = "img,video,body,div,p,span{{-webkit-user-select:text !important;user-select:text !important;}}";
+      (document.head || document.documentElement).appendChild(s);
+      document.addEventListener("contextmenu", function(e) {{
+        if (!e.isTrusted) return;
+        const stack = document.elementsFromPoint ? document.elementsFromPoint(e.clientX, e.clientY) : [];
+        if (stack.length > 1) {{
+          const top = stack[0];
+          const st = window.getComputedStyle(top);
+          if (parseFloat(st.opacity || "1") < 0.05 && (st.position === "absolute" || st.position === "fixed")) {{
+            top.style.pointerEvents = "none";
+          }}
+        }}
+      }}, {{ capture: true }});
+    }} catch (_) {{}}
+  }}
+  if (LEVEL >= 5) {{
+    try {{
+      const origPD = Event.prototype.preventDefault;
+      Object.defineProperty(Event.prototype, "preventDefault", {{
+        configurable: true,
+        value: function() {{
+          if (this && this.isTrusted && this.type === "contextmenu") return;
+          return origPD.apply(this, arguments);
+        }}
+      }});
+    }} catch (_) {{}}
+  }}
+}})();"##
+        )
+    }
+}
+
+#[cfg(test)]
+mod context_menu_guard_tests {
+    use super::*;
+
+    #[test]
+    fn context_menu_counter_triggers_on_third_blocked_click_and_resets() {
+        let mut st = ContextMenuGuardState::new();
+        assert!(!st.record_blocked_click(
+            "https://example.com",
+            BlockTechnique::EventPreventDefault,
+            3
+        ));
+        assert_eq!(st.blocked_clicks, 1);
+        assert!(!st.record_blocked_click(
+            "https://example.com",
+            BlockTechnique::EventPreventDefault,
+            3
+        ));
+        assert_eq!(st.blocked_clicks, 2);
+        assert!(st.record_blocked_click(
+            "https://example.com",
+            BlockTechnique::EventPreventDefault,
+            3
+        ));
+        assert_eq!(st.blocked_clicks, 0);
+    }
+
+    #[test]
+    fn context_menu_counter_resets_on_origin_change_and_explicit_reset() {
+        let mut st = ContextMenuGuardState::new();
+        assert!(!st.record_blocked_click("https://a.example", BlockTechnique::LegacyInline, 3));
+        assert!(!st.record_blocked_click("https://a.example", BlockTechnique::LegacyInline, 3));
+        // Origin change resets prior count so this counts as 1, not 3
+        assert!(!st.record_blocked_click("https://b.example", BlockTechnique::CssOrOverlay, 3));
+        assert_eq!(st.blocked_clicks, 1);
+        st.reset();
+        assert_eq!(st.blocked_clicks, 0);
+        assert!(st.active_origin.is_none());
+    }
+
+    #[test]
+    fn context_menu_script_exposes_no_window_must_globals() {
+        let detect_js = MustEngine::generate_context_menu_guard_script(false, None);
+        let unblock_js = MustEngine::generate_context_menu_guard_script(
+            true,
+            Some(BlockTechnique::EventPreventDefault),
+        );
+        assert!(!detect_js.contains("window.__must"));
+        assert!(!unblock_js.contains("window.__must"));
+        assert!(detect_js.contains("ilpandaCtx"));
+        assert!(unblock_js.contains("stopImmediatePropagation"));
     }
 }

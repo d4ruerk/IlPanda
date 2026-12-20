@@ -157,17 +157,27 @@ enum BVal<'a> {
 }
 
 const MAX_BENCODE_DEPTH: usize = 64;
-const MAX_BENCODE_ITEMS: usize = 100_000;
+const MAX_BENCODE_ITEMS: usize = 50_000;
+const MAX_ACTIVE_DOWNLOADS: usize = 8;
+const MAX_LOCAL_TORRENT_BYTES: u64 = 10 * 1024 * 1024;
+static ACTIVE_DOWNLOAD_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 fn parse_bencode_at(data: &[u8], pos: usize) -> Result<(BVal<'_>, usize), String> {
-    parse_bencode_at_depth(data, pos, 0)
+    let mut total_items = 0usize;
+    parse_bencode_at_depth(data, pos, 0, &mut total_items)
 }
 
-fn parse_bencode_at_depth(
-    data: &[u8],
+fn parse_bencode_at_depth<'a>(
+    data: &'a [u8],
     pos: usize,
     depth: usize,
-) -> Result<(BVal<'_>, usize), String> {
+    total_items: &mut usize,
+) -> Result<(BVal<'a>, usize), String> {
+    *total_items = total_items.saturating_add(1);
+    if *total_items > MAX_BENCODE_ITEMS {
+        return Err("Global bencode item limit exceeded".into());
+    }
     if depth > MAX_BENCODE_DEPTH {
         return Err("Maximum bencode nesting depth exceeded".into());
     }
@@ -210,7 +220,7 @@ fn parse_bencode_at_depth(
                     return Err("Bencode list exceeds item limit".into());
                 }
                 let item_start = cur;
-                let (val, next) = parse_bencode_at_depth(data, cur, depth + 1)?;
+                let (val, next) = parse_bencode_at_depth(data, cur, depth + 1, total_items)?;
                 items.push((item_start, next, val));
                 cur = next;
             }
@@ -226,13 +236,14 @@ fn parse_bencode_at_depth(
                 if entries.len() >= MAX_BENCODE_ITEMS {
                     return Err("Bencode dict exceeds item limit".into());
                 }
-                let (k_val, after_key) = parse_bencode_at_depth(data, cur, depth + 1)?;
+                let (k_val, after_key) = parse_bencode_at_depth(data, cur, depth + 1, total_items)?;
                 let key_bytes = match k_val {
                     BVal::Bytes(b) => b,
                     _ => return Err("Bencode dict key must be bytes".into()),
                 };
                 let val_start = after_key;
-                let (v_val, next) = parse_bencode_at_depth(data, val_start, depth + 1)?;
+                let (v_val, next) =
+                    parse_bencode_at_depth(data, val_start, depth + 1, total_items)?;
                 entries.push((key_bytes, val_start, next, v_val));
                 cur = next;
             }
@@ -419,6 +430,121 @@ pub fn plan_byte_ranges(total_bytes: u64, connections: u8) -> Vec<(u64, u64)> {
     ranges
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DownloadCategory {
+    Video,
+    Music,
+    Images,
+    #[default]
+    Files,
+}
+
+impl DownloadCategory {
+    pub fn classify(filename: &str, mime: Option<&str>) -> Self {
+        if let Some(m) = mime.map(|s| s.trim().to_ascii_lowercase()) {
+            if m.starts_with("video/") {
+                return Self::Video;
+            }
+            if m.starts_with("audio/") {
+                return Self::Music;
+            }
+            if m.starts_with("image/") {
+                return Self::Images;
+            }
+        }
+        let ext = filename
+            .rsplit_once('.')
+            .map(|(_, e)| e.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "mp4" | "mkv" | "webm" | "avi" | "mov" | "m4v" => Self::Video,
+            "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus" => Self::Music,
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "avif" | "bmp" => Self::Images,
+            _ => Self::Files,
+        }
+    }
+
+    pub fn resolve_dir(&self, cfg: &crate::config::DownloadsConfig) -> PathBuf {
+        let specific = match self {
+            Self::Video => &cfg.video_dir,
+            Self::Music => &cfg.music_dir,
+            Self::Images => &cfg.images_dir,
+            Self::Files => &cfg.files_dir,
+        };
+        let chosen = if !specific.trim().is_empty() {
+            specific.trim()
+        } else {
+            cfg.default_dir.trim()
+        };
+        PathBuf::from(chosen)
+    }
+
+    pub fn label_it(&self) -> &'static str {
+        match self {
+            Self::Video => "Video",
+            Self::Music => "Musica",
+            Self::Images => "Immagini",
+            Self::Files => "File",
+        }
+    }
+}
+
+/// Computes a deterministic canonical deduplication key from a URL (strips `#fragment`).
+pub fn compute_dedup_key(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if let Ok(mut parsed) = url::Url::parse(trimmed) {
+        parsed.set_fragment(None);
+        return parsed.to_string();
+    }
+    trimmed
+        .split('#')
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
+/// Formats explicit downloaded / total / remaining human-readable progress per v1.1.3 §9.2.
+pub fn format_bytes_human(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
+pub fn format_progress_summary(downloaded_bytes: u64, total_bytes: u64) -> String {
+    if total_bytes > 0 {
+        let remaining = total_bytes.saturating_sub(downloaded_bytes);
+        format!(
+            "{} su {} · Mancano {}",
+            format_bytes_human(downloaded_bytes),
+            format_bytes_human(total_bytes),
+            format_bytes_human(remaining)
+        )
+    } else {
+        format!(
+            "{} scaricati (dimensione totale non dichiarata dal server)",
+            format_bytes_human(downloaded_bytes)
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadStartOutcome {
+    Started(String),
+    DuplicateActive(String),
+    DuplicateCompleted { existing_id: String, path: String },
+    PendingApproval(String),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum DownloadKind {
     HttpSegmented {
@@ -433,8 +559,11 @@ pub enum DownloadKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum DownloadStatus {
+    PendingApproval,
     Queued,
     Downloading,
+    WaitingForNetwork,
+    Paused,
     Completed,
     Failed(String),
 }
@@ -450,41 +579,540 @@ pub struct DownloadItem {
     pub total_bytes: u64,
     pub downloaded_bytes: u64,
     pub detail_note: String,
+    #[serde(default)]
+    pub dedup_key: String,
+    #[serde(default)]
+    pub category: DownloadCategory,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub last_modified: Option<String>,
+    #[serde(default)]
+    pub supports_range: bool,
+    #[serde(default)]
+    pub sha256_hex: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+fn part_path_for(dest: &Path) -> PathBuf {
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download.bin");
+    dest.with_file_name(format!("{}.ilpanda.part", name))
+}
+
+fn meta_path_for(dest: &Path) -> PathBuf {
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download.bin");
+    dest.with_file_name(format!("{}.ilpanda.meta.json", name))
+}
+
+fn write_atomic_file_sync(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_file_name(format!(
+        "{}.tmp.{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("state"),
+        std::process::id()
+    ));
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn write_sidecar_atomic(item: &DownloadItem) {
+    let dest = Path::new(&item.dest_path);
+    let meta_path = meta_path_for(dest);
+    if let Ok(json) = serde_json::to_vec_pretty(item) {
+        let _ = write_atomic_file_sync(&meta_path, &json);
+    }
+}
+
+fn remove_sidecar(dest: &Path) {
+    let _ = fs::remove_file(meta_path_for(dest));
+}
+
+fn compute_file_sha256_hex(path: &Path) -> Option<String> {
+    let mut f = fs::File::open(path).ok()?;
+    let mut buf = [0u8; 65_536];
+    let mut data = Vec::new();
+    // Bounded incremental hash for files up to 512 MB using built-in sha1/crypto
+    let len = f.metadata().ok()?.len();
+    if len > 512 * 1024 * 1024 {
+        return None;
+    }
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(&data);
+    Some(digest.iter().map(|b| format!("{:02x}", b)).collect())
 }
 
 #[derive(Clone, Default)]
 pub struct DownloadManager {
     items: Arc<RwLock<Vec<DownloadItem>>>,
+    journal_path: Arc<RwLock<Option<PathBuf>>>,
 }
 
 impl DownloadManager {
     pub fn new() -> Self {
         Self {
             items: Arc::new(RwLock::new(Vec::new())),
+            journal_path: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// Creates a persistent DownloadManager that loads interrupted downloads from
+    /// `journal_path` and restores them in `Paused` ("Pronto per la ripresa") state.
+    pub fn with_journal(journal_path: PathBuf) -> Self {
+        let mgr = Self {
+            items: Arc::new(RwLock::new(Vec::new())),
+            journal_path: Arc::new(RwLock::new(Some(journal_path.clone()))),
+        };
+        if let Ok(raw) = fs::read_to_string(&journal_path) {
+            if let Ok(mut loaded) = serde_json::from_str::<Vec<DownloadItem>>(&raw) {
+                for it in &mut loaded {
+                    if matches!(
+                        it.status,
+                        DownloadStatus::Downloading
+                            | DownloadStatus::Queued
+                            | DownloadStatus::WaitingForNetwork
+                    ) {
+                        let p_path = part_path_for(Path::new(&it.dest_path));
+                        if let Ok(meta) = fs::metadata(&p_path) {
+                            it.downloaded_bytes = meta.len();
+                        }
+                        it.status = DownloadStatus::Paused;
+                        it.detail_note = "Pronto per la ripresa".to_string();
+                    }
+                }
+                *mgr.items.write().unwrap_or_else(|e| e.into_inner()) = loaded;
+            }
+        }
+        mgr
+    }
+
+    fn persist_journal(&self) {
+        let path_opt = self
+            .journal_path
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(path) = path_opt else {
+            return;
+        };
+        let snap = self.list_downloads();
+        if let Ok(json) = serde_json::to_vec_pretty(&snap) {
+            let _ = write_atomic_file_sync(&path, &json);
         }
     }
 
     pub fn list_downloads(&self) -> Vec<DownloadItem> {
-        self.items.read().unwrap().clone()
+        self.items.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn remove_download(&self, id: &str) {
-        self.items.write().unwrap().retain(|d| d.id != id);
+        let removed: Vec<DownloadItem> = {
+            let mut guard = self.items.write().unwrap_or_else(|e| e.into_inner());
+            let mut rem = Vec::new();
+            guard.retain(|d| {
+                if d.id == id {
+                    rem.push(d.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            rem
+        };
+        for it in removed {
+            let dest = Path::new(&it.dest_path);
+            let _ = fs::remove_file(part_path_for(dest));
+            remove_sidecar(dest);
+        }
+        self.persist_journal();
     }
 
     pub fn clear_completed(&self) {
-        self.items.write().unwrap().retain(|d| {
-            matches!(
-                d.status,
-                DownloadStatus::Queued | DownloadStatus::Downloading
-            )
-        });
+        self.items
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|d| {
+                matches!(
+                    d.status,
+                    DownloadStatus::PendingApproval
+                        | DownloadStatus::Queued
+                        | DownloadStatus::Downloading
+                        | DownloadStatus::WaitingForNetwork
+                        | DownloadStatus::Paused
+                )
+            });
+        self.persist_journal();
     }
 
     fn update_item(&self, id: &str, f: impl FnOnce(&mut DownloadItem)) {
-        let mut guard = self.items.write().unwrap();
-        if let Some(item) = guard.iter_mut().find(|d| d.id == id) {
-            f(item);
+        let snapshot = {
+            let mut guard = self.items.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(item) = guard.iter_mut().find(|d| d.id == id) {
+                f(item);
+                Some(item.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(it) = snapshot {
+            if matches!(
+                it.status,
+                DownloadStatus::Downloading
+                    | DownloadStatus::WaitingForNetwork
+                    | DownloadStatus::Paused
+                    | DownloadStatus::PendingApproval
+            ) {
+                write_sidecar_atomic(&it);
+            }
+            if matches!(
+                it.status,
+                DownloadStatus::Completed
+                    | DownloadStatus::Failed(_)
+                    | DownloadStatus::Paused
+                    | DownloadStatus::WaitingForNetwork
+                    | DownloadStatus::PendingApproval
+            ) {
+                self.persist_journal();
+            }
+        }
+    }
+
+    /// Deduplication-aware HTTP download entry point (§8).
+    pub fn start_http_download_checked(
+        &self,
+        raw_url: &str,
+        download_dir: &Path,
+        connections: u8,
+        force_new: bool,
+    ) -> DownloadStartOutcome {
+        let dedup_key = compute_dedup_key(raw_url);
+        if !force_new {
+            let guard = self.items.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = guard.iter().find(|d| d.dedup_key == dedup_key) {
+                match existing.status {
+                    DownloadStatus::PendingApproval => {
+                        return DownloadStartOutcome::PendingApproval(existing.id.clone());
+                    }
+                    DownloadStatus::Queued
+                    | DownloadStatus::Downloading
+                    | DownloadStatus::WaitingForNetwork
+                    | DownloadStatus::Paused => {
+                        return DownloadStartOutcome::DuplicateActive(existing.id.clone());
+                    }
+                    DownloadStatus::Completed => {
+                        if Path::new(&existing.dest_path).exists() {
+                            return DownloadStartOutcome::DuplicateCompleted {
+                                existing_id: existing.id.clone(),
+                                path: existing.dest_path.clone(),
+                            };
+                        }
+                    }
+                    DownloadStatus::Failed(_) => {}
+                }
+            }
+        }
+        let id =
+            self.start_http_download_inner(raw_url, download_dir, connections, dedup_key, true);
+        DownloadStartOutcome::Started(id)
+    }
+
+    /// Adds a `.torrent` or `magnet:` source in mandatory `PendingApproval` state (§10).
+    /// Performs ZERO network or P2P connections until `approve_p2p_download` is called.
+    pub fn enqueue_p2p_pending(
+        &self,
+        raw_source: &str,
+        download_dir: &Path,
+    ) -> Result<DownloadStartOutcome, String> {
+        let trimmed = raw_source.trim();
+        let dedup_key = compute_dedup_key(trimmed);
+        {
+            let guard = self.items.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = guard.iter().find(|d| d.dedup_key == dedup_key) {
+                return Ok(match existing.status {
+                    DownloadStatus::PendingApproval => {
+                        DownloadStartOutcome::PendingApproval(existing.id.clone())
+                    }
+                    _ => DownloadStartOutcome::DuplicateActive(existing.id.clone()),
+                });
+            }
+        }
+        let (display_name, info_hash, trackers) = if trimmed.starts_with("magnet:") {
+            let meta = parse_magnet_uri(trimmed)?;
+            (meta.name, meta.info_hash_hex, meta.trackers)
+        } else {
+            let guessed = trimmed
+                .split(['?', '#'])
+                .next()
+                .unwrap_or(trimmed)
+                .rsplit('/')
+                .next()
+                .unwrap_or("download.torrent");
+            (guessed.to_string(), "pending".to_string(), Vec::new())
+        };
+        let id = next_dl_id();
+        let safe_name = sanitize_filename(&display_name);
+        let dest = unique_dest_path(download_dir, &safe_name);
+        let item = DownloadItem {
+            id: id.clone(),
+            filename: safe_name,
+            source_url: trimmed.to_string(),
+            dest_path: dest.to_string_lossy().to_string(),
+            kind: DownloadKind::TorrentMagnet {
+                info_hash,
+                trackers,
+                peers_discovered: 0,
+            },
+            status: DownloadStatus::PendingApproval,
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            detail_note: "Richiede autorizzazione manuale prima di connettersi ai peer P2P"
+                .to_string(),
+            dedup_key,
+            category: DownloadCategory::Files,
+            etag: None,
+            last_modified: None,
+            supports_range: false,
+            sha256_hex: None,
+            mime_type: Some("application/x-bittorrent".to_string()),
+        };
+        self.items
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(0, item);
+        self.persist_journal();
+        Ok(DownloadStartOutcome::PendingApproval(id))
+    }
+
+    /// Explicitly approves and starts a `PendingApproval` Torrent/Magnet entry.
+    pub fn approve_p2p_download(&self, id: &str) -> Result<String, String> {
+        let (src, dir) = {
+            let mut guard = self.items.write().unwrap_or_else(|e| e.into_inner());
+            let Some(pos) = guard.iter().position(|d| d.id == id) else {
+                return Err("Download P2P non trovato".into());
+            };
+            if guard[pos].status != DownloadStatus::PendingApproval {
+                return Err("L'elemento non è in attesa di approvazione".into());
+            }
+            let item = guard.remove(pos);
+            let dir = Path::new(&item.dest_path)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            (item.source_url, dir)
+        };
+        self.persist_journal();
+        self.start_magnet_or_torrent(&src, &dir)
+    }
+
+    /// Resumes a `Paused`, `WaitingForNetwork`, or `Failed` HTTP download from `.ilpanda.part`.
+    pub fn resume_download(&self, id: &str) -> Result<(), String> {
+        let item = {
+            let guard = self.items.read().unwrap_or_else(|e| e.into_inner());
+            guard
+                .iter()
+                .find(|d| d.id == id)
+                .cloned()
+                .ok_or_else(|| "Download non trovato".to_string())?
+        };
+        if !matches!(item.kind, DownloadKind::HttpSegmented { .. }) {
+            return Err("Usa Autorizza per avviare download P2P".into());
+        }
+        let dest = PathBuf::from(&item.dest_path);
+        let dir = dest
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let existing_offset = fs::metadata(part_path_for(&dest))
+            .map(|m| m.len())
+            .unwrap_or(item.downloaded_bytes);
+        let mgr = self.clone();
+        let id_c = id.to_string();
+        let url_s = item.source_url.clone();
+        let etag = item.etag.clone();
+        let last_mod = item.last_modified.clone();
+        self.update_item(&id_c, |it| {
+            it.status = DownloadStatus::Downloading;
+            it.downloaded_bytes = existing_offset;
+            it.detail_note = format!("Ripresa da {}", format_bytes_human(existing_offset));
+        });
+        std::thread::spawn(move || {
+            mgr.run_resumable_single_stream(
+                &id_c,
+                &url_s,
+                &dir,
+                &dest,
+                existing_offset,
+                etag.as_deref(),
+                last_mod.as_deref(),
+                true,
+            );
+        });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_resumable_single_stream(
+        &self,
+        id_c: &str,
+        url_s: &str,
+        dir_p: &Path,
+        dest: &Path,
+        mut offset: u64,
+        etag: Option<&str>,
+        last_mod: Option<&str>,
+        auto_resume: bool,
+    ) {
+        let (valid_url_parsed, pinned_addr) = match validate_public_http_url_pinned(url_s) {
+            Ok(pair) => pair,
+            Err(msg) => {
+                self.update_item(id_c, |it| {
+                    it.status = DownloadStatus::Failed(msg.clone());
+                    it.detail_note = msg;
+                });
+                return;
+            }
+        };
+        let valid_url = valid_url_parsed.to_string();
+        let resolve_arg = format_curl_resolve(&valid_url_parsed, &pinned_addr);
+        let _ = fs::create_dir_all(dir_p);
+        let part_path = part_path_for(dest);
+        let backoffs = [2u64, 5, 15, 30, 60];
+        let max_attempts = if auto_resume { backoffs.len() + 1 } else { 1 };
+
+        for attempt in 0..max_attempts {
+            let mut cmd = Command::new("curl");
+            cmd.args([
+                "-fsS",
+                "--max-redirs",
+                "0",
+                "--proto",
+                "=http,https",
+                "--connect-timeout",
+                "15",
+                "--speed-limit",
+                "1024",
+                "--speed-time",
+                "30",
+                "--resolve",
+                &resolve_arg,
+            ]);
+            let part_str = part_path.to_string_lossy().to_string();
+            if offset > 0 && part_path.is_file() {
+                cmd.args(["-C", &offset.to_string()]);
+                if let Some(tag) = etag.filter(|s| !s.is_empty()) {
+                    cmd.args(["--header", &format!("If-Range: {}", tag)]);
+                } else if let Some(lm) = last_mod.filter(|s| !s.is_empty()) {
+                    cmd.args(["--header", &format!("If-Range: {}", lm)]);
+                }
+            }
+            cmd.args(["-o", &part_str, "--", &valid_url]);
+
+            match cmd.status() {
+                Ok(st) if st.success() => {
+                    if let Ok(f) = fs::OpenOptions::new().write(true).open(&part_path) {
+                        let _ = f.sync_all();
+                    }
+                    strip_execute_permissions(&part_path);
+                    let final_dest = if dest.exists() {
+                        unique_dest_path(
+                            dir_p,
+                            dest.file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("download.bin"),
+                        )
+                    } else {
+                        dest.to_path_buf()
+                    };
+                    if let Err(e) = fs::rename(&part_path, &final_dest) {
+                        let msg = e.to_string();
+                        self.update_item(id_c, |it| {
+                            it.status = DownloadStatus::Failed(msg.clone());
+                            it.detail_note = msg;
+                        });
+                    } else {
+                        let size = fs::metadata(&final_dest).map(|m| m.len()).unwrap_or(0);
+                        let sha = compute_file_sha256_hex(&final_dest);
+                        remove_sidecar(dest);
+                        self.update_item(id_c, |it| {
+                            it.dest_path = final_dest.to_string_lossy().to_string();
+                            it.downloaded_bytes = size;
+                            it.total_bytes = it.total_bytes.max(size);
+                            it.sha256_hex = sha;
+                            it.status = DownloadStatus::Completed;
+                            it.detail_note = "Completato".to_string();
+                        });
+                    }
+                    return;
+                }
+                Ok(st) => {
+                    let cur_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+                    offset = cur_len;
+                    if st.code() == Some(33) {
+                        // Server rejected HTTP Range (200 OK instead of 206): restart cleanly into .part.new
+                        let new_part = part_path.with_extension("part.new");
+                        let _ = fs::remove_file(&new_part);
+                        offset = 0;
+                        let _ = fs::remove_file(&part_path);
+                        self.update_item(id_c, |it| {
+                            it.downloaded_bytes = 0;
+                            it.detail_note =
+                                "Il server non supporta la ripresa: riavvio pulito da 0 MB"
+                                    .to_string();
+                        });
+                        continue;
+                    }
+                    if let Some(&wait) =
+                        backoffs.get(attempt).filter(|_| attempt + 1 < max_attempts)
+                    {
+                        self.update_item(id_c, |it| {
+                            it.downloaded_bytes = offset;
+                            it.status = DownloadStatus::WaitingForNetwork;
+                            it.detail_note =
+                                format!("In attesa di rete — ripresa automatica tra {}s", wait);
+                        });
+                        std::thread::sleep(Duration::from_secs(wait));
+                        continue;
+                    }
+                    let msg = format!("Errore rete (code {:?}) — ripresa pronta", st.code());
+                    self.update_item(id_c, |it| {
+                        it.downloaded_bytes = offset;
+                        it.status = DownloadStatus::Paused;
+                        it.detail_note = msg;
+                    });
+                    return;
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    self.update_item(id_c, |it| {
+                        it.status = DownloadStatus::Failed(msg.clone());
+                        it.detail_note = msg;
+                    });
+                    return;
+                }
+            }
         }
     }
 
@@ -493,6 +1121,18 @@ impl DownloadManager {
         raw_url: &str,
         download_dir: &Path,
         connections: u8,
+    ) -> String {
+        let dedup_key = compute_dedup_key(raw_url);
+        self.start_http_download_inner(raw_url, download_dir, connections, dedup_key, true)
+    }
+
+    fn start_http_download_inner(
+        &self,
+        raw_url: &str,
+        download_dir: &Path,
+        connections: u8,
+        dedup_key: String,
+        auto_resume: bool,
     ) -> String {
         let conns = connections.clamp(2, 16);
         let id = next_dl_id();
@@ -506,6 +1146,7 @@ impl DownloadManager {
             })
             .unwrap_or_else(|| format!("download_{}.bin", &id[3..8.min(id.len())]));
         let safe_name = sanitize_filename(&filename);
+        let category = DownloadCategory::classify(&safe_name, None);
         let dest = unique_dest_path(download_dir, &safe_name);
         let final_name = dest
             .file_name()
@@ -523,8 +1164,19 @@ impl DownloadManager {
             total_bytes: 0,
             downloaded_bytes: 0,
             detail_note: format!("Inizializzazione {} connessioni...", conns),
+            dedup_key,
+            category,
+            etag: None,
+            last_modified: None,
+            supports_range: false,
+            sha256_hex: None,
+            mime_type: None,
         };
-        self.items.write().unwrap().insert(0, item);
+        self.items
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(0, item);
+        self.persist_journal();
 
         let mgr = self.clone();
         let id_c = id.clone();
@@ -532,12 +1184,29 @@ impl DownloadManager {
         let dir_p = download_dir.to_path_buf();
 
         std::thread::spawn(move || {
-            let valid_url = match url::Url::parse(&url_s) {
-                Ok(u) if matches!(u.scheme(), "http" | "https") && !u.as_str().starts_with('-') => {
-                    u.to_string()
+            struct ActiveDlGuard;
+            impl Drop for ActiveDlGuard {
+                fn drop(&mut self) {
+                    ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::AcqRel);
                 }
-                _ => {
-                    let msg = "Schema URL non valido per download HTTP".to_string();
+            }
+            let prev = ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::AcqRel);
+            let _active_guard = ActiveDlGuard;
+            if prev >= MAX_ACTIVE_DOWNLOADS {
+                let msg = format!(
+                    "Limite download simultanei raggiunto ({})",
+                    MAX_ACTIVE_DOWNLOADS
+                );
+                mgr.update_item(&id_c, |it| {
+                    it.status = DownloadStatus::Failed(msg.clone());
+                    it.detail_note = msg;
+                });
+                return;
+            }
+
+            let (valid_url_parsed, pinned_addr) = match validate_public_http_url_pinned(&url_s) {
+                Ok(pair) => pair,
+                Err(msg) => {
                     mgr.update_item(&id_c, |it| {
                         it.status = DownloadStatus::Failed(msg.clone());
                         it.detail_note = msg;
@@ -545,13 +1214,15 @@ impl DownloadManager {
                     return;
                 }
             };
+            let valid_url = valid_url_parsed.to_string();
+            let resolve_arg = format_curl_resolve(&valid_url_parsed, &pinned_addr);
 
             let _ = fs::create_dir_all(&dir_p);
             mgr.update_item(&id_c, |it| {
                 it.status = DownloadStatus::Downloading;
             });
 
-            let (content_len, supports_ranges) = probe_http_head(&valid_url);
+            let (content_len, supports_ranges) = probe_http_head(&valid_url, &resolve_arg);
             if let Some(total) = content_len {
                 mgr.update_item(&id_c, |it| {
                     it.total_bytes = total;
@@ -574,19 +1245,26 @@ impl DownloadManager {
                     let part_path = dir_p.join(format!(".{}.part{}", id_c, idx));
                     part_paths.push(part_path.clone());
                     let u_clone = valid_url.clone();
+                    let r_clone = resolve_arg.clone();
                     let p_clone = progress.clone();
                     handles.push(std::thread::spawn(move || -> Result<(), String> {
                         let range_arg = format!("{}-{}", start, end);
                         let p_str = part_path.to_string_lossy().to_string();
                         let st = Command::new("curl")
                             .args([
-                                "-fsSL",
+                                "-fsS",
+                                "--max-redirs",
+                                "0",
                                 "--proto",
                                 "=http,https",
-                                "--proto-redir",
-                                "=http,https",
-                                "--max-time",
-                                "120",
+                                "--connect-timeout",
+                                "15",
+                                "--speed-limit",
+                                "1024",
+                                "--speed-time",
+                                "30",
+                                "--resolve",
+                                &r_clone,
                                 "-r",
                                 &range_arg,
                                 "-o",
@@ -670,62 +1348,19 @@ impl DownloadManager {
             } else {
                 mgr.update_item(&id_c, |it| {
                     it.kind = DownloadKind::HttpSegmented { connections: 1 };
-                    it.detail_note = "Download stream singolo".to_string();
+                    it.detail_note =
+                        "Download stream singolo resiliente (.ilpanda.part)".to_string();
                 });
-                let tmp_dest = dir_p.join(format!(".{}.downloading", id_c));
-                let d_str = tmp_dest.to_string_lossy().to_string();
-                let res = Command::new("curl")
-                    .args([
-                        "-fsSL",
-                        "--proto",
-                        "=http,https",
-                        "--proto-redir",
-                        "=http,https",
-                        "--max-time",
-                        "180",
-                        "-o",
-                        &d_str,
-                        "--",
-                        &valid_url,
-                    ])
-                    .status();
-                match res {
-                    Ok(st) if st.success() => {
-                        strip_execute_permissions(&tmp_dest);
-                        if let Err(e) = fs::rename(&tmp_dest, &dest) {
-                            let _ = fs::remove_file(&tmp_dest);
-                            let msg = e.to_string();
-                            mgr.update_item(&id_c, |it| {
-                                it.status = DownloadStatus::Failed(msg.clone());
-                                it.detail_note = msg;
-                            });
-                        } else {
-                            let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-                            mgr.update_item(&id_c, |it| {
-                                it.downloaded_bytes = size;
-                                it.total_bytes = it.total_bytes.max(size);
-                                it.status = DownloadStatus::Completed;
-                                it.detail_note = "Completato".to_string();
-                            });
-                        }
-                    }
-                    Ok(st) => {
-                        let _ = fs::remove_file(&tmp_dest);
-                        let msg = format!("Errore curl (code {:?})", st.code());
-                        mgr.update_item(&id_c, |it| {
-                            it.status = DownloadStatus::Failed(msg.clone());
-                            it.detail_note = msg;
-                        });
-                    }
-                    Err(e) => {
-                        let _ = fs::remove_file(&tmp_dest);
-                        let msg = e.to_string();
-                        mgr.update_item(&id_c, |it| {
-                            it.status = DownloadStatus::Failed(msg.clone());
-                            it.detail_note = msg;
-                        });
-                    }
-                }
+                mgr.run_resumable_single_stream(
+                    &id_c,
+                    &valid_url,
+                    &dir_p,
+                    &dest,
+                    0,
+                    None,
+                    None,
+                    auto_resume,
+                );
             }
         });
 
@@ -742,20 +1377,25 @@ impl DownloadManager {
             parse_magnet_uri(source)?
         } else {
             let bytes = if source.starts_with("http://") || source.starts_with("https://") {
-                validate_public_http_url(source)?;
+                let (validated_url, pinned_addr) = validate_public_http_url_pinned(source)?;
+                let resolve_arg = format_curl_resolve(&validated_url, &pinned_addr);
                 let out = Command::new("curl")
                     .args([
-                        "-fsSL",
+                        "-fsS",
+                        "--max-redirs",
+                        "0",
                         "--proto",
                         "=http,https",
-                        "--proto-redir",
-                        "=http,https",
+                        "--connect-timeout",
+                        "15",
                         "--max-time",
                         "25",
                         "--max-filesize",
                         "10485760",
+                        "--resolve",
+                        &resolve_arg,
                         "--",
-                        source,
+                        validated_url.as_str(),
                     ])
                     .output()
                     .map_err(|e| e.to_string())?;
@@ -769,6 +1409,13 @@ impl DownloadManager {
                 out.stdout
             } else {
                 let clean_path = source.strip_prefix("file://").unwrap_or(source);
+                let meta = fs::symlink_metadata(clean_path).map_err(|e| e.to_string())?;
+                if !meta.file_type().is_file() {
+                    return Err("Il percorso .torrent non è un file regolare (M-01)".into());
+                }
+                if meta.len() > MAX_LOCAL_TORRENT_BYTES {
+                    return Err("Il file .torrent supera il limite massimo di 10 MB (M-01)".into());
+                }
                 fs::read(clean_path).map_err(|e| e.to_string())?
             };
             parse_torrent_bytes(&bytes)?
@@ -797,6 +1444,13 @@ impl DownloadManager {
             total_bytes: meta.total_length,
             downloaded_bytes: 0,
             detail_note: format!("Announce BitTorrent ({})...", &meta.info_hash_hex[..10]),
+            dedup_key: compute_dedup_key(source),
+            category: DownloadCategory::Files,
+            etag: None,
+            last_modified: None,
+            supports_range: false,
+            sha256_hex: None,
+            mime_type: Some("application/x-bittorrent".to_string()),
         };
         self.items.write().unwrap().insert(0, item);
 
@@ -815,6 +1469,9 @@ impl DownloadManager {
             let mut peers: Vec<SocketAddr> = Vec::new();
             let mut peer_set = std::collections::HashSet::new();
             for tr in meta.trackers.iter().take(12) {
+                if peers.len() >= 128 {
+                    break;
+                }
                 if (tr.starts_with("http://") || tr.starts_with("https://"))
                     && validate_public_http_url(tr).is_ok()
                 {
@@ -1024,6 +1681,11 @@ const DANGEROUS_EXTS: &[&str] = &[
     ".gadget",
     ".inf",
     ".sct",
+    ".apk",
+    ".jnlp",
+    ".command",
+    ".tool",
+    ".workflow",
 ];
 
 fn has_dangerous_ext(name_or_path: &str) -> bool {
@@ -1034,9 +1696,33 @@ fn has_dangerous_ext(name_or_path: &str) -> bool {
     DANGEROUS_EXTS.iter().any(|ext| trimmed.ends_with(ext))
 }
 
-/// Checks a Content-Disposition header value for dangerous executable filenames.
+fn split_semicolon_quote_aware(input: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (idx, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ';' if !in_quotes => {
+                parts.push(&input[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&input[start..]);
+    parts
+}
+
+/// Checks a Content-Disposition header value for dangerous executable filenames (quote-aware, M-04).
 pub fn is_dangerous_content_disposition(header_val: &str) -> bool {
-    for part in header_val.split(';') {
+    for part in split_semicolon_quote_aware(header_val) {
         let p = part.trim();
         let lower = p.to_ascii_lowercase();
         if let Some(rest) = lower
@@ -1107,17 +1793,48 @@ pub fn is_dangerous_download_url(raw_url: &str) -> bool {
 fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_multicast()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0xC0) == 64) // CGNAT 100.64.0.0/10
+                || (o[0] == 192 && o[1] == 0 && (o[2] == 0 || o[2] == 2)) // IETF/TEST-NET-1
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // Benchmarking 198.18.0.0/15
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100) // TEST-NET-2
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113) // TEST-NET-3
+                || o[0] >= 240 // Reserved 240.0.0.0/4
         }
         std::net::IpAddr::V6(v6) => {
+            let seg = v6.segments();
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_disallowed_ip(std::net::IpAddr::V4(mapped));
+            }
+            if let Some(compat) = v6.to_ipv4() {
+                return is_disallowed_ip(std::net::IpAddr::V4(compat));
+            }
+            // NAT64 well-known/local prefix 64:ff9b::/96, 64:ff9b:1::/48
+            if seg[0] == 0x0064 && seg[1] == 0xff9b {
+                return true;
+            }
+            // 6to4 2002::/16 carrying private IPv4
+            if seg[0] == 0x2002 {
+                let embedded = std::net::Ipv4Addr::new(
+                    (seg[1] >> 8) as u8,
+                    (seg[1] & 0xFF) as u8,
+                    (seg[2] >> 8) as u8,
+                    (seg[2] & 0xFF) as u8,
+                );
+                if is_disallowed_ip(std::net::IpAddr::V4(embedded)) {
+                    return true;
+                }
+            }
+            // Documentation 2001:db8::/32 and deprecated site-local fec0::/10
+            if (seg[0] == 0x2001 && seg[1] == 0x0db8) || (seg[0] & 0xFFC0) == 0xFEC0 {
+                return true;
             }
             v6.is_loopback()
                 || v6.is_unspecified()
@@ -1128,7 +1845,7 @@ fn is_disallowed_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
+fn validate_public_http_url_pinned(raw_url: &str) -> Result<(url::Url, SocketAddr), String> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() || trimmed.starts_with('-') {
         return Err("URL non valido".into());
@@ -1148,22 +1865,37 @@ fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
     {
         return Err("Host locale bloccato da politica anti-SSRF".into());
     }
+    let port = parsed.port_or_known_default().unwrap_or(80);
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
         if is_disallowed_ip(ip) {
             return Err("Indirizzo IP privato/locale bloccato (SSRF)".into());
         }
-    } else {
-        let port = parsed.port_or_known_default().unwrap_or(80);
-        use std::net::ToSocketAddrs;
-        if let Ok(addrs) = (host, port).to_socket_addrs() {
-            for addr in addrs {
-                if is_disallowed_ip(addr.ip()) {
-                    return Err("Host risolto su rete privata/loopback bloccato (SSRF)".into());
-                }
-            }
+        return Ok((parsed, SocketAddr::new(ip, port)));
+    }
+    use std::net::ToSocketAddrs;
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("Risoluzione DNS fallita (fail-closed SSRF): {}", e))?
+        .collect();
+    if addrs.is_empty() {
+        return Err("Nessun indirizzo IP risolto (fail-closed SSRF)".into());
+    }
+    for addr in &addrs {
+        if is_disallowed_ip(addr.ip()) {
+            return Err("Host risolto su rete privata/loopback bloccato (SSRF)".into());
         }
     }
-    Ok(parsed)
+    Ok((parsed, addrs[0]))
+}
+
+fn format_curl_resolve(url: &url::Url, addr: &SocketAddr) -> String {
+    let host = url.host_str().unwrap_or("").trim_matches(['[', ']']);
+    let port = addr.port();
+    format!("{}:{}:{}", host, port, addr.ip())
+}
+
+fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
+    validate_public_http_url_pinned(raw_url).map(|(u, _)| u)
 }
 
 fn strip_execute_permissions(path: &Path) {
@@ -1178,19 +1910,23 @@ fn strip_execute_permissions(path: &Path) {
     }
 }
 
-fn probe_http_head(url: &str) -> (Option<u64>, bool) {
+fn probe_http_head(url: &str, resolve_arg: &str) -> (Option<u64>, bool) {
     if url.trim().starts_with('-') {
         return (None, false);
     }
     let out = match Command::new("curl")
         .args([
-            "-fsSIL",
+            "-fsSI",
+            "--max-redirs",
+            "0",
             "--proto",
             "=http,https",
-            "--proto-redir",
-            "=http,https",
-            "--max-time",
+            "--connect-timeout",
             "10",
+            "--max-time",
+            "15",
+            "--resolve",
+            resolve_arg,
             "--",
             url,
         ])
@@ -1218,21 +1954,44 @@ fn probe_http_head(url: &str) -> (Option<u64>, bool) {
 }
 
 fn merge_parts(parts: &[PathBuf], dest: &Path) -> Result<u64, String> {
-    let mut out = fs::File::create(dest).map_err(|e| e.to_string())?;
+    let tmp_dest = dest.with_extension(format!("merging.tmp.{}", std::process::id()));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut out = opts.open(&tmp_dest).map_err(|e| e.to_string())?;
     let mut total: u64 = 0;
     let mut buf = [0u8; 65536];
     for p in parts {
-        let mut f = fs::File::open(p).map_err(|e| e.to_string())?;
+        let mut f = fs::File::open(p).map_err(|e| {
+            let _ = fs::remove_file(&tmp_dest);
+            e.to_string()
+        })?;
         loop {
-            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            let n = f.read(&mut buf).map_err(|e| {
+                let _ = fs::remove_file(&tmp_dest);
+                e.to_string()
+            })?;
             if n == 0 {
                 break;
             }
-            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            out.write_all(&buf[..n]).map_err(|e| {
+                let _ = fs::remove_file(&tmp_dest);
+                e.to_string()
+            })?;
             total += n as u64;
         }
     }
-    strip_execute_permissions(dest);
+    let _ = out.sync_all();
+    drop(out);
+    strip_execute_permissions(&tmp_dest);
+    fs::rename(&tmp_dest, dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp_dest);
+        e.to_string()
+    })?;
     Ok(total)
 }
 
@@ -1252,25 +2011,34 @@ fn announce_http_tracker(
     tracker_url: &str,
     info_hash: &[u8; 20],
 ) -> Result<Vec<SocketAddr>, String> {
-    let _validated = validate_public_http_url(tracker_url)?;
-    let sep = if tracker_url.contains('?') { '&' } else { '?' };
+    let (validated, pinned_addr) = validate_public_http_url_pinned(tracker_url)?;
+    let resolve_arg = format_curl_resolve(&validated, &pinned_addr);
+    let sep = if validated.as_str().contains('?') {
+        '&'
+    } else {
+        '?'
+    };
     let full = format!(
         "{}{}info_hash={}&peer_id=-MP0100-ILPANDA00001&port=6881&uploaded=0&downloaded=0&left=1000&compact=1&event=started",
-        tracker_url,
+        validated.as_str(),
         sep,
         pct_encode_bytes(info_hash)
     );
     let out = Command::new("curl")
         .args([
-            "-fsSL",
+            "-fsS",
+            "--max-redirs",
+            "0",
             "--proto",
             "=http,https",
-            "--proto-redir",
-            "=http,https",
+            "--connect-timeout",
+            "5",
             "--max-time",
             "8",
             "--max-filesize",
             "524288",
+            "--resolve",
+            &resolve_arg,
             "--",
             &full,
         ])
@@ -1348,4 +2116,115 @@ fn test_bt_handshake(addr: SocketAddr, info_hash: &[u8; 20]) -> bool {
         return false;
     }
     reply[0] == 19 && &reply[1..20] == b"BitTorrent protocol" && &reply[28..48] == info_hash
+}
+
+#[cfg(test)]
+mod spec_v113_tests {
+    use super::*;
+
+    #[test]
+    fn download_category_classification_and_dir_resolution() {
+        assert_eq!(
+            DownloadCategory::classify("movie.mkv", None),
+            DownloadCategory::Video
+        );
+        assert_eq!(
+            DownloadCategory::classify("song.flac", None),
+            DownloadCategory::Music
+        );
+        assert_eq!(
+            DownloadCategory::classify("photo.webp", None),
+            DownloadCategory::Images
+        );
+        assert_eq!(
+            DownloadCategory::classify("archive.tar.gz", None),
+            DownloadCategory::Files
+        );
+        assert_eq!(
+            DownloadCategory::classify("blob", Some("video/mp4")),
+            DownloadCategory::Video
+        );
+        let cfg = crate::config::DownloadsConfig {
+            default_dir: "/dl/default".into(),
+            video_dir: "/dl/videos".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            DownloadCategory::Video.resolve_dir(&cfg),
+            PathBuf::from("/dl/videos")
+        );
+        assert_eq!(
+            DownloadCategory::Music.resolve_dir(&cfg),
+            PathBuf::from("/dl/default")
+        );
+    }
+
+    #[test]
+    fn dedup_key_normalizes_fragment_and_scheme() {
+        assert_eq!(
+            compute_dedup_key("HTTPS://Example.COM/file.zip#section1"),
+            compute_dedup_key("https://example.com/file.zip#other")
+        );
+    }
+
+    #[test]
+    fn progress_summary_formats_remaining_and_unknown() {
+        let s = format_progress_summary(100 * 1024 * 1024, 1024 * 1024 * 1024);
+        assert!(s.contains("100.0 MB su 1.00 GB"));
+        assert!(s.contains("Mancano 924.0 MB"));
+        let u = format_progress_summary(100 * 1024 * 1024, 0);
+        assert!(u.contains("dimensione totale non dichiarata"));
+    }
+
+    #[test]
+    fn journal_recovery_restores_interrupted_part_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("big.iso");
+        let part = part_path_for(&dest);
+        fs::write(&part, vec![42u8; 4096]).unwrap();
+        let journal = tmp.path().join("downloads_journal.json");
+        let item = DownloadItem {
+            id: "dl-test-1".into(),
+            filename: "big.iso".into(),
+            source_url: "https://example.com/big.iso".into(),
+            dest_path: dest.to_string_lossy().to_string(),
+            kind: DownloadKind::HttpSegmented { connections: 1 },
+            status: DownloadStatus::Downloading,
+            total_bytes: 1024 * 1024,
+            downloaded_bytes: 1024,
+            detail_note: "in corso".into(),
+            dedup_key: compute_dedup_key("https://example.com/big.iso"),
+            category: DownloadCategory::Files,
+            etag: Some("\"abc\"".into()),
+            last_modified: None,
+            supports_range: true,
+            sha256_hex: None,
+            mime_type: None,
+        };
+        fs::write(&journal, serde_json::to_vec(&vec![item]).unwrap()).unwrap();
+        let mgr = DownloadManager::with_journal(journal);
+        let list = mgr.list_downloads();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].status, DownloadStatus::Paused);
+        assert_eq!(list[0].downloaded_bytes, 4096);
+    }
+
+    #[test]
+    fn p2p_magnet_requires_manual_approval_and_deduplicates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = DownloadManager::new();
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=linux.iso";
+        let o1 = mgr.enqueue_p2p_pending(magnet, tmp.path()).unwrap();
+        let id1 = match o1 {
+            DownloadStartOutcome::PendingApproval(id) => id,
+            other => panic!("Expected PendingApproval, got {:?}", other),
+        };
+        let o2 = mgr.enqueue_p2p_pending(magnet, tmp.path()).unwrap();
+        assert_eq!(o2, DownloadStartOutcome::PendingApproval(id1.clone()));
+        assert_eq!(mgr.list_downloads().len(), 1);
+        assert_eq!(
+            mgr.list_downloads()[0].status,
+            DownloadStatus::PendingApproval
+        );
+    }
 }

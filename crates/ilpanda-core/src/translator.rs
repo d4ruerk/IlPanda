@@ -452,8 +452,8 @@ impl LocalTranslatorManager {
         best.0
     }
 
-    /// Builds a self-contained, URL-preserving DOM TreeWalker translator script.
-    pub fn generate_in_place_translator_js(&self, target_lang: &str, auto_detect: bool) -> String {
+    /// Exports installed offline dictionaries targeting `target_lang` as JSON (reused by video subtitles §10.4).
+    pub fn export_packs_json_for_target(&self, target_lang: &str) -> String {
         let target = if target_lang.eq_ignore_ascii_case("en") {
             "en"
         } else {
@@ -479,7 +479,18 @@ impl LocalTranslatorManager {
             }
         }
 
-        let packs_json = serde_json::to_string(&merged_packs).unwrap_or_else(|_| "{}".to_string());
+        serde_json::to_string(&merged_packs).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Builds a self-contained, URL-preserving DOM TreeWalker translator script.
+    /// Precompiles phrase regexes once outside the DOM walk (IND-03) and keeps state closure-scoped.
+    pub fn generate_in_place_translator_js(&self, target_lang: &str, auto_detect: bool) -> String {
+        let target = if target_lang.eq_ignore_ascii_case("en") {
+            "en"
+        } else {
+            "it"
+        };
+        let packs_json = self.export_packs_json_for_target(target);
         let auto_flag = if auto_detect { "true" } else { "false" };
 
         format!(
@@ -488,8 +499,12 @@ impl LocalTranslatorManager {
   var AUTO = {auto_flag};
   var PACKS = {packs_json};
   var SKIP = {{SCRIPT:1,STYLE:1,CODE:1,PRE:1,TEXTAREA:1,INPUT:1,SELECT:1,OPTION:1,SVG:1,NOSCRIPT:1}};
-
-  if (!window.__ilpandaOrigText) window.__ilpandaOrigText = new WeakMap();
+  var STATE_KEY = "__ilpandaTxState";
+  var st = (typeof globalThis === "object" ? globalThis : window)[STATE_KEY];
+  if (!st) {{
+    st = {{ orig: new WeakMap(), active: false }};
+    try {{ Object.defineProperty(globalThis, STATE_KEY, {{ value: st, enumerable: false, configurable: true }}); }} catch (_) {{ window[STATE_KEY] = st; }}
+  }}
 
   function detectLang() {{
     if (AUTO) {{
@@ -524,12 +539,11 @@ impl LocalTranslatorManager {
     return rep;
   }}
 
-  function translateSentence(text, dict, phrases) {{
+  function translateSentence(text, compiled) {{
     var out = text;
-    for (var i = 0; i < phrases.length; i++) {{
-      var p = phrases[i];
-      var re = new RegExp("\\b" + p.replace(/[.*+?^${{}}()|[\]\\]/g, "\\$&") + "\\b", "gi");
-      out = out.replace(re, function(m) {{ return matchCase(m, dict[p]); }});
+    for (var i = 0; i < compiled.length; i++) {{
+      var entry = compiled[i];
+      out = out.replace(entry.re, function(m) {{ return matchCase(m, entry.rep); }});
     }}
     return out;
   }}
@@ -544,10 +558,10 @@ impl LocalTranslatorManager {
     var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
     var n;
     while ((n = w.nextNode())) {{
-      var orig = window.__ilpandaOrigText.get(n);
+      var orig = st.orig.get(n);
       if (orig !== undefined) n.nodeValue = orig;
     }}
-    window.__ilpandaTxActive = false;
+    st.active = false;
     removeBanner();
   }}
 
@@ -572,7 +586,7 @@ impl LocalTranslatorManager {
     document.body && document.body.appendChild(bar);
   }}
 
-  if (window.__ilpandaTxActive) {{
+  if (st.active) {{
     restoreOriginal();
     return;
   }}
@@ -588,6 +602,12 @@ impl LocalTranslatorManager {
     showBanner(srcLang, 0);
     return;
   }}
+  var compiled = phrases.map(function(p) {{
+    return {{
+      re: new RegExp("\\b" + p.replace(/[.*+?^${{}}()|[\]\\]/g, "\\$&") + "\\b", "gi"),
+      rep: dict[p]
+    }};
+  }});
 
   var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {{
     acceptNode: function(node) {{
@@ -602,15 +622,15 @@ impl LocalTranslatorManager {
   while ((cur = walker.nextNode())) nodes.push(cur);
   for (var i = 0; i < nodes.length; i++) {{
     var n = nodes[i];
-    if (!window.__ilpandaOrigText.has(n)) window.__ilpandaOrigText.set(n, n.nodeValue);
-    var orig = window.__ilpandaOrigText.get(n);
-    var rep = translateSentence(orig, dict, phrases);
+    if (!st.orig.has(n)) st.orig.set(n, n.nodeValue);
+    var orig = st.orig.get(n);
+    var rep = translateSentence(orig, compiled);
     if (rep !== orig) {{
       n.nodeValue = rep;
       changed++;
     }}
   }}
-  window.__ilpandaTxActive = true;
+  st.active = true;
   showBanner(srcLang, changed);
 }})();"##,
             target = target,

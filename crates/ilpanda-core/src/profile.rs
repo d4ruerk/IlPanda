@@ -28,6 +28,22 @@ fn sanitize_identifier(input: &str) -> anyhow::Result<&str> {
     Ok(trimmed)
 }
 
+fn sanitize_file_identifier(input: &str) -> anyhow::Result<&str> {
+    let safe = sanitize_identifier(input)?;
+    if safe.starts_with('.')
+        || matches!(
+            safe.to_ascii_lowercase().as_str(),
+            "config_override.toml" | "vault.enc" | "master_config.toml"
+        )
+    {
+        anyhow::bail!(
+            "Reserved internal filename cannot be overwritten: '{}'",
+            input
+        );
+    }
+    Ok(safe)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtensionMetadata {
     pub id: String,
@@ -68,7 +84,7 @@ impl ProfileManager {
             ExtensionMetadata {
                 id: MUST_SHIELD_ID.to_string(),
                 name: "AdBlock (Nativo)".to_string(),
-                version: "1.1.2".to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
                 permissions: vec![
                     "webRequest".to_string(),
                     "webRequestBlocking".to_string(),
@@ -241,13 +257,17 @@ impl ProfileManager {
         let mut active_id = self.active_profile_id.write().await;
         *active_id = safe_id.to_string();
 
+        let created_at_utc = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let mut profs = self.profiles.write().await;
         profs.insert(
             safe_id.to_string(),
             ProfileMetadata {
                 id: safe_id.to_string(),
                 name: format!("Profile {}", safe_id),
-                created_at_utc: 0,
+                created_at_utc,
                 is_locked: false,
             },
         );
@@ -261,6 +281,11 @@ impl ProfileManager {
         if let Some(mut key) = key_lock.take() {
             let _ = &mut key;
         }
+        let active_id = self.active_profile_id.read().await.clone();
+        let mut profs = self.profiles.write().await;
+        if let Some(meta) = profs.get_mut(&active_id) {
+            meta.is_locked = true;
+        }
     }
 
     /// Encrypt and save profile file with fresh CSPRNG 12-byte nonce + RFC 8439 ChaCha20-Poly1305 (`nonce || ciphertext || tag`)
@@ -271,7 +296,7 @@ impl ProfileManager {
         data: &[u8],
     ) -> anyhow::Result<()> {
         let safe_id = sanitize_identifier(profile_id)?;
-        let safe_file = sanitize_identifier(filename)?;
+        let safe_file = sanitize_file_identifier(filename)?;
 
         let key_lock = self.active_key.read().await;
         let key = key_lock
@@ -298,11 +323,14 @@ impl ProfileManager {
         let tmp_path = prof_dir.join(format!("{}.tmp.{}", safe_file, std::process::id()));
         {
             use std::io::Write;
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&tmp_path)?;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp_path)?;
             f.write_all(&blob)?;
             f.sync_all()?;
         }
@@ -322,7 +350,7 @@ impl ProfileManager {
         filename: &str,
     ) -> anyhow::Result<Vec<u8>> {
         let safe_id = sanitize_identifier(profile_id)?;
-        let safe_file = sanitize_identifier(filename)?;
+        let safe_file = sanitize_file_identifier(filename)?;
 
         let key_lock = self.active_key.read().await;
         let key = key_lock

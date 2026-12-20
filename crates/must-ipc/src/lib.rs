@@ -53,6 +53,8 @@ pub enum IpcError {
     InvalidMagic,
     UnsupportedVersion(u16),
     InvalidChannel(u8),
+    InvalidFlags(u8),
+    TrailingBytes(usize),
     PayloadTooLarge(usize),
 }
 
@@ -63,6 +65,8 @@ impl fmt::Display for IpcError {
             Self::InvalidMagic => write!(f, "Invalid IPC magic header"),
             Self::UnsupportedVersion(v) => write!(f, "Unsupported IPC version: {}", v),
             Self::InvalidChannel(c) => write!(f, "Invalid IPC channel id: {}", c),
+            Self::InvalidFlags(fl) => write!(f, "Non-zero reserved IPC flags byte: {}", fl),
+            Self::TrailingBytes(n) => write!(f, "Unexpected {} trailing bytes after IPC frame", n),
             Self::PayloadTooLarge(n) => {
                 write!(f, "IPC payload {} exceeds cap {}", n, MAX_FRAME_BYTES)
             }
@@ -101,6 +105,9 @@ pub fn decode_frame(raw: &[u8]) -> Result<IpcEnvelope, IpcError> {
         return Err(IpcError::UnsupportedVersion(version));
     }
     let channel = IpcChannelKind::from_u8(raw[6])?;
+    if raw[7] != 0 {
+        return Err(IpcError::InvalidFlags(raw[7]));
+    }
     let correlation_id = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
     let payload_len = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]) as usize;
     if payload_len > MAX_FRAME_BYTES {
@@ -111,6 +118,9 @@ pub fn decode_frame(raw: &[u8]) -> Result<IpcEnvelope, IpcError> {
         .ok_or(IpcError::PayloadTooLarge(payload_len))?;
     if raw.len() < total_len {
         return Err(IpcError::Truncated);
+    }
+    if raw.len() > total_len {
+        return Err(IpcError::TrailingBytes(raw.len() - total_len));
     }
     Ok(IpcEnvelope {
         channel,

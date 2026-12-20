@@ -14,18 +14,12 @@ finish-args:
   - --share=network
   - --device=dri
 
-  # Filesystem permissions
+  # Filesystem permissions (sandboxed ~/.var/app/io.github.d4ruerk.IlPanda for data/config)
   - --filesystem=xdg-download
-  - --filesystem=~/.local/share/ilpanda:create
-  - --filesystem=xdg-data/ilpanda:create
-  - --filesystem=xdg-config/ilpanda:create
 
   # Freedesktop Portals (DynamicLauncher for WebApps, Update Notifications)
   - --talk-name=org.freedesktop.portal.DynamicLauncher
   - --talk-name=org.freedesktop.portal.Desktop
-
-  # Nested Sandbox Architecture (zypak support for sub-sandboxing web tabs)
-  - --allow=devel
 
 build-options:
   append-path: /usr/lib/sdk/rust/bin
@@ -44,10 +38,9 @@ modules:
     buildsystem: simple
     build-commands:
       # Build release binaries from workspace root
-      - cargo build --release --workspace
+      - cargo build --release --locked --workspace
       # Install executables
       - install -Dm755 target/release/ilpanda /app/bin/ilpanda
-      - install -Dm755 target/release/ilpanda-vaultd /app/bin/ilpanda-vaultd
       - install -Dm755 target/release/ilpanda-mcp /app/bin/ilpanda-mcp
       # Install desktop file and metainfo
       - install -Dm644 io.github.d4ruerk.IlPanda.desktop /app/share/applications/io.github.d4ruerk.IlPanda.desktop

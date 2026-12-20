@@ -88,6 +88,9 @@ pub struct DnrParsedRule {
     #[serde(default)]
     pub excluded_domains: Vec<String>,
     pub is_block: bool,
+    /// Chrome MV3 DNR: `main_frame` blocking is opt-in (only when `resourceTypes` explicitly includes `main_frame`, H-11).
+    #[serde(default)]
+    pub applies_to_main_frame: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -145,6 +148,8 @@ pub struct InstalledExtension {
     pub locale_messages: HashMap<String, String>,
     #[serde(default)]
     pub dnr_rules: Vec<DnrParsedRule>,
+    #[serde(default)]
+    pub public_key_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -206,6 +211,7 @@ impl MustExtensionManager {
                     default_locale: Some("it".to_string()),
                     locale_messages: HashMap::new(),
                     dnr_rules: vec![],
+                    public_key_sha256: None,
                 },
             );
             let _ = self.persist_registry();
@@ -227,7 +233,28 @@ impl MustExtensionManager {
         let mut list: Vec<InstalledExtension> = self.extensions.values().cloned().collect();
         list.sort_by(|a, b| a.name.cmp(&b.name));
         let data = serde_json::to_string_pretty(&RegistryFile { extensions: list })?;
-        fs::write(&self.registry_path, data)?;
+        let tmp_path = self
+            .registry_path
+            .with_extension(format!("json.tmp.{}", std::process::id()));
+        {
+            use std::io::Write;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp_path)?;
+            f.write_all(data.as_bytes())?;
+            f.sync_all()?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        }
+        fs::rename(&tmp_path, &self.registry_path)?;
         Ok(())
     }
 
@@ -363,6 +390,7 @@ impl MustExtensionManager {
         let manifest_str = String::from_utf8_lossy(manifest_bytes);
         let manifest: ExtensionManifest = serde_json::from_str(&manifest_str)?;
 
+        let pubkey_sha256 = compute_crx_pubkey_sha256(&raw_bytes);
         let ext_id = derive_extension_id(&manifest, &raw_bytes);
         if ext_id == "must-shield-native@ilpanda"
             || self.extensions.get(&ext_id).is_some_and(|e| e.immutable)
@@ -374,35 +402,68 @@ impl MustExtensionManager {
         }
         let target_dir = self.extensions_root.join(&ext_id);
         let root_canon = fs::canonicalize(&self.extensions_root)?;
-        if target_dir.exists() {
-            let existing_canon = fs::canonicalize(&target_dir)?;
-            if !existing_canon.starts_with(&root_canon) || existing_canon == root_canon {
-                anyhow::bail!("Unsafe extension directory escape rejected");
+        if let Some(existing) = self.extensions.get(&ext_id) {
+            if !is_version_ge(&manifest.version, &existing.version) {
+                anyhow::bail!(
+                    "Extension downgrade blocked for '{}' ({} < {})",
+                    ext_id,
+                    manifest.version,
+                    existing.version
+                );
             }
-            if let Some(existing) = self.extensions.get(&ext_id) {
-                if !is_version_ge(&manifest.version, &existing.version) {
+            // M-20: Prevent unsigned/different-key package takeover of an existing extension ID
+            if let Some(ref existing_key) = existing.public_key_sha256 {
+                if pubkey_sha256.as_deref() != Some(existing_key.as_str()) {
                     anyhow::bail!(
-                        "Extension downgrade blocked for '{}' ({} < {})",
-                        ext_id,
-                        manifest.version,
-                        existing.version
+                        "Security Constraint: Extension '{}' update signing key mismatch (takeover blocked)",
+                        ext_id
                     );
                 }
             }
+        }
+        // Extract atomically into a staging dir first before replacing target_dir (M-20)
+        let staging_dir =
+            self.extensions_root
+                .join(format!(".staging-{}-{}", ext_id, std::process::id()));
+        if staging_dir.exists() {
+            let _ = fs::remove_dir_all(&staging_dir);
+        }
+        fs::create_dir_all(&staging_dir)?;
+        for (rel_path, content) in files {
+            let safe_rel = match sanitize_relative_path(&rel_path) {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = fs::remove_dir_all(&staging_dir);
+                    return Err(e);
+                }
+            };
+            let out_path = staging_dir.join(safe_rel);
+            if let Some(parent) = out_path.parent() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    let _ = fs::remove_dir_all(&staging_dir);
+                    return Err(e.into());
+                }
+            }
+            if let Err(e) = fs::write(out_path, content) {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(e.into());
+            }
+        }
+        if target_dir.exists() {
+            let existing_canon = fs::canonicalize(&target_dir)?;
+            if !existing_canon.starts_with(&root_canon) || existing_canon == root_canon {
+                let _ = fs::remove_dir_all(&staging_dir);
+                anyhow::bail!("Unsafe extension directory escape rejected");
+            }
             fs::remove_dir_all(&existing_canon)?;
         }
-        fs::create_dir_all(&target_dir)?;
+        fs::rename(&staging_dir, &target_dir)?;
 
-        for (rel_path, content) in files {
-            let safe_rel = sanitize_relative_path(&rel_path)?;
-            let out_path = target_dir.join(safe_rel);
-            if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(out_path, content)?;
-        }
-
-        self.register_installed(ext_id, manifest, source, target_dir)
+        let mut ext = self.register_installed(ext_id, manifest, source, target_dir)?;
+        ext.public_key_sha256 = pubkey_sha256;
+        self.extensions.insert(ext.id.clone(), ext.clone());
+        self.persist_registry()?;
+        Ok(ext)
     }
 
     fn register_installed(
@@ -443,6 +504,7 @@ impl MustExtensionManager {
             default_locale: manifest.default_locale,
             locale_messages,
             dnr_rules,
+            public_key_sha256: None,
         };
 
         self.extensions.insert(id, ext.clone());
@@ -496,8 +558,17 @@ impl MustExtensionManager {
         }
     }
 
+    /// Evaluates top-level navigation DNR rules (only rules explicitly targeting `main_frame`, H-11).
+    pub fn should_block_top_level_by_extensions(&self, target_url: &str) -> bool {
+        self.evaluate_dnr(target_url, true)
+    }
+
     /// Evaluates enabled Chrome MV3 declarativeNetRequest / Firefox WebExtension blocking rules.
     pub fn should_block_url_by_extensions(&self, target_url: &str) -> bool {
+        self.evaluate_dnr(target_url, false)
+    }
+
+    fn evaluate_dnr(&self, target_url: &str, main_frame_only: bool) -> bool {
         let parsed = match Url::parse(target_url) {
             Ok(u) => u,
             Err(_) => return false,
@@ -511,6 +582,9 @@ impl MustExtensionManager {
             }
             for rule in &ext.dnr_rules {
                 if !rule.is_block {
+                    continue;
+                }
+                if main_frame_only && !rule.applies_to_main_frame {
                     continue;
                 }
                 if !rule.excluded_domains.is_empty()
@@ -541,6 +615,43 @@ impl MustExtensionManager {
             }
         }
         false
+    }
+
+    /// Exports enabled extension DNR blocking rules as WebKit Content Blocker JSON entries (H-10).
+    pub fn to_content_blocker_rules(&self) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        for ext in self.extensions.values() {
+            if !ext.enabled {
+                continue;
+            }
+            for rule in &ext.dnr_rules {
+                if !rule.is_block {
+                    continue;
+                }
+                for dom in &rule.request_domains {
+                    let clean = dom.trim().to_ascii_lowercase();
+                    if clean.is_empty()
+                        || !clean
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+                    {
+                        continue;
+                    }
+                    let esc = clean.replace('.', "\\.");
+                    out.push(serde_json::json!({
+                        "trigger": {
+                            "url-filter": format!("^https?://([a-z0-9-]+\\.)*{}[:/]", esc),
+                            "load-type": ["third-party"]
+                        },
+                        "action": { "type": "block" }
+                    }));
+                    if out.len() >= 1024 {
+                        return out;
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub fn dnr_rule_count(&self) -> usize {
@@ -685,7 +796,14 @@ function __mustCreateWebExtApi() {{
       }}
     }},
     permissions: {{
-      contains: (_q, cb) => {{ const p = Promise.resolve(true); if (cb) p.then(cb); return p; }},
+      contains: (q, cb) => {{
+        const granted = {perms};
+        const reqPerms = (q && Array.isArray(q.permissions)) ? q.permissions : [];
+        const ok = reqPerms.every(p => granted.includes(p));
+        const p = Promise.resolve(ok);
+        if (cb) p.then(cb);
+        return p;
+      }},
       getAll: (cb) => {{ const p = Promise.resolve({{ permissions: {perms}, origins: ["<all_urls>"] }}); if (cb) p.then(cb); return p; }}
     }},
     action: {{ setBadgeText: () => Promise.resolve(), setBadgeBackgroundColor: () => Promise.resolve() }},
@@ -925,11 +1043,33 @@ fn parse_dnr_rules(install_dir: &Path, cfg: &DnrConfig) -> Vec<DnrParsedRule> {
             if url_filter.is_empty() && req_domains.is_empty() {
                 continue;
             }
+            let resource_types: Vec<String> = cond
+                .get("resourceTypes")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_ascii_lowercase()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let excluded_types: Vec<String> = cond
+                .get("excludedResourceTypes")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_ascii_lowercase()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // Per Chrome MV3 DNR spec, omitting resourceTypes excludes main_frame.
+            let applies_to_main_frame = resource_types.iter().any(|t| t == "main_frame")
+                && !excluded_types.iter().any(|t| t == "main_frame");
             parsed_rules.push(DnrParsedRule {
                 url_filter,
                 request_domains: req_domains,
                 excluded_domains: excl_domains,
                 is_block: true,
+                applies_to_main_frame,
             });
             if parsed_rules.len() >= 5000 {
                 return parsed_rules;
@@ -1132,6 +1272,43 @@ const MAX_ENTRIES: usize = 512;
 const MAX_SINGLE_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TOTAL_EXTRACTED_BYTES: usize = 50 * 1024 * 1024;
 
+fn compute_crx_pubkey_sha256(bytes: &[u8]) -> Option<String> {
+    if bytes.len() >= 16 && &bytes[0..4] == b"Cr24" {
+        let ver = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        if ver == 2 {
+            let pk_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+            if 16 + pk_len <= bytes.len() && pk_len > 0 {
+                let mut h = Sha256::new();
+                h.update(&bytes[16..16 + pk_len]);
+                return Some(format!("{:x}", h.finalize()));
+            }
+        } else if ver == 3 {
+            let hdr_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+            if 12 + hdr_len <= bytes.len() && hdr_len > 0 {
+                let mut h = Sha256::new();
+                h.update(&bytes[12..12 + hdr_len]);
+                return Some(format!("{:x}", h.finalize()));
+            }
+        }
+    }
+    None
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
 fn extract_zip_entries(data: &[u8]) -> anyhow::Result<HashMap<String, Vec<u8>>> {
     // Find End of Central Directory record (PK\x05\x06)
     let eocd_pos = data
@@ -1141,7 +1318,15 @@ fn extract_zip_entries(data: &[u8]) -> anyhow::Result<HashMap<String, Vec<u8>>> 
     if eocd_pos + 22 > data.len() {
         anyhow::bail!("Truncated ZIP EOCD");
     }
+    let disk_no = u16::from_le_bytes([data[eocd_pos + 4], data[eocd_pos + 5]]);
+    let cd_disk = u16::from_le_bytes([data[eocd_pos + 6], data[eocd_pos + 7]]);
+    if disk_no != 0 || cd_disk != 0 {
+        anyhow::bail!("Multi-disk ZIP archives are not supported (L-09)");
+    }
     let total_entries = u16::from_le_bytes([data[eocd_pos + 10], data[eocd_pos + 11]]) as usize;
+    if total_entries == 0xFFFF {
+        anyhow::bail!("ZIP64 archives are not supported (L-09)");
+    }
     if total_entries > MAX_ENTRIES {
         anyhow::bail!("ZIP archive exceeds maximum entry limit ({})", MAX_ENTRIES);
     }
@@ -1160,7 +1345,14 @@ fn extract_zip_entries(data: &[u8]) -> anyhow::Result<HashMap<String, Vec<u8>>> 
         if pos + 46 > data.len() || &data[pos..pos + 4] != b"PK\x01\x02" {
             anyhow::bail!("Invalid ZIP Central Directory header");
         }
+        let version_made_by = u16::from_le_bytes([data[pos + 4], data[pos + 5]]);
         let method = u16::from_le_bytes([data[pos + 10], data[pos + 11]]);
+        let expected_crc = u32::from_le_bytes([
+            data[pos + 16],
+            data[pos + 17],
+            data[pos + 18],
+            data[pos + 19],
+        ]);
         let comp_size = u32::from_le_bytes([
             data[pos + 20],
             data[pos + 21],
@@ -1176,12 +1368,23 @@ fn extract_zip_entries(data: &[u8]) -> anyhow::Result<HashMap<String, Vec<u8>>> 
         let name_len = u16::from_le_bytes([data[pos + 28], data[pos + 29]]) as usize;
         let extra_len = u16::from_le_bytes([data[pos + 30], data[pos + 31]]) as usize;
         let comment_len = u16::from_le_bytes([data[pos + 32], data[pos + 33]]) as usize;
+        let external_attrs = u32::from_le_bytes([
+            data[pos + 38],
+            data[pos + 39],
+            data[pos + 40],
+            data[pos + 41],
+        ]);
         let local_offset = u32::from_le_bytes([
             data[pos + 42],
             data[pos + 43],
             data[pos + 44],
             data[pos + 45],
         ]) as usize;
+
+        // L-08: Reject Unix symlink entries
+        if (version_made_by >> 8) == 3 && ((external_attrs >> 16) & 0o170000) == 0o120000 {
+            anyhow::bail!("Symlink entries are forbidden in extension archives (L-08)");
+        }
 
         if uncomp_size > MAX_SINGLE_FILE_BYTES {
             anyhow::bail!(
@@ -1228,6 +1431,24 @@ fn extract_zip_entries(data: &[u8]) -> anyhow::Result<HashMap<String, Vec<u8>>> 
             8 => inflate_raw(compressed, MAX_SINGLE_FILE_BYTES)?,
             other => anyhow::bail!("Unsupported ZIP compression method {} for {}", other, name),
         };
+        // L-08: Verify declared uncompressed size and CRC32 integrity
+        if decompressed.len() != uncomp_size {
+            anyhow::bail!(
+                "ZIP entry '{}' size mismatch (got {}, expected {})",
+                name,
+                decompressed.len(),
+                uncomp_size
+            );
+        }
+        let actual_crc = crc32_ieee(&decompressed);
+        if actual_crc != expected_crc {
+            anyhow::bail!(
+                "ZIP entry '{}' CRC32 mismatch (got {:08x}, expected {:08x})",
+                name,
+                actual_crc,
+                expected_crc
+            );
+        }
         total_extracted = total_extracted
             .checked_add(decompressed.len())
             .ok_or_else(|| anyhow::anyhow!("Total extracted size overflow"))?;

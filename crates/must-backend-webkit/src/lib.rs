@@ -14,8 +14,8 @@ use must_render_api::{
     TabId, TabSecurityPolicy, TabStats,
 };
 use must_sys::webkit::{
-    PermissionRequestHandle, PolicyDecisionHandle, WebContextHandle, WebKitRuntime,
-    WebKitSandboxProbe, WebViewHandle, WebViewSettingsConfig,
+    NavigationDecisionInfo, PermissionRequestHandle, PolicyDecisionHandle, WebContextHandle,
+    WebKitPermissionKind, WebKitRuntime, WebKitSandboxProbe, WebViewHandle, WebViewSettingsConfig,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -219,6 +219,25 @@ impl WebKitAdapter {
         lockdown_mode: bool,
         block_webrtc: bool,
     ) {
+        self.apply_view_settings_full(
+            view,
+            normalized_user_agent,
+            zoom_percent,
+            lockdown_mode,
+            block_webrtc,
+            true,
+        );
+    }
+
+    pub fn apply_view_settings_full(
+        &self,
+        view: WebViewHandle,
+        normalized_user_agent: Option<String>,
+        zoom_percent: u16,
+        lockdown_mode: bool,
+        block_webrtc: bool,
+        zero_telemetry: bool,
+    ) {
         self.runtime.apply_view_settings(
             view,
             &WebViewSettingsConfig {
@@ -227,6 +246,7 @@ impl WebKitAdapter {
                 force_software_compositing: self.hooks.force_software_compositing,
                 lockdown_mode,
                 block_webrtc,
+                zero_telemetry,
             },
         );
     }
@@ -256,6 +276,86 @@ impl WebKitAdapter {
     ) {
         self.runtime
             .add_user_script(view, js, all_frames, at_document_end);
+    }
+
+    pub fn add_user_script_isolated(
+        &self,
+        view: WebViewHandle,
+        js: &str,
+        world_name: &str,
+        all_frames: bool,
+        at_document_end: bool,
+        allow_list: &[&str],
+    ) {
+        self.runtime.add_user_script_isolated(
+            view,
+            js,
+            world_name,
+            all_frames,
+            at_document_end,
+            allow_list,
+        );
+    }
+
+    pub fn register_script_message_handler(
+        &self,
+        view: WebViewHandle,
+        handler_name: &str,
+        world_name: Option<&str>,
+    ) -> bool {
+        self.runtime
+            .register_script_message_handler(view, handler_name, world_name)
+    }
+
+    pub fn user_content_manager_raw(&self, view: WebViewHandle) -> *mut std::ffi::c_void {
+        self.runtime.user_content_manager_raw(view)
+    }
+
+    pub fn extract_js_result_string_ptr(&self, js_result: *mut std::ffi::c_void) -> Option<String> {
+        // Note: `extract_js_result_string` is only called from the GTK signal handler in `gui.rs`.
+        let _ = js_result;
+        None
+    }
+
+    pub fn compile_and_apply_content_filter(
+        &self,
+        view: WebViewHandle,
+        store_dir: &Path,
+        identifier: &str,
+        json_rules: &str,
+    ) -> bool {
+        self.runtime
+            .compile_and_apply_content_filter(view, store_dir, identifier, json_rules)
+    }
+
+    pub fn remove_all_content_filters(&self, view: WebViewHandle) {
+        self.runtime.remove_all_content_filters(view);
+    }
+
+    pub fn download_uri(&self, view: WebViewHandle, uri: &str) -> bool {
+        self.runtime.download_uri(view, uri)
+    }
+
+    pub fn run_javascript_in_world(&self, view: WebViewHandle, js: &str, world_name: &str) {
+        self.runtime.run_javascript_in_world(view, js, world_name);
+    }
+
+    pub fn navigation_decision_info(
+        &self,
+        decision: PolicyDecisionHandle,
+    ) -> NavigationDecisionInfo {
+        self.runtime.navigation_decision_info(decision)
+    }
+
+    pub fn classify_permission_request(
+        &self,
+        req: PermissionRequestHandle,
+    ) -> WebKitPermissionKind {
+        self.runtime.classify_permission_request(req)
+    }
+
+    pub fn runtime(&self) -> &WebKitRuntime {
+        &self.runtime
     }
 
     pub fn load_uri(&self, view: WebViewHandle, uri: &str) {

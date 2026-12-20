@@ -10,14 +10,14 @@
       IlPanda is an original web browser engineered in Rust on the Must architecture by d4ruerk, featuring per-site schemeful container isolation (Public Suffix List), adaptive workspace UI, and local zero-telemetry privacy protections.
     </p>
     <p>
-      Rendering status: IlPanda v1.1.2 uses WebKit2GTK as a transitory rendering backend on Linux (and a local TCP bridge on Windows/macOS) while native Must rendering components are phased in via must-render-api and must-compat.
+      Rendering status: IlPanda v1.1.3 uses WebKit2GTK as a transitory rendering backend on Linux (and a hardened local loopback bridge on Windows/macOS) while native Must rendering components are phased in via must-render-api and must-compat.
     </p>
     <ul>
       <li>Must Architecture in Rust: Schemeful eTLD+1 site isolation (PSL ICANN + PRIVATE) and background tab suspension</li>
       <li>Must Adaptive UI: Auto-hiding animated sidebar, compact mode, quick tiles, Spaces, and rounded floating viewport</li>
       <li>Native Chrome (.crx) &amp; Firefox (.xpi) WebExtension support with unified chrome.*/browser.* compatibility</li>
       <li>Must Shield: First-party Rust ad/tracker blocker with cosmetic CSS filtering and anti-fingerprinting protection</li>
-      <li>Out-of-Process Vault daemon with protected memory isolation and Canary honeypot traps</li>
+      <li>Out-of-Process helper confinement (Landlock LSM, NO_NEW_PRIVS, rlimits) and Canary honeypot traps</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.d4ruerk.IlPanda.desktop</launchable>
@@ -29,10 +29,14 @@
   <url type="bugtracker">https://github.com/d4ruerk/IlPanda/issues</url>
   <provides>
     <binary>ilpanda</binary>
-    <binary>ilpanda-vaultd</binary>
     <binary>ilpanda-mcp</binary>
   </provides>
   <releases>
+    <release version="1.1.3" date="2026-12-20">
+      <description>
+        <p>IlPanda v1.1.3: Fixes Flatpak startup deadlock (SESSION lock re-entrancy), per-profile &amp; private WebKit context isolation, multi-WebView tab stack with real suspension, native WebKit Content Blocker AdBlock &amp; DNR rules, isolated-world extension scripts, granular permission-request type checks, vault salt/DOM security fixes, SSRF/redirect hardening, WebApp desktop launcher isolation, GPL-3.0 verbatim license detection, and advanced isolated-world video player (0.25x-5x speed, 0-500% volume boost with limiter &amp; CORS guard, direct video download, and local subtitles/CC selector).</p>
+      </description>
+    </release>
     <release version="1.1.2" date="2026-12-18">
       <description>
         <p>IlPanda v1.1.2: Comprehensive security hardening (action token authentication, internal origin isolation via panda://internal/, exact localhost validation, WebKit permission-request/RESPONSE download enforcement, SSRF/bencode/UTF-8 PoC fixes, XDG vaultd encrypted storage, 600k OWASP PBKDF2 Vault v2 + auto-lock), HTTP/3 QUIC &amp; IPv4/IPv6 + full media/document support, GDPR Art. 20 UI export, and cohesive internal UI redesign across all screens.</p>

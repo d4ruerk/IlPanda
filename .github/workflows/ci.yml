@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   check-and-test:
     name: Workspace Check, Tests & Confinement Gates
@@ -13,13 +16,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
 
-      - name: Check workspace (--locked)
-        run: cargo check --locked --workspace --all-targets
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy (-D warnings)
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run workspace test suite
         run: cargo test --locked --workspace
+
+      - name: Smoke check --version
+        run: cargo run --locked --bin ilpanda -- --version
+
+      - name: Run master verification test suite
+        run: cargo run --locked --bin ilpanda -- --test-suite
 
       - name: Verify R4 WebKit symbol confinement
         run: |

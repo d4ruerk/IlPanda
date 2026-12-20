@@ -1,10 +1,10 @@
 <div align="center">
   <img src="assets/icons/ilpanda-128x128.png" alt="IlPanda Logo" width="128" height="128" />
-  <h1>🐼 IlPanda Browser (v1.1.2)</h1>
-  <p><strong>Browser web originale in Rust sviluppato da <code>d4ruerk</code> sull'architettura <em>Must</em>, barra laterale adattiva, isolamento per sito schemeful (PSL), supporto estensioni Chrome &amp; Firefox e sicurezza Zero-Trust.</strong></p>
+  <h1>🐼 IlPanda Browser (v1.1.3)</h1>
+  <p><strong>Browser web originale in Rust sviluppato da <code>d4ruerk</code> sull'architettura <em>Must</em>, barra laterale adattiva, isolamento per sito schemeful (PSL), player video avanzato, supporto estensioni Chrome &amp; Firefox e sicurezza Zero-Trust.</strong></p>
 
   <p>
-    <a href="https://github.com/d4ruerk/IlPanda/releases"><img src="https://img.shields.io/badge/version-1.1.2-2ecc71?style=flat-square" alt="Version 1.1.2" /></a>
+    <a href="https://github.com/d4ruerk/IlPanda/releases"><img src="https://img.shields.io/badge/version-1.1.3-2ecc71?style=flat-square" alt="Version 1.1.3" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL_3.0-blue.svg?style=flat-square" alt="License: GNU GPL-3.0" /></a>
     <a href="https://ko-fi.com/d4ruerk"><img src="https://img.shields.io/badge/Donate-Ko--fi-ff5e5b.svg?style=flat-square&logo=kofi&logoColor=white" alt="Support on Ko-fi" /></a>
     <a href="#compilazione-e-test"><img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20macOS-4a90e2?style=flat-square" alt="Cross Platform" /></a>
@@ -21,7 +21,7 @@
 ---
 
 ## ⚠️ Stato Attuale e Limiti Dichiarati (Trasparenza `R4`)
-* **Backend di rendering transitorio:** Su Linux, IlPanda v1.1.2 utilizza **WebKit2GTK** come backend di rendering transitorio tramite `crates/must-backend-webkit` e il router Strangler `must-render-api::compat` (LFR locale tracciato senza telemetria). Su Windows e macOS è presente un ponte applicativo TCP locale transitorio (`127.0.0.1:0`). Supporto nativo HTTP/1.1, HTTP/2, HTTP/3 (QUIC), IPv4/IPv6 e formati multimediali completi.
+* **Backend di rendering transitorio:** Su Linux, IlPanda v1.1.3 utilizza **WebKit2GTK 4.1** come backend di rendering transitorio tramite `crates/must-backend-webkit` con schede separate (`WebKitWebView` per tab, distrutte su sospensione), regole `WebKitUserContentFilterStore`, script isolati (`ilpanda_ext`, `ilpanda_media`), player video avanzato (`0.25x`–`5.0x`, volume boost `0%`–`500%` con limiter Web Audio, download diretto `http(s)` e sottotitoli locali `.vtt`/`.srt`/CC) e router Strangler `must-render-api::compat`. Su Windows e macOS è presente un ponte applicativo TCP locale transitorio (`127.0.0.1:0`). Supporto nativo HTTP/1.1, HTTP/2, HTTP/3 (QUIC), IPv4/IPv6 e formati multimediali completi.
 * **Crittografia Vault (`CRY-6`):** La crittografia applicativa (`ChaCha20-Poly1305` + `PBKDF2-HMAC-SHA256`) utilizza il CSPRNG di sistema (`CRY-1`) e supera i vettori ufficiali RFC/NIST (`CRY-2`), ma è un'**implementazione propria non ancora sottoposta ad audit di sicurezza esterno**.
 * **Estensioni WebExtension:** Il runtime `must-extensions` supporta il caricamento `.crx`/`.xpi`, match URL e injection di content script / CSS con shim `chrome.*` / `browser.*` (supporto parziale rispetto alle API complete dei browser monolitici; vedere [docs/extensions-compat.md](docs/extensions-compat.md)).
 * **Confinamento `unsafe` (`R7`):** Tutte le syscall OS e gli accessi WebKit FFI sono confinati in `crates/must-sys`, mentre 12 crate applicativi/engine applicano `#![forbid(unsafe_code)]`; i residui binding widget GTK3 di `ilpanda-app/src/gui.rs` sono inventariati in [docs/UNSAFE_AUDIT.md](docs/UNSAFE_AUDIT.md).

@@ -2,6 +2,7 @@
 name = "must-render-api"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 description = "Core rendering surface, ContentBackend, Strangler compat router, and DOM arena contract for Must."

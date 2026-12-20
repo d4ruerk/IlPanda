@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(IlPanda LANGUAGES C CXX VERSION 1.1.2)
+project(IlPanda LANGUAGES C CXX VERSION 1.1.3)
 
 # Multi-platform build & packaging for IlPanda (Linux, Windows 11, macOS)
 message(STATUS "Configuring IlPanda Browser v${PROJECT_VERSION} on ${CMAKE_SYSTEM_NAME}")
@@ -26,7 +26,6 @@ if(WIN32)
     # Windows 11 / 10 installation
     install(PROGRAMS 
         "${CMAKE_CURRENT_SOURCE_DIR}/target/${BIN_SUBDIR}/ilpanda.exe"
-        "${CMAKE_CURRENT_SOURCE_DIR}/target/${BIN_SUBDIR}/ilpanda-vaultd.exe"
         DESTINATION bin
     )
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/ilpanda.ico" DESTINATION bin)
@@ -37,7 +36,6 @@ elseif(APPLE)
     set(MACOS_APP "IlPanda.app")
     install(PROGRAMS 
         "${CMAKE_CURRENT_SOURCE_DIR}/target/${BIN_SUBDIR}/ilpanda"
-        "${CMAKE_CURRENT_SOURCE_DIR}/target/${BIN_SUBDIR}/ilpanda-vaultd"
         DESTINATION "${MACOS_APP}/Contents/MacOS"
     )
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/assets/macos/Info.plist" DESTINATION "${MACOS_APP}/Contents")
@@ -47,7 +45,6 @@ else()
     # Linux (FreeDesktop standard)
     install(PROGRAMS 
         "${CMAKE_CURRENT_SOURCE_DIR}/target/${BIN_SUBDIR}/ilpanda"
-        "${CMAKE_CURRENT_SOURCE_DIR}/target/${BIN_SUBDIR}/ilpanda-vaultd"
         DESTINATION bin
     )
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/io.github.d4ruerk.IlPanda.desktop" DESTINATION share/applications)
