@@ -15,3 +15,7 @@ Benvenuto nel progetto **IlPanda**!
 4. Apri una Pull Request descrivendo accuratamente le modifiche apportate.
 
 Grazie per aiutare a rendere il web più sicuro e privato! 🐼
+
+## Contributori
+- **d4ruerk** (autore)
+- **Claude** (collaborazione allo sviluppo)
