@@ -1034,7 +1034,13 @@ impl WebKitRuntime {
         }
     }
 
-    pub fn apply_memory_pressure_settings(&self, limit_mb: u32) {
+    pub fn apply_memory_pressure_settings(
+        &self,
+        limit_mb: u32,
+        conservative_threshold: f64,
+        strict_threshold: f64,
+        poll_interval_secs: f64,
+    ) {
         if let (
             Some(new_mps),
             Some(set_limit),
@@ -1050,16 +1056,18 @@ impl WebKitRuntime {
             self.fns.memory_pressure_settings_set_poll_interval,
             self.fns.website_data_manager_set_memory_pressure_settings,
         ) {
+            let safe_strict = strict_threshold.clamp(0.50, 0.95);
+            let safe_cons = conservative_threshold.clamp(0.25, (safe_strict - 0.05).max(0.25));
+            let safe_poll = poll_interval_secs.clamp(2.0, 60.0);
             // SAFETY: Allocates, configures, installs, and frees a `WebKitMemoryPressureSettings` struct.
             unsafe {
                 let mps = new_mps();
                 if !mps.is_null() {
-                    set_limit(mps, limit_mb);
+                    set_limit(mps, limit_mb.max(128));
                     // Must set strict threshold BEFORE conservative (WebKit asserts conservative < strict).
-                    // Calibrated high enough for 4K/120-160Hz video decoding without GC stalls or WebProcess kills.
-                    set_strict(mps, 0.90);
-                    set_cons(mps, 0.72);
-                    set_poll(mps, 10.0);
+                    set_strict(mps, safe_strict);
+                    set_cons(mps, safe_cons);
+                    set_poll(mps, safe_poll);
                     set_dm_mps(mps);
                     if let Some(free_fn) = self.fns.memory_pressure_settings_free {
                         free_fn(mps);

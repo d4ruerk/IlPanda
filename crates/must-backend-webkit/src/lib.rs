@@ -142,7 +142,22 @@ impl WebKitAdapter {
     }
 
     pub fn apply_memory_pressure_settings(&self, limit_mb: u32) {
-        self.runtime.apply_memory_pressure_settings(limit_mb);
+        self.apply_memory_pressure_budget(limit_mb, 0.70, 0.88, 10.0);
+    }
+
+    pub fn apply_memory_pressure_budget(
+        &self,
+        limit_mb: u32,
+        conservative_threshold: f64,
+        strict_threshold: f64,
+        poll_interval_secs: f64,
+    ) {
+        self.runtime.apply_memory_pressure_settings(
+            limit_mb,
+            conservative_threshold,
+            strict_threshold,
+            poll_interval_secs,
+        );
     }
 
     pub fn apply_security_profile(&self, lockdown: bool) {

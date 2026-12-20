@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "ilpanda-app"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "anyhow",
  "ilpanda-core",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "ilpanda-core"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "anyhow",
  "must-sys",
@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "ilpanda-engine"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "must-sys",
  "serde",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "ilpanda-mcp"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "anyhow",
  "ilpanda-core",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "ilpanda-sandbox"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "anyhow",
  "must-sys",
@@ -316,10 +316,11 @@ dependencies = [
 
 [[package]]
 name = "ilpanda-ui"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "anyhow",
  "ilpanda-core",
+ "ilpanda-updater",
  "must-extensions",
  "serde",
  "serde_json",
@@ -329,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "ilpanda-updater"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -338,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "ilpanda-vaultd"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "anyhow",
  "must-sys",
@@ -352,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "ilpanda-webapp"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "anyhow",
  "serde",
@@ -414,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "must-backend-webkit"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "must-render-api",
  "must-sys",
@@ -422,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "must-extensions"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "anyhow",
  "serde",
@@ -434,15 +435,15 @@ dependencies = [
 
 [[package]]
 name = "must-ipc"
-version = "1.1.6"
+version = "1.1.7"
 
 [[package]]
 name = "must-render-api"
-version = "1.1.6"
+version = "1.1.7"
 
 [[package]]
 name = "must-sys"
-version = "1.1.6"
+version = "1.1.7"
 dependencies = [
  "libc",
 ]

@@ -23,6 +23,15 @@ use tokio::sync::RwLock;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            std::env::set_var("MALLOC_ARENA_MAX", "2");
+        }
+        if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
+            std::env::set_var("MALLOC_MMAP_THRESHOLD_", "131072");
+        }
+    }
     let args: Vec<String> = std::env::args().collect();
 
     if args.iter().any(|a| a == "--version" || a == "-V") {

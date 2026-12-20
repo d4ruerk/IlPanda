@@ -80,31 +80,126 @@ pub struct ImportData {
     pub top_sites: Vec<(String, String)>,
 }
 
+fn sanitize_import_text(input: &str, max_chars: usize) -> String {
+    let cleaned: String = input
+        .chars()
+        .filter(|c| !c.is_control() || *c == ' ')
+        .collect();
+    cleaned
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn decode_html_entities(input: &str) -> String {
+    let mut s = input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&#x27;", "'")
+        .replace("&#x2F;", "/")
+        .replace("&nbsp;", " ");
+    // Handle basic decimal numeric entities (e.g. &#8217;)
+    while let Some(pos) = s.find("&#") {
+        let rest = &s[pos + 2..];
+        let Some(semi) = rest.find(';') else {
+            break;
+        };
+        if semi > 0 && semi <= 7 {
+            if let Ok(code) = rest[..semi].parse::<u32>() {
+                if let Some(ch) = char::from_u32(code) {
+                    s.replace_range(pos..pos + 2 + semi + 1, &ch.to_string());
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    sanitize_import_text(&s, 256)
+}
+
+fn dedup_bookmarks(items: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for (title, url) in items {
+        let clean_url = sanitize_import_text(&url, 2048);
+        if !(clean_url.starts_with("http://") || clean_url.starts_with("https://")) {
+            continue;
+        }
+        if seen.insert(clean_url.clone()) {
+            let clean_title = sanitize_import_text(&title, 256);
+            let final_title = if clean_title.is_empty() {
+                clean_url.clone()
+            } else {
+                clean_title
+            };
+            out.push((final_title, clean_url));
+        }
+    }
+    out
+}
+
 fn push_chromium_profile(
     out: &mut Vec<DetectedBrowserProfile>,
     browser: SupportedBrowser,
     user_data_dir: PathBuf,
 ) {
-    for candidate in ["Default", "Profile 1"] {
-        let dir = user_data_dir.join(candidate);
+    if !user_data_dir.is_dir() {
+        return;
+    }
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+    let default_dir = user_data_dir.join("Default");
+    if default_dir.is_dir() {
+        candidates.push(("Default".to_string(), default_dir));
+    }
+    if let Ok(entries) = fs::read_dir(&user_data_dir) {
+        let mut extras: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if !p.is_dir() {
+                    return None;
+                }
+                let name = p.file_name()?.to_str()?.to_string();
+                if name.starts_with("Profile ") {
+                    Some((name, p))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        extras.sort_by(|a, b| a.0.cmp(&b.0));
+        candidates.extend(extras);
+    }
+
+    for (name, dir) in candidates {
         let has_bm = dir.join("Bookmarks").is_file();
         let has_hist = dir.join("History").is_file();
-        if has_bm || has_hist {
+        if (has_bm || has_hist) && !out.iter().any(|existing| existing.profile_dir == dir) {
             out.push(DetectedBrowserProfile {
                 browser,
-                profile_name: candidate.to_string(),
+                profile_name: name,
                 profile_dir: dir,
                 has_bookmarks: has_bm,
                 has_history: has_hist,
             });
-            break;
         }
     }
     // Opera stores Bookmarks/History directly inside the config root
     if browser == SupportedBrowser::Opera {
         let has_bm = user_data_dir.join("Bookmarks").is_file();
         let has_hist = user_data_dir.join("History").is_file();
-        if has_bm || has_hist {
+        if (has_bm || has_hist)
+            && !out
+                .iter()
+                .any(|existing| existing.profile_dir == user_data_dir)
+        {
             out.push(DetectedBrowserProfile {
                 browser,
                 profile_name: "Default".to_string(),
@@ -120,23 +215,37 @@ fn push_firefox_profiles(out: &mut Vec<DetectedBrowserProfile>, root: PathBuf) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
+    let mut found_here: Vec<(bool, u64, DetectedBrowserProfile)> = Vec::new();
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_dir() && p.join("places.sqlite").is_file() {
+        let places = p.join("places.sqlite");
+        if p.is_dir() && places.is_file() {
+            if out.iter().any(|existing| existing.profile_dir == p) {
+                continue;
+            }
             let name = p
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("default")
                 .to_string();
-            out.push(DetectedBrowserProfile {
-                browser: SupportedBrowser::Firefox,
-                profile_name: name,
-                profile_dir: p,
-                has_bookmarks: true,
-                has_history: true,
-            });
-            break;
+            let is_release = name.contains("default-release");
+            let db_size = fs::metadata(&places).map(|m| m.len()).unwrap_or(0);
+            found_here.push((
+                is_release,
+                db_size,
+                DetectedBrowserProfile {
+                    browser: SupportedBrowser::Firefox,
+                    profile_name: name,
+                    profile_dir: p,
+                    has_bookmarks: true,
+                    has_history: true,
+                },
+            ));
         }
+    }
+    found_here.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, prof) in found_here {
+        out.push(prof);
     }
 }
 
@@ -175,7 +284,52 @@ pub fn detect_installed_browsers() -> Vec<DetectedBrowserProfile> {
             push_chromium_profile(&mut found, SupportedBrowser::Vivaldi, cfg.join("vivaldi"));
         }
         if let Ok(home) = std::env::var("HOME") {
-            push_firefox_profiles(&mut found, PathBuf::from(home).join(".mozilla/firefox"));
+            let h = PathBuf::from(home);
+            // Native Firefox
+            push_firefox_profiles(&mut found, h.join(".mozilla/firefox"));
+            // Flatpak browsers
+            let var_app = h.join(".var/app");
+            push_chromium_profile(
+                &mut found,
+                SupportedBrowser::Brave,
+                var_app.join("com.brave.Browser/config/BraveSoftware/Brave-Browser"),
+            );
+            push_chromium_profile(
+                &mut found,
+                SupportedBrowser::Chrome,
+                var_app.join("com.google.Chrome/config/google-chrome"),
+            );
+            push_chromium_profile(
+                &mut found,
+                SupportedBrowser::Chrome,
+                var_app.join("org.chromium.Chromium/config/chromium"),
+            );
+            push_chromium_profile(
+                &mut found,
+                SupportedBrowser::Vivaldi,
+                var_app.join("com.vivaldi.Vivaldi/config/vivaldi"),
+            );
+            push_chromium_profile(
+                &mut found,
+                SupportedBrowser::Edge,
+                var_app.join("com.microsoft.Edge/config/microsoft-edge"),
+            );
+            push_chromium_profile(
+                &mut found,
+                SupportedBrowser::Opera,
+                var_app.join("com.opera.Opera/config/opera"),
+            );
+            push_firefox_profiles(
+                &mut found,
+                var_app.join("org.mozilla.firefox/.mozilla/firefox"),
+            );
+            // Snap browsers
+            push_chromium_profile(
+                &mut found,
+                SupportedBrowser::Chrome,
+                h.join("snap/chromium/common/chromium"),
+            );
+            push_firefox_profiles(&mut found, h.join("snap/firefox/common/.mozilla/firefox"));
         }
     }
     #[cfg(target_os = "macos")]
@@ -320,13 +474,13 @@ pub fn parse_netscape_bookmarks_html(html: &str) -> Vec<(String, String)> {
             offset = tag_end + 1;
             continue;
         };
-        let url = attrs[url_start..url_start + url_end_rel].trim();
+        let url = decode_html_entities(attrs[url_start..url_start + url_end_rel].trim());
         let Some(close_rel) = lower[tag_end + 1..].find("</a>") else {
             break;
         };
-        let title = html[tag_end + 1..tag_end + 1 + close_rel].trim();
+        let title = decode_html_entities(html[tag_end + 1..tag_end + 1 + close_rel].trim());
         if url.starts_with("http://") || url.starts_with("https://") {
-            out.push((title.to_string(), url.to_string()));
+            out.push((title, url));
         }
         offset = tag_end + 1 + close_rel + 4;
         if out.len() >= 2_000 {
@@ -351,13 +505,13 @@ pub fn parse_safari_bookmarks_plist(xml: &str) -> Vec<(String, String)> {
         let rest = xml[offset..].trim_start();
         if let Some(after_s) = rest.strip_prefix("<string>") {
             if let Some(s_end) = after_s.find("</string>") {
-                let val = after_s[..s_end].trim();
+                let val = decode_html_entities(after_s[..s_end].trim());
                 if key == "title" {
-                    last_title = val.to_string();
+                    last_title = val;
                 } else if key == "URLString"
                     && (val.starts_with("http://") || val.starts_with("https://"))
                 {
-                    out.push((last_title.clone(), val.to_string()));
+                    out.push((last_title.clone(), val));
                     last_title.clear();
                 }
             }
@@ -369,17 +523,65 @@ pub fn parse_safari_bookmarks_plist(xml: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Auto-detects Chromium `Bookmarks` JSON, Netscape HTML export, or Safari XML plist
+/// and returns deduplicated, sanitized `(title, url)` pairs.
+pub fn import_bookmarks_from_file(path: &Path) -> Result<Vec<(String, String)>, String> {
+    if !path.is_file() {
+        return Err("File segnalibri non trovato".to_string());
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("Impossibile leggere il file: {e}"))?;
+    if meta.len() > 25 * 1024 * 1024 {
+        return Err("File troppo grande (limite 25 MB)".to_string());
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("Lettura file fallita: {e}"))?;
+    let trimmed = raw.trim_start();
+    let parsed = if trimmed.starts_with('{') {
+        parse_chromium_bookmarks_json(trimmed)
+    } else if trimmed.contains("<key>URLString</key>") || trimmed.contains("<plist") {
+        parse_safari_bookmarks_plist(trimmed)
+    } else {
+        parse_netscape_bookmarks_html(trimmed)
+    };
+    let clean = dedup_bookmarks(parsed);
+    if clean.is_empty() {
+        return Err("Nessun segnalibro HTTP(S) valido trovato nel file".to_string());
+    }
+    Ok(clean)
+}
+
+fn copy_sqlite_with_wal(db_path: &Path, dst_base: &Path) -> Result<(), std::io::Error> {
+    fs::copy(db_path, dst_base)?;
+    for suffix in ["-wal", "-shm"] {
+        let side_src = PathBuf::from(format!("{}{}", db_path.display(), suffix));
+        if side_src.is_file() {
+            let side_dst = PathBuf::from(format!("{}{}", dst_base.display(), suffix));
+            let _ = fs::copy(&side_src, &side_dst);
+        }
+    }
+    Ok(())
+}
+
+fn cleanup_sqlite_temp(dst_base: &Path) {
+    let _ = fs::remove_file(dst_base);
+    for suffix in ["-wal", "-shm"] {
+        let side_dst = PathBuf::from(format!("{}{}", dst_base.display(), suffix));
+        let _ = fs::remove_file(&side_dst);
+    }
+}
+
 fn query_sqlite_readonly(db_path: &Path, sql: &str) -> Vec<Vec<String>> {
     if !db_path.is_file() {
         return Vec::new();
     }
-    // Copy to temp file first so open browsers never fail with SQLITE_BUSY
+    // Copy DB + optional WAL/SHM sidecars to temp dir so open browsers never fail with SQLITE_BUSY
+    // and recent uncommitted WAL writes are preserved.
     let tmp_copy = std::env::temp_dir().join(format!(
         "ilpanda_import_{}_{}.sqlite",
         std::process::id(),
         db_path.file_name().and_then(|n| n.to_str()).unwrap_or("db")
     ));
-    if fs::copy(db_path, &tmp_copy).is_err() {
+    if copy_sqlite_with_wal(db_path, &tmp_copy).is_err() {
+        cleanup_sqlite_temp(&tmp_copy);
         return Vec::new();
     }
     let out = Command::new("sqlite3")
@@ -387,7 +589,7 @@ fn query_sqlite_readonly(db_path: &Path, sql: &str) -> Vec<Vec<String>> {
         .arg(&tmp_copy)
         .arg(sql)
         .output();
-    let _ = fs::remove_file(&tmp_copy);
+    cleanup_sqlite_temp(&tmp_copy);
     let Ok(out) = out else {
         return Vec::new();
     };
@@ -535,11 +737,46 @@ mod tests {
             vec![("Wikipedia".to_string(), "https://wikipedia.org".to_string())]
         );
 
-        let plist = r#"<dict><key>title</key><string>Apple</string><key>URLString</key><string>https://www.apple.com/</string></dict>"#;
+        let plist = r#"<dict><key>title</key><string>Apple &amp; Co</string><key>URLString</key><string>https://www.apple.com/</string></dict>"#;
         let s = parse_safari_bookmarks_plist(plist);
         assert_eq!(
             s,
-            vec![("Apple".to_string(), "https://www.apple.com/".to_string())]
+            vec![(
+                "Apple & Co".to_string(),
+                "https://www.apple.com/".to_string()
+            )]
         );
+    }
+
+    #[test]
+    fn html_entity_decoding_and_file_autodetect() {
+        let html = r#"<DL><DT><A HREF="https://example.org/search?a=1&amp;b=2">Tom &amp; Jerry &#8217;s</A></DT><DT><A HREF="https://example.org/search?a=1&amp;b=2">Dup</A></DT></DL>"#;
+        let tmp = std::env::temp_dir().join(format!("ilpanda_bm_test_{}.html", std::process::id()));
+        fs::write(&tmp, html).unwrap();
+        let imported = import_bookmarks_from_file(&tmp).unwrap();
+        let _ = fs::remove_file(&tmp);
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].0, "Tom & Jerry \u{2019}s");
+        assert_eq!(imported[0].1, "https://example.org/search?a=1&b=2");
+    }
+
+    #[test]
+    fn wal_sidecar_copy_and_cleanup() {
+        let base = std::env::temp_dir().join(format!("ilpanda_wal_src_{}.db", std::process::id()));
+        let wal = PathBuf::from(format!("{}-wal", base.display()));
+        let shm = PathBuf::from(format!("{}-shm", base.display()));
+        let dst = std::env::temp_dir().join(format!("ilpanda_wal_dst_{}.db", std::process::id()));
+        fs::write(&base, b"db").unwrap();
+        fs::write(&wal, b"wal").unwrap();
+        fs::write(&shm, b"shm").unwrap();
+        copy_sqlite_with_wal(&base, &dst).unwrap();
+        assert!(dst.is_file());
+        assert!(PathBuf::from(format!("{}-wal", dst.display())).is_file());
+        assert!(PathBuf::from(format!("{}-shm", dst.display())).is_file());
+        cleanup_sqlite_temp(&dst);
+        assert!(!dst.exists());
+        assert!(!PathBuf::from(format!("{}-wal", dst.display())).exists());
+        assert!(!PathBuf::from(format!("{}-shm", dst.display())).exists());
+        cleanup_sqlite_temp(&base);
     }
 }

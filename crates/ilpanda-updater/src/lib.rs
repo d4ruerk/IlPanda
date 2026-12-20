@@ -137,8 +137,108 @@ impl PandaUpdater {
         })
     }
 
+    /// Human-readable description of the OS/architecture package targeted by this build.
+    pub fn platform_label() -> &'static str {
+        if Self::is_flatpak_environment() {
+            return "Linux Flatpak (x86_64)";
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            "Linux (x86_64)"
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            "macOS Apple Silicon (arm64)"
+        }
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            "Windows Portable (x86_64)"
+        }
+        #[cfg(not(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(target_os = "windows", target_arch = "x86_64"),
+        )))]
+        {
+            "Sorgente / Altro OS"
+        }
+    }
+
+    /// Downloads the matching OS release asset over TLS into `updates_dir` and, when
+    /// running inside Flatpak or with a `.flatpak` bundle, attempts a non-destructive
+    /// user-scope update preserving all profile data.
+    pub fn download_and_stage_update(
+        release: &GitHubRelease,
+        updates_dir: &Path,
+    ) -> Result<std::path::PathBuf, String> {
+        let asset = Self::pick_platform_asset(release).ok_or_else(|| {
+            "Nessun pacchetto compatibile trovato per questo sistema operativo".to_string()
+        })?;
+        if !asset
+            .browser_download_url
+            .starts_with("https://github.com/d4ruerk/IlPanda/")
+        {
+            return Err("URL pacchetto non autorizzato".to_string());
+        }
+        let safe_name = Path::new(&asset.name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| "Nome file aggiornamento non valido".to_string())?;
+        std::fs::create_dir_all(updates_dir)
+            .map_err(|e| format!("Impossibile creare cartella aggiornamenti: {e}"))?;
+        let dest = updates_dir.join(safe_name);
+        let ua = format!("User-Agent: IlPanda-Updater/{}", env!("CARGO_PKG_VERSION"));
+        let out = Command::new("curl")
+            .args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--tlsv1.2",
+                "--max-redirs",
+                "5",
+                "--max-time",
+                "120",
+                "-H",
+                &ua,
+                "-o",
+            ])
+            .arg(&dest)
+            .arg(&asset.browser_download_url)
+            .output()
+            .map_err(|e| format!("Impossibile avviare curl per download aggiornamento: {e}"))?;
+        if !out.status.success() {
+            let _ = std::fs::remove_file(&dest);
+            return Err(format!(
+                "Download aggiornamento fallito (stato {:?})",
+                out.status.code()
+            ));
+        }
+
+        // On Linux Flatpak, trigger non-destructive user update without wiping data
+        #[cfg(target_os = "linux")]
+        if Self::is_flatpak_environment() {
+            let _ = Command::new("flatpak-spawn")
+                .args([
+                    "--host",
+                    "flatpak",
+                    "update",
+                    "-y",
+                    "io.github.d4ruerk.IlPanda",
+                ])
+                .spawn();
+        } else if safe_name.ends_with(".flatpak") {
+            let _ = Command::new("flatpak")
+                .args(["install", "--user", "--reinstall", "-y"])
+                .arg(&dest)
+                .spawn();
+        }
+
+        Ok(dest)
+    }
+
     /// Fetches the latest GitHub release metadata over TLS (system `curl`, no shell interpolation).
     pub fn fetch_latest_release() -> Result<GitHubRelease, String> {
+        let ua = format!("User-Agent: IlPanda-Updater/{}", env!("CARGO_PKG_VERSION"));
         let output = Command::new("curl")
             .args([
                 "-fsSL",
@@ -150,7 +250,7 @@ impl PandaUpdater {
                 "-H",
                 "Accept: application/vnd.github+json",
                 "-H",
-                "User-Agent: IlPanda-Updater/1.1.4",
+                &ua,
                 "https://api.github.com/repos/d4ruerk/IlPanda/releases/latest",
             ])
             .output()

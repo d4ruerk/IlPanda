@@ -40,6 +40,11 @@ struct PackCatalogItem {
 
 const CATALOG: &[PackCatalogItem] = &[
     PackCatalogItem {
+        code: "it",
+        name: "Italiano",
+        builtin: true,
+    },
+    PackCatalogItem {
         code: "en",
         name: "Inglese",
         builtin: true,
@@ -60,6 +65,31 @@ const CATALOG: &[PackCatalogItem] = &[
         builtin: false,
     },
     PackCatalogItem {
+        code: "ru",
+        name: "Russo",
+        builtin: false,
+    },
+    PackCatalogItem {
+        code: "ja",
+        name: "Giapponese",
+        builtin: false,
+    },
+    PackCatalogItem {
+        code: "hi",
+        name: "Indiano (Hindi)",
+        builtin: false,
+    },
+    PackCatalogItem {
+        code: "ar",
+        name: "Arabo",
+        builtin: false,
+    },
+    PackCatalogItem {
+        code: "zh",
+        name: "Cinese",
+        builtin: false,
+    },
+    PackCatalogItem {
         code: "pt",
         name: "Portoghese",
         builtin: false,
@@ -68,12 +98,17 @@ const CATALOG: &[PackCatalogItem] = &[
 
 fn sanitize_lang_code(raw: &str) -> Option<&'static str> {
     match raw.trim().to_lowercase().as_str() {
+        "it" => Some("it"),
         "en" => Some("en"),
         "es" => Some("es"),
         "fr" => Some("fr"),
         "de" => Some("de"),
+        "ru" => Some("ru"),
+        "ja" => Some("ja"),
+        "hi" => Some("hi"),
+        "ar" => Some("ar"),
+        "zh" => Some("zh"),
         "pt" => Some("pt"),
-        "it" => Some("it"),
         _ => None,
     }
 }
@@ -278,6 +313,231 @@ fn curated_extra_pack(code: &str) -> Option<StoredLanguagePack> {
                 ("fur", "per", "for"),
             ],
         ),
+        "ru" => (
+            "Russo",
+            &[
+                ("войти", "accedi", "sign in"),
+                ("регистрация", "registrati", "sign up"),
+                ("поиск", "cerca", "search"),
+                ("настройки", "impostazioni", "settings"),
+                ("главная", "pagina iniziale", "home"),
+                ("новости", "notizie", "news"),
+                ("технологии", "tecnologia", "technology"),
+                ("наука", "scienza", "science"),
+                ("мир", "mondo", "world"),
+                ("безопасность", "sicurezza", "security"),
+                ("конфиденциальность", "privacy", "privacy"),
+                ("скачать", "scarica", "download"),
+                ("сохранить", "salva", "save"),
+                ("закрыть", "chiudi", "close"),
+                ("отмена", "annulla", "cancel"),
+                ("удалить", "elimina", "delete"),
+                ("читать далее", "leggi di piu", "read more"),
+                ("узнать больше", "scopri di piu", "learn more"),
+                ("язык", "lingua", "language"),
+                ("проект", "progetto", "project"),
+                ("версия", "versione", "version"),
+                ("страница", "pagina", "page"),
+                ("пользователь", "utente", "user"),
+                ("спасибо", "grazie", "thanks"),
+                ("новый", "nuovo", "new"),
+                ("все", "tutti", "all"),
+                ("поддержка", "supporto", "support"),
+                ("документация", "documentazione", "documentation"),
+                ("меню", "menu", "menu"),
+                ("о нас", "informazioni", "about"),
+                ("контакты", "contatti", "contact"),
+                ("помощь", "aiuto", "help"),
+                ("память", "memoria", "memory"),
+                ("система", "sistema", "system"),
+                ("файл", "file", "file"),
+                ("данные", "dati", "data"),
+                ("ошибка", "errore", "error"),
+                ("загрузка", "caricamento", "loading"),
+                ("профиль", "profilo", "profile"),
+                ("браузер", "browser", "browser"),
+            ],
+        ),
+        "ja" => (
+            "Giapponese",
+            &[
+                ("ログイン", "accedi", "sign in"),
+                ("登録", "registrati", "sign up"),
+                ("検索", "cerca", "search"),
+                ("設定", "impostazioni", "settings"),
+                ("ホーム", "pagina iniziale", "home"),
+                ("ニュース", "notizie", "news"),
+                ("テクノロジー", "tecnologia", "technology"),
+                ("科学", "scienza", "science"),
+                ("世界", "mondo", "world"),
+                ("セキュリティ", "sicurezza", "security"),
+                ("プライバシー", "privacy", "privacy"),
+                ("ダウンロード", "scarica", "download"),
+                ("保存", "salva", "save"),
+                ("閉じる", "chiudi", "close"),
+                ("キャンセル", "annulla", "cancel"),
+                ("削除", "elimina", "delete"),
+                ("続きを読む", "leggi di piu", "read more"),
+                ("詳細", "scopri di piu", "learn more"),
+                ("言語", "lingua", "language"),
+                ("プロジェクト", "progetto", "project"),
+                ("バージョン", "versione", "version"),
+                ("ページ", "pagina", "page"),
+                ("ユーザー", "utente", "user"),
+                ("ありがとう", "grazie", "thanks"),
+                ("新しい", "nuovo", "new"),
+                ("すべて", "tutti", "all"),
+                ("サポート", "supporto", "support"),
+                ("ドキュメント", "documentazione", "documentation"),
+                ("メニュー", "menu", "menu"),
+                ("概要", "panoramica", "overview"),
+                ("お問い合わせ", "contatti", "contact"),
+                ("ヘルプ", "aiuto", "help"),
+                ("メモリ", "memoria", "memory"),
+                ("システム", "sistema", "system"),
+                ("ファイル", "file", "file"),
+                ("データ", "dati", "data"),
+                ("エラー", "errore", "error"),
+                ("読み込み中", "caricamento", "loading"),
+                ("プロフィール", "profilo", "profile"),
+                ("ブラウザ", "browser", "browser"),
+            ],
+        ),
+        "hi" => (
+            "Indiano (Hindi)",
+            &[
+                ("लॉग इन", "accedi", "sign in"),
+                ("साइन इन", "accedi", "sign in"),
+                ("रजिस्टर", "registrati", "sign up"),
+                ("खोजें", "cerca", "search"),
+                ("सेटिंग्स", "impostazioni", "settings"),
+                ("होम", "pagina iniziale", "home"),
+                ("समाचार", "notizie", "news"),
+                ("प्रौद्योगिकी", "tecnologia", "technology"),
+                ("विज्ञान", "scienza", "science"),
+                ("दुनिया", "mondo", "world"),
+                ("सुरक्षा", "sicurezza", "security"),
+                ("गोपनीयता", "privacy", "privacy"),
+                ("डाउनलोड", "scarica", "download"),
+                ("सहेजें", "salva", "save"),
+                ("बंद करें", "chiudi", "close"),
+                ("रद्द करें", "annulla", "cancel"),
+                ("हटाएं", "elimina", "delete"),
+                ("अधिक पढ़ें", "leggi di piu", "read more"),
+                ("अधिक जानें", "scopri di piu", "learn more"),
+                ("भाषा", "lingua", "language"),
+                ("परियोजना", "progetto", "project"),
+                ("संस्करण", "versione", "version"),
+                ("पृष्ठ", "pagina", "page"),
+                ("उपयोगकर्ता", "utente", "user"),
+                ("धन्यवाद", "grazie", "thanks"),
+                ("नया", "nuovo", "new"),
+                ("सभी", "tutti", "all"),
+                ("सहायता", "supporto", "support"),
+                ("दस्तावेज़", "documentazione", "documentation"),
+                ("मेन्यू", "menu", "menu"),
+                ("परिचय", "panoramica", "overview"),
+                ("संपर्क", "contatti", "contact"),
+                ("मदद", "aiuto", "help"),
+                ("मेमोरी", "memoria", "memory"),
+                ("सिस्टम", "sistema", "system"),
+                ("फ़ाइल", "file", "file"),
+                ("डेटा", "dati", "data"),
+                ("त्रुटि", "errore", "error"),
+                ("लोड हो रहा है", "caricamento", "loading"),
+                ("प्रोफ़ाइल", "profilo", "profile"),
+            ],
+        ),
+        "ar" => (
+            "Arabo",
+            &[
+                ("تسجيل الدخول", "accedi", "sign in"),
+                ("إنشاء حساب", "registrati", "sign up"),
+                ("بحث", "cerca", "search"),
+                ("الإعدادات", "impostazioni", "settings"),
+                ("الرئيسية", "pagina iniziale", "home"),
+                ("الأخبار", "notizie", "news"),
+                ("التكنولوجيا", "tecnologia", "technology"),
+                ("العلوم", "scienza", "science"),
+                ("العالم", "mondo", "world"),
+                ("الأمان", "sicurezza", "security"),
+                ("الخصوصية", "privacy", "privacy"),
+                ("تحميل", "scarica", "download"),
+                ("حفظ", "salva", "save"),
+                ("إغلاق", "chiudi", "close"),
+                ("إلغاء", "annulla", "cancel"),
+                ("حذف", "elimina", "delete"),
+                ("اقرأ المزيد", "leggi di piu", "read more"),
+                ("اعرف المزيد", "scopri di piu", "learn more"),
+                ("اللغة", "lingua", "language"),
+                ("المشروع", "progetto", "project"),
+                ("الإصدار", "versione", "version"),
+                ("صفحة", "pagina", "page"),
+                ("المستخدم", "utente", "user"),
+                ("شكرا", "grazie", "thanks"),
+                ("جديد", "nuovo", "new"),
+                ("الكل", "tutti", "all"),
+                ("الدعم", "supporto", "support"),
+                ("التوثيق", "documentazione", "documentation"),
+                ("القائمة", "menu", "menu"),
+                ("حول", "informazioni", "about"),
+                ("اتصل بنا", "contatti", "contact"),
+                ("مساعدة", "aiuto", "help"),
+                ("الذاكرة", "memoria", "memory"),
+                ("النظام", "sistema", "system"),
+                ("ملف", "file", "file"),
+                ("البيانات", "dati", "data"),
+                ("خطأ", "errore", "error"),
+                ("جار التحميل", "caricamento", "loading"),
+                ("الملف الشخصي", "profilo", "profile"),
+                ("المتصفح", "browser", "browser"),
+            ],
+        ),
+        "zh" => (
+            "Cinese",
+            &[
+                ("登录", "accedi", "sign in"),
+                ("注册", "registrati", "sign up"),
+                ("搜索", "cerca", "search"),
+                ("设置", "impostazioni", "settings"),
+                ("首页", "pagina iniziale", "home"),
+                ("新闻", "notizie", "news"),
+                ("科技", "tecnologia", "technology"),
+                ("科学", "scienza", "science"),
+                ("世界", "mondo", "world"),
+                ("安全", "sicurezza", "security"),
+                ("隐私", "privacy", "privacy"),
+                ("下载", "scarica", "download"),
+                ("保存", "salva", "save"),
+                ("关闭", "chiudi", "close"),
+                ("取消", "annulla", "cancel"),
+                ("删除", "elimina", "delete"),
+                ("阅读更多", "leggi di piu", "read more"),
+                ("了解更多", "scopri di piu", "learn more"),
+                ("语言", "lingua", "language"),
+                ("项目", "progetto", "project"),
+                ("版本", "versione", "version"),
+                ("页面", "pagina", "page"),
+                ("用户", "utente", "user"),
+                ("谢谢", "grazie", "thanks"),
+                ("新", "nuovo", "new"),
+                ("全部", "tutti", "all"),
+                ("支持", "supporto", "support"),
+                ("文档", "documentazione", "documentation"),
+                ("菜单", "menu", "menu"),
+                ("关于", "informazioni", "about"),
+                ("联系我们", "contatti", "contact"),
+                ("帮助", "aiuto", "help"),
+                ("内存", "memoria", "memory"),
+                ("系统", "sistema", "system"),
+                ("文件", "file", "file"),
+                ("数据", "dati", "data"),
+                ("错误", "errore", "error"),
+                ("加载中", "caricamento", "loading"),
+                ("个人资料", "profilo", "profile"),
+                ("浏览器", "browser", "browser"),
+            ],
+        ),
         "pt" => (
             "Portoghese",
             &[
@@ -401,8 +661,40 @@ impl LocalTranslatorManager {
         Ok(())
     }
 
-    /// Lightweight offline language detector over common stopwords.
+    /// Lightweight offline language detector supporting Latin stopwords and Unicode scripts
+    /// (`ru` Cyrillic, `ja` Kana, `zh` CJK, `hi` Devanagari, `ar` Arabic).
     pub fn detect_language(sample: &str) -> &'static str {
+        let mut cyr = 0usize;
+        let mut kana = 0usize;
+        let mut cjk = 0usize;
+        let mut dev = 0usize;
+        let mut ara = 0usize;
+        for ch in sample.chars().take(1200) {
+            match ch as u32 {
+                0x0400..=0x04FF => cyr += 1,
+                0x3040..=0x30FF => kana += 1,
+                0x4E00..=0x9FFF => cjk += 1,
+                0x0900..=0x097F => dev += 1,
+                0x0600..=0x06FF => ara += 1,
+                _ => {}
+            }
+        }
+        if kana >= 2 {
+            return "ja";
+        }
+        if cjk >= 2 {
+            return "zh";
+        }
+        if cyr >= 3 {
+            return "ru";
+        }
+        if dev >= 3 {
+            return "hi";
+        }
+        if ara >= 3 {
+            return "ar";
+        }
+
         let lower = format!(" {} ", sample.to_lowercase());
         let markers: &[(&str, &[&str])] = &[
             (
@@ -493,14 +785,10 @@ impl LocalTranslatorManager {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        let target = match target_lang.trim().to_ascii_lowercase().as_str() {
-            "it" | "en" | "es" | "fr" | "de" | "pt" => target_lang.trim().to_ascii_lowercase(),
-            _ => "it".to_string(),
-        };
-        let src = match source_lang.trim().to_ascii_lowercase().as_str() {
-            "it" | "en" | "es" | "fr" | "de" | "pt" => source_lang.trim().to_ascii_lowercase(),
-            _ => "autodetect".to_string(),
-        };
+        let target = sanitize_lang_code(target_lang).unwrap_or("it").to_string();
+        let src = sanitize_lang_code(source_lang)
+            .unwrap_or("autodetect")
+            .to_string();
         if src == target {
             return Ok(texts.to_vec());
         }
@@ -569,11 +857,8 @@ impl LocalTranslatorManager {
         auto_detect: bool,
         allow_online_ipc: bool,
     ) -> String {
-        let target = match target_lang.trim().to_ascii_lowercase().as_str() {
-            "it" | "en" | "es" | "fr" | "de" | "pt" => target_lang.trim().to_ascii_lowercase(),
-            _ => "it".to_string(),
-        };
-        let packs_json = self.export_packs_json_for_target(&target);
+        let target_code = sanitize_lang_code(target_lang).unwrap_or("it").to_string();
+        let packs_json = self.export_packs_json_for_target(&target_code);
         let auto_flag = if auto_detect { "true" } else { "false" };
         let ipc_flag = if allow_online_ipc { "true" } else { "false" };
 
@@ -611,9 +896,15 @@ impl LocalTranslatorManager {
   function detectLang() {{
     if (AUTO) {{
       var htmlLang = ((document.documentElement && document.documentElement.lang) || "").toLowerCase().slice(0,2);
-      if (htmlLang && /^(it|en|es|fr|de|pt)$/.test(htmlLang)) return htmlLang;
+      if (htmlLang && /^(it|en|es|fr|de|ru|ja|hi|ar|zh|pt)$/.test(htmlLang)) return htmlLang;
     }}
-    var txt = (" " + ((document.body && document.body.innerText) || "").slice(0, 1600).toLowerCase() + " ");
+    var rawTxt = ((document.body && document.body.innerText) || "").slice(0, 1600);
+    if (/[\u3040-\u30ff]/.test(rawTxt)) return "ja";
+    if (/[\u4e00-\u9fff]/.test(rawTxt)) return "zh";
+    if (/[\u0400-\u04ff]/.test(rawTxt)) return "ru";
+    if (/[\u0900-\u097f]/.test(rawTxt)) return "hi";
+    if (/[\u0600-\u06ff]/.test(rawTxt)) return "ar";
+    var txt = (" " + rawTxt.toLowerCase() + " ");
     var scores = {{
       en: [" the ", " and ", " with ", " that ", " from ", " this ", " for ", " are "],
       it: [" il ", " la ", " che ", " per ", " con ", " della ", " degli ", " sono "],
@@ -726,8 +1017,10 @@ impl LocalTranslatorManager {
   var dict = PACKS[srcLang] || PACKS["en"] || {{}};
   var phrases = Object.keys(dict).sort(function(a,b) {{ return b.length - a.length; }});
   var compiled = phrases.map(function(p) {{
+    var esc = p.replace(/[.*+?^${{}}()|[\]\\]/g, "\\$&");
+    var isAscii = /^[\x00-\x7f]+$/.test(p);
     return {{
-      re: new RegExp("\\b" + p.replace(/[.*+?^${{}}()|[\]\\]/g, "\\$&") + "\\b", "gi"),
+      re: new RegExp(isAscii ? ("\\b" + esc + "\\b") : esc, "gi"),
       rep: dict[p]
     }};
   }});
@@ -844,7 +1137,7 @@ impl LocalTranslatorManager {
   }});
   if (document.body) st.mo.observe(document.body, {{ childList: true, subtree: true }});
 }})();"##,
-            target = target,
+            target = target_code,
             auto_flag = auto_flag,
             ipc_flag = ipc_flag,
             packs_json = packs_json,
@@ -884,6 +1177,37 @@ mod tests {
         assert!(!js.contains("window.location.href"));
 
         mgr.uninstall_pack("es").unwrap();
+        // Verify all 10 requested languages exist and non-builtin packs install cleanly
+        for code in ["it", "en", "es", "fr", "de", "ru", "ja", "hi", "ar", "zh"] {
+            assert!(
+                mgr.list_packs().iter().any(|p| p.code == code),
+                "missing language pack {code}"
+            );
+            if code != "it" && code != "en" {
+                mgr.install_pack(code).unwrap();
+                mgr.uninstall_pack(code).unwrap();
+            }
+        }
+        assert_eq!(
+            LocalTranslatorManager::detect_language("Новости и технологии"),
+            "ru"
+        );
+        assert_eq!(
+            LocalTranslatorManager::detect_language("ニュースと設定"),
+            "ja"
+        );
+        assert_eq!(
+            LocalTranslatorManager::detect_language("समाचार और सुरक्षा"),
+            "hi"
+        );
+        assert_eq!(
+            LocalTranslatorManager::detect_language("الأخبار والإعدادات"),
+            "ar"
+        );
+        assert_eq!(
+            LocalTranslatorManager::detect_language("新闻与科技设置"),
+            "zh"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

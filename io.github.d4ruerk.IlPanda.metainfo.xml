@@ -10,7 +10,7 @@
       IlPanda is an original web browser engineered in Rust on the Must architecture by d4ruerk, featuring per-site schemeful container isolation (Public Suffix List), adaptive workspace UI, and local zero-telemetry privacy protections.
     </p>
     <p>
-      Rendering status: IlPanda v1.1.6 uses WebKit2GTK as a transitory rendering backend on Linux (and a hardened local loopback bridge on Windows/macOS) while native Must rendering components are phased in via must-render-api and must-compat.
+      Rendering status: IlPanda v1.1.7 uses WebKit2GTK as a transitory rendering backend on Linux (and a hardened local loopback bridge on Windows/macOS) while native Must rendering components are phased in via must-render-api and must-compat.
     </p>
     <ul>
       <li>Must Architecture in Rust: Schemeful eTLD+1 site isolation (PSL ICANN + PRIVATE) and background tab suspension</li>
@@ -32,6 +32,11 @@
     <binary>ilpanda-mcp</binary>
   </provides>
   <releases>
+    <release version="1.1.7" date="2026-12-20">
+      <description>
+        <p>IlPanda v1.1.7: Added MustMemoryGovernor with tight ordered RAM budgets and low-fragmentation glibc allocator defaults (MALLOC_ARENA_MAX=2, MALLOC_MMAP_THRESHOLD_=131072), fixed sidebar opacity/contrast for full legibility, eliminated Settings/NewTab scroll lag by removing per-card backdrop-filter blur and fixed background attachments, redesigned Downloads screen, added native GTK Profile popover, overhauled multi-browser importer (multi-profile, Flatpak/Snap paths, WAL/SHM-safe SQLite copy, file import fallback), expanded offline translator packs to 10 languages with Unicode script detection, upgraded RSS news image quality with 15-item lazy infinite scrolling, and added OS-aware automatic updates (on by default) with optional notification toggle (off by default) in Settings Info.</p>
+      </description>
+    </release>
     <release version="1.1.6" date="2026-12-20">
       <description>
         <p>IlPanda v1.1.6: Removed injected web blur band (fixes dark top halo and 4K/160Hz VRR input latency), raised WebKit memory pressure ceiling to 896 MB (prevents GC stalls and YouTube 4K WebProcess crashes), added PipeWire Flatpak socket, fixed full-bleed viewport corners (zero GTK3 corner-clipping artifacts), stopped browseraudit/anti-drive-by blocks from hijacking the active tab to Downloads, fixed Back/Forward history sync with internal pages, added smooth auto-hiding top chrome on scroll down (reveal on scroll up or top mouse hover), moved sidebar pin button inside sidebar, unified Liquid Glass theming for all GTK dialogs/popovers, and added full Save/Edit Bookmark dialog with editable Name and URL.</p>

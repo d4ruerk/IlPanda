@@ -3030,9 +3030,88 @@ impl MustEngine {
     }
 }
 
+/// Native Rust memory budget calculated by `MustMemoryGovernor` combining
+/// WebKit pressure thresholds, Chromium tab-cap discipline, and Gecko cache trimming.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MustMemoryBudget {
+    pub limit_mb: u32,
+    pub conservative_threshold: f64,
+    pub strict_threshold: f64,
+    pub poll_interval_secs: f64,
+    pub enable_page_cache: bool,
+    pub cache_model: i32,
+}
+
+/// Computes tight, on-demand memory budgets so the rendering backend avoids
+/// speculative over-allocation instead of allocating and discarding memory arbitrarily.
+pub struct MustMemoryGovernor;
+
+impl MustMemoryGovernor {
+    pub fn budget_for_profile(ram_profile_key: &str, max_ram_mb: u32) -> MustMemoryBudget {
+        match ram_profile_key.trim().to_ascii_lowercase().as_str() {
+            "low_ram" | "eco" => MustMemoryBudget {
+                limit_mb: max_ram_mb.clamp(256, 384),
+                conservative_threshold: 0.65,
+                strict_threshold: 0.85,
+                poll_interval_secs: 8.0,
+                enable_page_cache: false,
+                cache_model: 0,
+            },
+            "performance" | "power" => MustMemoryBudget {
+                limit_mb: max_ram_mb.clamp(512, 768),
+                conservative_threshold: 0.75,
+                strict_threshold: 0.90,
+                poll_interval_secs: 12.0,
+                enable_page_cache: false,
+                cache_model: 0,
+            },
+            _ => MustMemoryBudget {
+                limit_mb: max_ram_mb.clamp(384, 512),
+                conservative_threshold: 0.70,
+                strict_threshold: 0.88,
+                poll_interval_secs: 10.0,
+                enable_page_cache: false,
+                cache_model: 0,
+            },
+        }
+    }
+
+    /// Infers the active profile key from `max_active_tabs` when only numeric config is persisted.
+    pub fn infer_profile_key(max_active_tabs: u32) -> &'static str {
+        if max_active_tabs <= 6 {
+            "low_ram"
+        } else if max_active_tabs >= 25 {
+            "performance"
+        } else {
+            "balanced"
+        }
+    }
+}
+
 #[cfg(test)]
 mod context_menu_guard_tests {
     use super::*;
+
+    #[test]
+    fn memory_governor_computes_safe_ordered_budgets() {
+        let low = MustMemoryGovernor::budget_for_profile("low_ram", 192);
+        assert_eq!(low.limit_mb, 256);
+        assert!(low.conservative_threshold < low.strict_threshold);
+        assert!(!low.enable_page_cache);
+        assert_eq!(low.cache_model, 0);
+
+        let bal = MustMemoryGovernor::budget_for_profile("balanced", 320);
+        assert_eq!(bal.limit_mb, 384);
+        assert!(bal.conservative_threshold < bal.strict_threshold);
+
+        let perf = MustMemoryGovernor::budget_for_profile("performance", 1024);
+        assert_eq!(perf.limit_mb, 768);
+        assert!(perf.conservative_threshold < perf.strict_threshold);
+
+        assert_eq!(MustMemoryGovernor::infer_profile_key(6), "low_ram");
+        assert_eq!(MustMemoryGovernor::infer_profile_key(12), "balanced");
+        assert_eq!(MustMemoryGovernor::infer_profile_key(25), "performance");
+    }
 
     #[test]
     fn context_menu_counter_triggers_on_third_blocked_click_and_resets() {

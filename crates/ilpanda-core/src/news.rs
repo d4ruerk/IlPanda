@@ -314,53 +314,130 @@ fn extract_attr_value(tag_fragment: &str, attr: &str) -> Option<String> {
     None
 }
 
+fn upscale_news_image_url(url: &str) -> String {
+    let mut s = url.trim().replace("&amp;", "&");
+    if let Some(rest) = s.strip_prefix("http://") {
+        s = format!("https://{}", rest);
+    }
+    // Upscale low-resolution BBC RSS thumbnails to crisp 976px
+    if s.contains("ichef.bbci.co.uk/") {
+        for small in [
+            "/news/240/",
+            "/news/320/",
+            "/news/480/",
+            "/ace/standard/240/",
+            "/ace/standard/320/",
+            "/ace/standard/480/",
+        ] {
+            if s.contains(small) {
+                s = s.replace(
+                    small,
+                    &small
+                        .replace("240", "976")
+                        .replace("320", "976")
+                        .replace("480", "976"),
+                );
+            }
+        }
+    }
+    s
+}
+
+fn is_tracking_pixel(url: &str, width: u32) -> bool {
+    if width > 0 && width <= 16 {
+        return true;
+    }
+    let l = url.to_ascii_lowercase();
+    l.contains("feedburner")
+        || l.contains("doubleclick")
+        || l.contains("/pixel")
+        || l.contains("spacer.")
+        || l.contains("1x1")
+        || l.contains("transparent.gif")
+}
+
 fn validate_https_image(url: String) -> Option<String> {
-    let trimmed = url.trim().replace("&amp;", "&");
-    if trimmed.starts_with("https://") {
-        Some(trimmed)
+    let upgraded = upscale_news_image_url(&url);
+    if upgraded.starts_with("https://") && !is_tracking_pixel(&upgraded, 0) {
+        Some(upgraded)
     } else {
-        trimmed
-            .strip_prefix("http://")
-            .map(|rest| format!("https://{}", rest))
+        None
+    }
+}
+
+fn push_image_candidate(out: &mut Vec<(u32, String)>, frag: &str, attr_names: &[&str]) {
+    let width = extract_attr_value(frag, "width")
+        .and_then(|w| w.trim_end_matches("px").parse::<u32>().ok())
+        .unwrap_or(0);
+    for attr in attr_names {
+        if let Some(raw_url) = extract_attr_value(frag, attr) {
+            let upgraded = upscale_news_image_url(&raw_url);
+            if upgraded.starts_with("https://") && !is_tracking_pixel(&upgraded, width) {
+                out.push((width, upgraded));
+                break;
+            }
+        }
     }
 }
 
 fn extract_item_image(block: &str) -> Option<String> {
-    for tag in ["<media:thumbnail", "<media:content"] {
-        if let Some(idx) = block.find(tag) {
-            let sub = &block[idx..];
-            if let Some(end) = sub.find('>') {
-                if let Some(url) = extract_attr_value(&sub[..end], "url") {
-                    if let Some(valid) = validate_https_image(url) {
-                        return Some(valid);
-                    }
-                }
-            }
+    let mut candidates: Vec<(u32, String)> = Vec::new();
+    // Scan every <media:content / <media:thumbnail / <enclosure / <img occurrence
+    for tag in ["<media:content", "<media:thumbnail"] {
+        let mut offset = 0;
+        while let Some(rel) = block[offset..].find(tag) {
+            let start = offset + rel;
+            let Some(end_rel) = block[start..].find('>') else {
+                break;
+            };
+            push_image_candidate(&mut candidates, &block[start..start + end_rel], &["url"]);
+            offset = start + end_rel + 1;
         }
     }
-    if let Some(idx) = block.find("<enclosure") {
-        let sub = &block[idx..];
-        if let Some(end) = sub.find('>') {
-            let frag = &sub[..end];
+    {
+        let mut offset = 0;
+        while let Some(rel) = block[offset..].find("<enclosure") {
+            let start = offset + rel;
+            let Some(end_rel) = block[start..].find('>') else {
+                break;
+            };
+            let frag = &block[start..start + end_rel];
             let mime = extract_attr_value(frag, "type").unwrap_or_default();
             if mime.is_empty() || mime.starts_with("image/") {
-                if let Some(url) = extract_attr_value(frag, "url") {
-                    if let Some(valid) = validate_https_image(url) {
-                        return Some(valid);
-                    }
-                }
+                push_image_candidate(&mut candidates, frag, &["url"]);
             }
+            offset = start + end_rel + 1;
         }
     }
-    if let Some(idx) = block.find("<img") {
-        let sub = &block[idx..];
-        if let Some(end) = sub.find('>') {
-            if let Some(url) = extract_attr_value(&sub[..end], "src") {
-                if let Some(valid) = validate_https_image(url) {
-                    return Some(valid);
-                }
-            }
+    let unescaped = block
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
+    {
+        let mut offset = 0;
+        while let Some(rel) = unescaped[offset..].find("<img") {
+            let start = offset + rel;
+            let Some(end_rel) = unescaped[start..].find('>') else {
+                break;
+            };
+            push_image_candidate(
+                &mut candidates,
+                &unescaped[start..start + end_rel],
+                &["data-src", "src"],
+            );
+            offset = start + end_rel + 1;
         }
+    }
+    if let Some((_, best_url)) = candidates.into_iter().max_by_key(|(w, _)| {
+        // Prefer explicitly sized large images over unknown-size thumbnails
+        if *w > 0 {
+            *w
+        } else {
+            100
+        }
+    }) {
+        return validate_https_image(best_url);
     }
     None
 }
@@ -465,35 +542,64 @@ pub fn fetch_news_cached(
     }
 
     let ua = format!("IlPanda/{} (Privacy RSS Reader)", crate::version());
-    let output = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-redirs",
-            "2",
-            "--max-filesize",
-            "2097152",
-            "--connect-timeout",
-            "5",
-            "--max-time",
-            "8",
-            "-A",
-            &ua,
-            "--",
-            spec.url,
-        ])
-        .output();
-
-    let items = match output {
-        Ok(out) if out.status.success() => {
-            let xml = String::from_utf8_lossy(&out.stdout);
-            parse_rss_xml_with_category(&xml, spec.source_name, spec.key, max_items.max(24))
+    let fetch_one = |url: &str, src_name: &str, cat_key: &str, cap: usize| -> Vec<NewsItem> {
+        let output = Command::new("curl")
+            .args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-redirs",
+                "2",
+                "--max-filesize",
+                "2097152",
+                "--connect-timeout",
+                "5",
+                "--max-time",
+                "8",
+                "-A",
+                &ua,
+                "--",
+                url,
+            ])
+            .output();
+        match output {
+            Ok(out) if out.status.success() => {
+                let xml = String::from_utf8_lossy(&out.stdout);
+                parse_rss_xml_with_category(&xml, src_name, cat_key, cap)
+            }
+            _ => Vec::new(),
         }
-        _ => Vec::new(),
     };
+
+    let target_cap = max_items.max(60);
+    let mut items = fetch_one(spec.url, spec.source_name, spec.key, target_cap);
+
+    // Aggregate a secondary category/international feed if primary yields fewer than 45 headlines
+    // so 15-item infinite scrolling always has multiple pages of news.
+    if items.len() < 45 {
+        let fallback_spec = match spec.key {
+            "mondo" => NEWS_CATEGORIES.iter().find(|c| c.key == "tecnologia"),
+            "tecnologia" => NEWS_CATEGORIES.iter().find(|c| c.key == "opensource"),
+            "scienza" => NEWS_CATEGORIES.iter().find(|c| c.key == "tecnologia"),
+            _ => NEWS_CATEGORIES.iter().find(|c| c.key == "mondo"),
+        };
+        if let Some(fb) = fallback_spec {
+            if fb.url != spec.url {
+                let mut seen: std::collections::HashSet<String> =
+                    items.iter().map(|i| i.link.clone()).collect();
+                for extra in fetch_one(fb.url, fb.source_name, spec.key, target_cap) {
+                    if seen.insert(extra.link.clone()) {
+                        items.push(extra);
+                        if items.len() >= target_cap {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if !items.is_empty() {
         if let Ok(mut guard) = news_cache().lock() {
@@ -580,6 +686,24 @@ mod tests {
         assert_eq!(
             feed_for_category_and_lang("mondo", "de").source_name,
             "Tagesschau"
+        );
+    }
+
+    #[test]
+    fn picks_highest_width_image_upscales_bbc_and_skips_pixels() {
+        let xml = r#"<rss><channel><item>
+          <title>HD Test</title>
+          <link>https://bbc.co.uk/news/1</link>
+          <media:thumbnail width="240" url="http://ichef.bbci.co.uk/news/240/cpsprodpb/a.jpg"/>
+          <media:content width="1" url="https://tracker.example/1x1.gif"/>
+          <media:content width="800" url="http://ichef.bbci.co.uk/news/480/cpsprodpb/big.jpg"/>
+          <description>&lt;img src="https://cdn.example/small.jpg" width="60"/&gt;</description>
+        </item></channel></rss>"#;
+        let items = parse_rss_xml(xml, "BBC", 5);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].image_url.as_deref(),
+            Some("https://ichef.bbci.co.uk/news/976/cpsprodpb/big.jpg")
         );
     }
 }

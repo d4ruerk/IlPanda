@@ -71,6 +71,8 @@ pub struct BrowserProfile {
     pub pinned_shortcuts: Vec<BookmarkItem>,
     #[serde(default)]
     pub stats: ShieldStats,
+    #[serde(default)]
+    pub avatar_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -275,6 +277,7 @@ impl WorkspaceStore {
             visited_sites: Vec::new(),
             pinned_shortcuts: Vec::new(),
             stats: ShieldStats::default(),
+            avatar_path: None,
         };
 
         self.profiles.push(profile);

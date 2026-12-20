@@ -9,7 +9,7 @@ use ilpanda_core::config::{
     MasterConfig, SandboxMode, SearchEngine, SidebarPosition, StartupBehavior, TabLayout,
     ThemeMode, VaultUnlockMode, WebSecurityProfile,
 };
-use ilpanda_core::downloads::{DownloadItem, DownloadKind, DownloadStatus};
+use ilpanda_core::downloads::{DownloadItem, DownloadStatus};
 use ilpanda_core::news::{NewsItem, NEWS_CATEGORIES, NEWS_LANGUAGES};
 use ilpanda_core::permissions::{PermissionState, PermissionType};
 use ilpanda_core::translator::LanguagePackInfo;
@@ -206,14 +206,34 @@ impl ResolvedThemePalette {
         };
         let frame_bg = soft_a.to_hex();
         let topbar_bg = if liquid_glass {
-            format!("rgba({}, {}, {}, 0.56)", soft_a.r, soft_a.g, soft_a.b)
+            format!("rgba({}, {}, {}, 0.86)", soft_a.r, soft_a.g, soft_a.b)
         } else {
             soft_a.to_hex()
         };
-        let sidebar_bg = if liquid_glass {
-            format!("rgba({}, {}, {}, 0.62)", soft_a.r, soft_a.g, soft_a.b)
+        let sidebar_rgb = if self.is_light_sidebar {
+            RgbColor::new(0xFC, 0xF5, 0xF7)
         } else {
-            soft_a.to_hex()
+            base_rgb.blend(&RgbColor::new(0x12, 0x15, 0x1E), 0.78)
+        };
+        let sidebar_bg = if self.is_light_sidebar {
+            "rgba(252, 245, 247, 0.97)".to_string()
+        } else if liquid_glass {
+            format!(
+                "rgba({}, {}, {}, 0.96)",
+                sidebar_rgb.r, sidebar_rgb.g, sidebar_rgb.b
+            )
+        } else {
+            sidebar_rgb.to_hex()
+        };
+        let sidebar_fg = if self.is_light_sidebar {
+            "#18181B"
+        } else {
+            "#F3F5FC"
+        };
+        let sidebar_muted = if self.is_light_sidebar {
+            "#4B5563"
+        } else {
+            "#B4BCD0"
         };
         let topbar_radius = if liquid_glass { "16px" } else { "0px" };
         let topbar_margin = if liquid_glass {
@@ -373,13 +393,13 @@ window, .must-window {{
     background-color: #7B8CFF;
 }}
 
-/* Sidebar (Docked when Pinned, Crisp border when Auto-Hide — zero heavy blur shadow) */
+/* Sidebar (High-opacity frosted surface for guaranteed legibility over any page) */
 .must-sidebar {{
     background-color: {sidebar_bg};
-    color: {fg};
+    color: {sidebar_fg};
     padding: 8px;
     border-right: 1px solid {sep_border};
-    box-shadow: none;
+    box-shadow: 6px 0 24px rgba(0, 0, 0, 0.42);
     min-width: 248px;
 }}
 
@@ -387,7 +407,7 @@ window, .must-window {{
     padding: 6px 4px 3px 6px;
 }}
 .must-section-label {{
-    color: {muted};
+    color: {sidebar_muted};
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.4px;
@@ -397,7 +417,7 @@ window, .must-window {{
     background-image: none;
     border: none;
     box-shadow: none;
-    color: {muted};
+    color: {sidebar_muted};
     border-radius: 6px;
     padding: 2px 5px;
     min-width: 22px;
@@ -405,7 +425,7 @@ window, .must-window {{
 }}
 .must-section-add-btn:hover {{
     background-color: {hover_bg};
-    color: {fg};
+    color: {sidebar_fg};
 }}
 
 /* Navigation, Workspaces, Folders & Bookmarks inside Sidebar */
@@ -414,7 +434,7 @@ window, .must-window {{
     background-image: none;
     border: none;
     box-shadow: none;
-    color: {fg};
+    color: {sidebar_fg};
     border-radius: 7px;
     padding: 4px 7px;
     min-width: 26px;
@@ -427,8 +447,8 @@ window, .must-window {{
     background-color: {hover_bg};
 }}
 .must-nav-btn-pinned {{
-    background-color: rgba(123, 140, 255, 0.18);
-    border: 1px solid rgba(123, 140, 255, 0.45);
+    background-color: rgba(123, 140, 255, 0.22);
+    border: 1px solid rgba(123, 140, 255, 0.50);
 }}
 
 .must-ws-btn, .must-folder-btn, .must-bm-btn {{
@@ -436,7 +456,7 @@ window, .must-window {{
     background-image: none;
     border: none;
     box-shadow: none;
-    color: {fg};
+    color: {sidebar_fg};
     border-radius: 7px;
     padding: 5px 8px;
     font-size: 12px;
@@ -446,17 +466,17 @@ window, .must-window {{
     background-color: {hover_bg};
 }}
 .must-ws-active {{
-    background-color: rgba(123, 140, 255, 0.16);
-    color: #E0E7FF;
+    background-color: rgba(123, 140, 255, 0.20);
+    color: {sidebar_fg};
     border-left: 2px solid #7B8CFF;
     font-weight: 700;
 }}
 .must-bm-btn {{
-    color: {muted};
+    color: {sidebar_muted};
     padding: 4px 8px 4px 18px;
 }}
 .must-bm-btn:hover {{
-    color: {fg};
+    color: {sidebar_fg};
 }}
 
 /* Active & Inactive Tab rows */
@@ -464,7 +484,7 @@ window, .must-window {{
     background-color: #25262E;
     background-image: none;
     color: #FFFFFF;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 8px;
     padding: 6px 9px;
     font-size: 12.5px;
@@ -475,7 +495,7 @@ window, .must-window {{
 .must-tab-inactive {{
     background: transparent;
     background-image: none;
-    color: {muted};
+    color: {sidebar_muted};
     border: 1px solid transparent;
     border-radius: 8px;
     padding: 5px 9px;
@@ -737,6 +757,71 @@ dialog button.suggested-action:hover, .must-dialog-btn-primary:hover {{
 .must-top-sensor {{
     background: transparent;
 }}
+.must-profile-popover {{
+    background-color: #1F2026;
+    color: #F3F5FC;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 16px;
+    padding: 12px;
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+}}
+.must-profile-hero-card {{
+    background-color: #2A2C35;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 20px 16px 16px 16px;
+    margin-bottom: 10px;
+}}
+.must-profile-hero-name {{
+    color: #FFFFFF;
+    font-size: 15px;
+    font-weight: 700;
+    margin-top: 8px;
+}}
+.must-profile-avatar-lg {{
+    border-radius: 999px;
+    background-image: linear-gradient(135deg, #EC4899, #7B8CFF);
+    color: #FFFFFF;
+    font-size: 24px;
+    font-weight: 700;
+    min-width: 64px;
+    min-height: 64px;
+}}
+.must-profile-avatar-sm {{
+    border-radius: 999px;
+    background-image: linear-gradient(135deg, #64748B, #334155);
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 700;
+    min-width: 24px;
+    min-height: 24px;
+}}
+.must-profile-section-lbl {{
+    color: #E5E7EB;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 4px 8px 6px 8px;
+}}
+.must-profile-row {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    color: #E5E7EB;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 13px;
+    font-weight: 500;
+}}
+.must-profile-row:hover {{
+    background-color: rgba(255, 255, 255, 0.09);
+    color: #FFFFFF;
+}}
+.must-profile-sep {{
+    background-color: rgba(255, 255, 255, 0.10);
+    min-height: 1px;
+    margin: 8px 2px;
+}}
 "#,
             frame_bg = frame_bg,
             topbar_bg = topbar_bg,
@@ -745,6 +830,8 @@ dialog button.suggested-action:hover, .must-dialog-btn-primary:hover {{
             topbar_border = topbar_border,
             topbar_shadow = topbar_shadow,
             sidebar_bg = sidebar_bg,
+            sidebar_fg = sidebar_fg,
+            sidebar_muted = sidebar_muted,
             address_bg = address_bg,
             fg = self.text_and_icon_color,
             muted = self.muted_text,
@@ -1438,11 +1525,9 @@ impl InternalPagesRenderer {
                 "#8B9CFF",
             ),
         };
-        let glass_blur = if glass {
-            "backdrop-filter: blur(18px) saturate(165%); -webkit-backdrop-filter: blur(18px) saturate(165%);"
-        } else {
-            ""
-        };
+        // Translucent layered surfaces without per-card backdrop-filter blur
+        // so scrolling stays locked at 120-160fps on 4K displays without WebProcess GPU stalls.
+        let glass_blur = "";
         let is_light = matches!(config.appearance.theme_mode, ThemeMode::MustCoral);
         let chevron_stroke = if is_light { "%2318181b" } else { "%239ca3af" };
 
@@ -1521,7 +1606,8 @@ impl InternalPagesRenderer {
     background: var(--card); border: 1px solid var(--border);
     {glass_blur}
     border-radius: 18px; overflow: hidden; margin-bottom: 16px;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    contain: layout style;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.10);
   }}
   .adv-details {{
     border-top: 1px solid var(--border);
@@ -2017,13 +2103,20 @@ impl InternalPagesRenderer {
                 let accents = [
                     "#7B8CFF", "#10B981", "#F59E0B", "#38BDF8", "#A855F7", "#EC4899",
                 ];
+                let total_news = news_items.len().min(60);
                 let mut cards = String::from(r#"<div class="nt-news-grid" id="newsGrid">"#);
-                for (i, item) in news_items.iter().take(24).enumerate() {
+                for (i, item) in news_items.iter().take(60).enumerate() {
+                    let is_lazy_batch = i >= 15;
                     let accent = accents[i % accents.len()];
                     let media_html = if let Some(ref img) = item.image_url {
+                        let img_attr = if is_lazy_batch {
+                            format!(r#"data-src="{}""#, escape_html(img))
+                        } else {
+                            format!(r#"src="{}""#, escape_html(img))
+                        };
                         format!(
-                            r##"<div class="nt-news-thumb"><img src="{img}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div class="nt-news-fallback" style="display:none;--na:{accent};"><span>{src}</span></div></div>"##,
-                            img = escape_html(img),
+                            r##"<div class="nt-news-thumb"><img {img_attr} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div class="nt-news-fallback" style="display:none;--na:{accent};"><span>{src}</span></div></div>"##,
+                            img_attr = img_attr,
                             accent = accent,
                             src = escape_html(&item.source),
                         )
@@ -2050,8 +2143,14 @@ impl InternalPagesRenderer {
                             escape_html(&item.summary)
                         )
                     };
+                    let hidden_cls = if is_lazy_batch { " nt-news-hidden" } else { "" };
+                    let hidden_style = if is_lazy_batch {
+                        r#" style="display:none;""#
+                    } else {
+                        ""
+                    };
                     cards.push_str(&format!(
-                        r##"<a class="nt-news-card" href="{url}" title="{title}" data-search="{search}">
+                        r##"<a class="nt-news-card{hidden_cls}" data-news-idx="{i}"{hidden_style} href="{url}" title="{title}" data-search="{search}">
   {media_html}
   <div class="nt-news-body">
     <div class="nt-news-meta"><span class="nt-news-src">{src}</span>{time_html}</div>
@@ -2059,6 +2158,9 @@ impl InternalPagesRenderer {
     {sum_html}
   </div>
 </a>"##,
+                        hidden_cls = hidden_cls,
+                        i = i,
+                        hidden_style = hidden_style,
                         url = escape_html(&item.link),
                         title = escape_html(&item.title),
                         search = escape_html(
@@ -2072,6 +2174,13 @@ impl InternalPagesRenderer {
                     ));
                 }
                 cards.push_str("</div>");
+                if total_news > 15 {
+                    cards.push_str(
+                        r##"<div id="newsLoadSentinel" style="display:flex;justify-content:center;padding:24px 0 8px 0;">
+  <button type="button" id="newsMoreBtn" class="btn" onclick="loadNextNewsBatch()">Carica altre 15 notizie</button>
+</div>"##,
+                    );
+                }
                 cards
             }
         } else {
@@ -2096,12 +2205,15 @@ impl InternalPagesRenderer {
     body {{
       margin: 0; min-height: 100vh; overflow-y: auto;
       background-color: #0d1613;
+      color: #FFFFFF;
+      user-select: none;
+    }}
+    .nt-bg-fixed {{
+      position: fixed; inset: 0; z-index: -1; pointer-events: none;
       background-image: {backdrop_css};
       background-size: cover;
       background-position: center;
-      background-attachment: fixed;
-      color: #FFFFFF;
-      user-select: none;
+      transform: translateZ(0);
     }}
     .nt-hero {{
       min-height: 92vh;
@@ -2282,6 +2394,7 @@ impl InternalPagesRenderer {
   </style>
 </head>
 <body>
+  <div class="nt-bg-fixed" aria-hidden="true"></div>
   <section class="nt-hero" onclick="if(event.target===this && '{wp_src}' && {wp_click}) window.location.href='{wp_src}';">
     <div class="nt-top">
       <div id="nt-clock" class="nt-clock">--:--</div>
@@ -2387,11 +2500,52 @@ impl InternalPagesRenderer {
       }}, 900000);
     }}
 
+    let newsShownCount = 15;
+    function revealCardImage(card) {{
+      const img = card.querySelector('img[data-src]');
+      if (img) {{
+        img.src = img.getAttribute('data-src');
+        img.removeAttribute('data-src');
+      }}
+    }}
+    function loadNextNewsBatch() {{
+      const hidden = Array.from(document.querySelectorAll('.nt-news-card.nt-news-hidden'));
+      const slice = hidden.slice(0, 15);
+      slice.forEach(c => {{
+        c.classList.remove('nt-news-hidden');
+        c.style.display = '';
+        revealCardImage(c);
+      }});
+      newsShownCount += slice.length;
+      if (hidden.length <= 15) {{
+        const sent = document.getElementById('newsLoadSentinel');
+        if (sent) sent.style.display = 'none';
+      }}
+    }}
+
+    if ('IntersectionObserver' in window && newsActive) {{
+      const sent = document.getElementById('newsLoadSentinel');
+      if (sent) {{
+        const pageObs = new IntersectionObserver((entries) => {{
+          if (entries.some(e => e.isIntersecting)) {{
+            loadNextNewsBatch();
+          }}
+        }}, {{ rootMargin: '180px' }});
+        pageObs.observe(sent);
+      }}
+    }}
+
     function filterNewsCards() {{
       const q = (document.getElementById('newsFilter').value || '').trim().toLowerCase();
       document.querySelectorAll('.nt-news-card').forEach(c => {{
+        if (!q) {{
+          c.style.display = c.classList.contains('nt-news-hidden') ? 'none' : '';
+          return;
+        }}
         const txt = c.getAttribute('data-search') || '';
-        c.style.display = (!q || txt.includes(q)) ? '' : 'none';
+        const match = txt.includes(q);
+        c.style.display = match ? '' : 'none';
+        if (match) revealCardImage(c);
       }});
     }}
 
@@ -2595,15 +2749,15 @@ impl InternalPagesRenderer {
   {styles}
   <style>
     :root {{ --accent: #7B8CFF; }}
-    body {{ background: var(--bg); color: var(--text); background-attachment: fixed; }}
+    body {{ background: var(--bg); color: var(--text); }}
     .settings-shell {{
       display: grid; grid-template-columns: 244px 1fr; min-height: 100vh;
     }}
     .settings-nav {{
       background: var(--card); border-right: 1px solid var(--border);
-      backdrop-filter: blur(20px) saturate(165%); -webkit-backdrop-filter: blur(20px) saturate(165%);
       padding: 18px 12px; display: flex; flex-direction: column; gap: 3px;
       position: sticky; top: 0; height: 100vh; overflow-y: auto;
+      contain: layout style;
     }}
     .nav-brand {{
       display: flex; align-items: center; gap: 9px;
@@ -2891,6 +3045,11 @@ impl InternalPagesRenderer {
                 <option value="es" {tx_es}>Espa&ntilde;ol</option>
                 <option value="fr" {tx_fr}>Fran&ccedil;ais</option>
                 <option value="de" {tx_de}>Deutsch</option>
+                <option value="ru" {tx_ru}>&#1056;&#1091;&#1089;&#1089;&#1082;&#1080;&#1081;</option>
+                <option value="ja" {tx_ja}>&#26085;&#26412;&#35486;</option>
+                <option value="hi" {tx_hi}>&#2361;&#2367;&#2344;&#2381;&#2342;&#2368; (Hindi)</option>
+                <option value="ar" {tx_ar}>&#1575;&#1604;&#1593;&#1585;&#1576;&#1610;&#1577;</option>
+                <option value="zh" {tx_zh}>&#20013;&#25991;</option>
                 <option value="pt" {tx_pt}>Portugu&ecirc;s</option>
               </select>
             </div>
@@ -2936,6 +3095,11 @@ impl InternalPagesRenderer {
                 <option value="es" {ml_es}>Espa&ntilde;ol</option>
                 <option value="fr" {ml_fr}>Fran&ccedil;ais</option>
                 <option value="de" {ml_de}>Deutsch</option>
+                <option value="ru" {ml_ru}>&#1056;&#1091;&#1089;&#1089;&#1082;&#1080;&#1081;</option>
+                <option value="ja" {ml_ja}>&#26085;&#26412;&#35486;</option>
+                <option value="hi" {ml_hi}>&#2361;&#2367;&#2344;&#2381;&#2342;&#2368; (Hindi)</option>
+                <option value="ar" {ml_ar}>&#1575;&#1604;&#1593;&#1585;&#1576;&#1610;&#1577;</option>
+                <option value="zh" {ml_zh}>&#20013;&#25991;</option>
                 <option value="pt" {ml_pt}>Portugu&ecirc;s</option>
               </select>
             </div>
@@ -3037,6 +3201,7 @@ impl InternalPagesRenderer {
                 <a class="btn" href="panda://action/import-browser?browser=edge">Edge</a>
                 <a class="btn" href="panda://action/import-browser?browser=vivaldi">Vivaldi</a>
                 <a class="btn" href="panda://action/import-browser?browser=safari">Safari</a>
+                <a class="btn btn-primary" href="panda://action/import-bookmarks-file">Importa da file (HTML / JSON)</a>
               </div>
             </div>
           </div>
@@ -3311,8 +3476,20 @@ impl InternalPagesRenderer {
           <div class="panel-head"><h1>{ico_inf} Info</h1><p>Dettagli di versione, licenza e stato sicurezza.</p></div>
           <div class="b-card">
             <div class="b-row">
-              <div><div class="label">IlPanda &bull; v{app_ver} ({engine})</div><div class="desc">Autore: <strong>{author}</strong> &bull; Licenza: <strong>{license}</strong> &bull; ID: <code>{app_id}</code></div></div>
+              <div><div class="label">IlPanda &bull; v{app_ver} ({engine})</div><div class="desc">Core Rust <strong>Must</strong> con backend grafico transitorio <strong>WebKit2GTK 4.1</strong> &bull; Autore: <strong>{author}</strong> &bull; Licenza: <strong>{license}</strong> &bull; ID: <code>{app_id}</code></div></div>
               <a class="kofi-btn" href="{kofi}">Dona su Ko-fi</a>
+            </div>
+            <div class="b-row">
+              <div><div class="label">Aggiornamenti automatici</div><div class="desc">Rileva nuove versioni numeriche (SemVer) e scarica/applica automaticamente il pacchetto per <strong>{platform_lbl}</strong> senza perdere i dati.</div></div>
+              {sw_auto_apply_upd}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Notifica nuovi aggiornamenti</div><div class="desc">Mostra un banner nella parte superiore quando &egrave; disponibile una nuova versione su GitHub (disattivo di default).</div></div>
+              {sw_notify_upd}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Verifica manuale aggiornamenti</div><div class="desc">Versione installata: <code>v{app_ver}</code> &bull; Piattaforma: <code>{platform_lbl}</code></div></div>
+              <a class="btn btn-primary" href="panda://action/check-updates">Controlla ora</a>
             </div>
             <div class="b-row">
               <div><div class="label">Repository GitHub</div><div class="desc">{repo}</div></div>
@@ -3556,6 +3733,11 @@ impl InternalPagesRenderer {
             tx_es = sel(config.general.translation_target_lang == "es"),
             tx_fr = sel(config.general.translation_target_lang == "fr"),
             tx_de = sel(config.general.translation_target_lang == "de"),
+            tx_ru = sel(config.general.translation_target_lang == "ru"),
+            tx_ja = sel(config.general.translation_target_lang == "ja"),
+            tx_hi = sel(config.general.translation_target_lang == "hi"),
+            tx_ar = sel(config.general.translation_target_lang == "ar"),
+            tx_zh = sel(config.general.translation_target_lang == "zh"),
             tx_pt = sel(config.general.translation_target_lang == "pt"),
             lang_packs_html = lang_packs_html,
             ico_ply = Self::svg_icon("globe"),
@@ -3580,6 +3762,11 @@ impl InternalPagesRenderer {
             ml_es = sel(config.media.subtitles_language == "es"),
             ml_fr = sel(config.media.subtitles_language == "fr"),
             ml_de = sel(config.media.subtitles_language == "de"),
+            ml_ru = sel(config.media.subtitles_language == "ru"),
+            ml_ja = sel(config.media.subtitles_language == "ja"),
+            ml_hi = sel(config.media.subtitles_language == "hi"),
+            ml_ar = sel(config.media.subtitles_language == "ar"),
+            ml_zh = sel(config.media.subtitles_language == "zh"),
             ml_pt = sel(config.media.subtitles_language == "pt"),
             sw_media_dl = Self::toggle_switch(
                 config.media.download_enabled,
@@ -3634,6 +3821,15 @@ impl InternalPagesRenderer {
             sw_nt_credits = Self::toggle_switch(
                 config.new_tab.wallpaper_show_credits,
                 "applySetting('new_tab.wallpaper_show_credits', this.checked)"
+            ),
+            platform_lbl = ilpanda_updater::PandaUpdater::platform_label(),
+            sw_auto_apply_upd = Self::toggle_switch(
+                config.general.auto_apply_updates,
+                "applySetting('general.auto_apply_updates', this.checked)"
+            ),
+            sw_notify_upd = Self::toggle_switch(
+                config.general.notify_updates,
+                "applySetting('general.notify_updates', this.checked)"
             ),
             sw_ui_sound = Self::toggle_switch(
                 config.audio.ui_sounds_enabled,
@@ -3784,65 +3980,85 @@ impl InternalPagesRenderer {
     }
 
     fn render_downloads(config: &MasterConfig, downloads: &[DownloadItem]) -> String {
-        let mut rows = String::new();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let mut today_rows = String::new();
+        let mut older_rows = String::new();
+
         for dl in downloads {
-            let kind_badge = match &dl.kind {
-                DownloadKind::HttpSegmented { connections } => {
-                    format!(
-                        r#"<span class="pill pill-accent">HTTP &bull; {} connessioni</span>"#,
-                        connections
-                    )
-                }
-                DownloadKind::TorrentMagnet {
-                    peers_discovered, ..
-                } => {
-                    format!(
-                        r#"<span class="pill">Magnet &bull; {} peer</span>"#,
-                        peers_discovered
-                    )
-                }
+            let is_today = dl
+                .id
+                .strip_prefix("dl-")
+                .and_then(|s| s.split('-').next())
+                .and_then(|ms| ms.parse::<u64>().ok())
+                .map(|ts_ms| now_ms.saturating_sub(ts_ms) < 86_400_000)
+                .unwrap_or(true);
+
+            let (icon_bg, icon_svg) = match dl.category {
+                ilpanda_core::downloads::DownloadCategory::Images => (
+                    "linear-gradient(135deg,#A855F7,#6366F1)",
+                    r#"<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>"#,
+                ),
+                ilpanda_core::downloads::DownloadCategory::Video => (
+                    "linear-gradient(135deg,#EC4899,#F43F5E)",
+                    r#"<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><polygon points="10,9 16,12 10,15" fill="white"/></svg>"#,
+                ),
+                ilpanda_core::downloads::DownloadCategory::Music => (
+                    "linear-gradient(135deg,#10B981,#14B8A6)",
+                    r#"<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>"#,
+                ),
+                ilpanda_core::downloads::DownloadCategory::Files => (
+                    "linear-gradient(135deg,#3B82F6,#6366F1)",
+                    r#"<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>"#,
+                ),
             };
-            let (status_tag, status_badge, action_btn) = match &dl.status {
+
+            let (status_tag, meta_extra, action_btn, show_bar) = match &dl.status {
                 DownloadStatus::PendingApproval => (
                     "active",
-                    r#"<span class="pill" style="background:rgba(245,158,11,0.18);color:#FCD34D;">Richiede autorizzazione manuale</span>"#.to_string(),
+                    "Richiede autorizzazione".to_string(),
                     format!(
-                        r#"<a class="btn btn-primary" href="panda://action/download-approve?id={}">Autorizza e avvia</a>"#,
+                        r#"<a class="dl-action-pill" href="panda://action/download-approve?id={}">Autorizza</a>"#,
                         url_encode(&dl.id)
                     ),
+                    false,
                 ),
-                DownloadStatus::Queued => ("active", r#"<span class="pill pill-muted">In coda</span>"#.to_string(), String::new()),
-                DownloadStatus::Downloading => ("active", r#"<span class="pill" style="background:rgba(56,189,248,0.16);color:#38BDF8;">In download</span>"#.to_string(), String::new()),
+                DownloadStatus::Queued => ("active", "In coda".to_string(), String::new(), true),
+                DownloadStatus::Downloading => {
+                    ("active", "In download...".to_string(), String::new(), true)
+                }
                 DownloadStatus::WaitingForNetwork => (
                     "active",
-                    r#"<span class="pill" style="background:rgba(245,158,11,0.16);color:#FCD34D;">In attesa di rete &mdash; ripresa automatica</span>"#.to_string(),
+                    "In attesa di rete".to_string(),
                     format!(
-                        r#"<a class="btn" href="panda://action/download-resume?id={}">Riprendi ora</a>"#,
+                        r#"<a class="dl-action-pill" href="panda://action/download-resume?id={}">Riprendi</a>"#,
                         url_encode(&dl.id)
                     ),
+                    true,
                 ),
                 DownloadStatus::Paused => (
                     "active",
-                    r#"<span class="pill pill-muted">Pronto per la ripresa</span>"#.to_string(),
+                    "In pausa".to_string(),
                     format!(
-                        r#"<a class="btn btn-primary" href="panda://action/download-resume?id={}">Riprendi</a>"#,
+                        r#"<a class="dl-action-pill" href="panda://action/download-resume?id={}">Riprendi</a>"#,
                         url_encode(&dl.id)
                     ),
+                    true,
                 ),
-                DownloadStatus::Completed => ("done", r#"<span class="pill">Completato</span>"#.to_string(), String::new()),
+                DownloadStatus::Completed => ("done", String::new(), String::new(), false),
                 DownloadStatus::Failed(err) => (
                     "done",
-                    format!(r#"<span class="pill" style="background:rgba(239,68,68,0.16);color:#F87171;">Errore: {}</span>"#, escape_html(err)),
+                    format!("Errore: {}", escape_html(err)),
                     format!(
-                        r#"<a class="btn" href="panda://action/download-resume?id={}">Riprova</a>"#,
+                        r#"<a class="dl-action-pill" href="panda://action/download-resume?id={}">Riprova</a>"#,
                         url_encode(&dl.id)
                     ),
+                    false,
                 ),
             };
-            let cat_badge = format!(
-                r#"<span class="pill pill-muted">{}</span>"#,
-                dl.category.label_it()
-            );
+
             let pct = if dl.total_bytes > 0 {
                 ((dl.downloaded_bytes as f64 / dl.total_bytes as f64) * 100.0).clamp(0.0, 100.0)
                     as u32
@@ -3855,42 +4071,85 @@ impl InternalPagesRenderer {
                 dl.downloaded_bytes,
                 dl.total_bytes,
             );
+            let subline = if meta_extra.is_empty() {
+                if dl.total_bytes > 0 {
+                    format!(r#"<div class="dl-sub">{}</div>"#, escape_html(&size_label))
+                } else {
+                    String::new()
+                }
+            } else {
+                format!(
+                    r#"<div class="dl-sub">{} &bull; {}</div>"#,
+                    escape_html(&meta_extra),
+                    escape_html(&size_label)
+                )
+            };
+            let bar_html = if show_bar {
+                format!(
+                    r#"<div class="dl-bar"><div class="dl-bar-fill" style="width:{pct}%;"></div></div>"#,
+                    pct = pct
+                )
+            } else {
+                String::new()
+            };
 
-            rows.push_str(&format!(
-                r##"<div class="card dl-card" data-status="{status_tag}" data-search="{search}">
-  <div class="row" style="border-bottom:none;padding:0;">
-    <div style="flex:1;min-width:0;">
-      <div class="label" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        {name} {cat_badge} {kind_badge} {status_badge}
-      </div>
-      <div class="desc">{note} &bull; {size_label} &bull; <code>{dest}</code></div>
-      <div style="margin-top:8px;height:5px;background:#111216;border-radius:999px;overflow:hidden;">
-        <div style="height:100%;width:{pct}%;background:linear-gradient(90deg,#7B8CFF,#10B981);"></div>
-      </div>
-    </div>
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-      {action_btn}
-      <a class="btn btn-danger" href="panda://action/download-remove?id={id}">Rimuovi</a>
-    </div>
+            let id_enc = url_encode(&dl.id);
+            let safe_src_url = escape_html(&dl.source_url);
+            let card_html = format!(
+                r##"<div class="dl-item" data-status="{status_tag}" data-search="{search}">
+  <div class="dl-ico" style="background:{icon_bg};">{icon_svg}</div>
+  <div class="dl-main">
+    <a class="dl-name" href="panda://action/download-open-folder?id={id_enc}" title="{dest}">{name}</a>
+    {subline}
+    {bar_html}
+  </div>
+  <div class="dl-actions">
+    {action_btn}
+    <button type="button" class="dl-ico-btn" title="Copia link" aria-label="Copia link" data-url="{safe_src_url}" onclick="copyDlUrl(this)">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+    </button>
+    <a class="dl-ico-btn" href="panda://action/download-open-folder?id={id_enc}" title="Apri cartella" aria-label="Apri cartella">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+    </a>
+    <a class="dl-ico-btn dl-ico-del" href="panda://action/download-remove?id={id_enc}" title="Rimuovi" aria-label="Rimuovi">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </a>
   </div>
 </div>"##,
                 status_tag = status_tag,
                 search = escape_html(&dl.filename.to_lowercase()),
-                name = escape_html(&dl.filename),
-                cat_badge = cat_badge,
-                kind_badge = kind_badge,
-                status_badge = status_badge,
-                action_btn = action_btn,
-                note = escape_html(&dl.detail_note),
-                size_label = escape_html(&size_label),
+                icon_bg = icon_bg,
+                icon_svg = icon_svg,
+                id_enc = id_enc,
                 dest = escape_html(&dl.dest_path),
-                pct = pct,
-                id = url_encode(&dl.id),
-            ));
+                name = escape_html(&dl.filename),
+                subline = subline,
+                bar_html = bar_html,
+                action_btn = action_btn,
+                safe_src_url = safe_src_url,
+            );
+            if is_today {
+                today_rows.push_str(&card_html);
+            } else {
+                older_rows.push_str(&card_html);
+            }
         }
 
-        if rows.is_empty() {
-            rows = r#"<div class="card" style="text-align:center;color:var(--muted);">Nessun download presente. Supporta URL HTTP multiconnessione, link <code>magnet:?</code> e file <code>.torrent</code>.</div>"#.to_string();
+        let mut list_html = String::new();
+        if !today_rows.is_empty() {
+            list_html.push_str(&format!(
+                r#"<div class="dl-group" data-group="today"><div class="dl-date">Oggi</div><div class="dl-list">{}</div></div>"#,
+                today_rows
+            ));
+        }
+        if !older_rows.is_empty() {
+            list_html.push_str(&format!(
+                r#"<div class="dl-group" data-group="older"><div class="dl-date">Precedenti</div><div class="dl-list">{}</div></div>"#,
+                older_rows
+            ));
+        }
+        if list_html.is_empty() {
+            list_html = r#"<div class="dl-empty">Nessun download nella cronologia. Usa <strong>+ Nuovo</strong> in alto per scaricare URL HTTP, link <code>magnet:?</code> o file <code>.torrent</code>.</div>"#.to_string();
         }
 
         format!(
@@ -3900,8 +4159,117 @@ impl InternalPagesRenderer {
   <meta charset="UTF-8">
   <title>Download — IlPanda</title>
   {styles}
+  <style>
+    body {{ background: #181A1F; color: #F1F3F9; margin: 0; }}
+    .dl-header {{
+      position: sticky; top: 0; z-index: 20;
+      display: grid; grid-template-columns: 200px 1fr auto; align-items: center; gap: 18px;
+      padding: 16px 28px;
+      background: #1C1E24;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+    }}
+    .dl-brand {{
+      display: flex; align-items: center; gap: 10px;
+      font-size: 1.25em; font-weight: 700; color: #FFFFFF; letter-spacing: -0.01em;
+    }}
+    .dl-brand-ico {{
+      width: 28px; height: 28px; border-radius: 8px;
+      background: linear-gradient(135deg,#FF5E62,#FF9966);
+      display: inline-flex; align-items: center; justify-content: center;
+      color: #FFF; font-weight: 800; font-size: 14px;
+    }}
+    .dl-search-pill {{
+      display: flex; align-items: center; gap: 10px;
+      max-width: 600px; width: 100%; justify-self: center;
+      background: #14161B;
+      border: 1px solid rgba(139,156,255,0.42);
+      border-radius: 999px;
+      padding: 8px 16px;
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }}
+    .dl-search-pill:focus-within {{
+      border-color: #8B9CFF;
+      box-shadow: 0 0 0 2px rgba(139,156,255,0.22);
+    }}
+    .dl-search-pill svg {{ color: #9CA3AF; flex-shrink: 0; }}
+    .dl-search-pill input {{
+      width: 100%; border: none; background: transparent; color: #F1F3F9;
+      font-size: 0.92em; outline: none; box-shadow: none; padding: 0;
+    }}
+    .dl-hdr-actions {{ display: flex; align-items: center; gap: 8px; }}
+    .dl-pill-btn {{
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 7px 16px; border-radius: 999px;
+      background: transparent; color: #E5E7EB;
+      border: 1px solid rgba(255,255,255,0.20);
+      font-size: 0.85em; font-weight: 600; cursor: pointer; text-decoration: none;
+      transition: background-color 130ms ease, border-color 130ms ease;
+    }}
+    .dl-pill-btn:hover {{ background: rgba(255,255,255,0.08); border-color: rgba(255,255,255,0.34); }}
+    .dl-body {{ max-width: 720px; margin: 26px auto 60px auto; padding: 0 22px; }}
+    .dl-add-panel {{
+      display: none; margin-bottom: 18px; padding: 14px 16px;
+      background: #23252C; border: 1px solid rgba(255,255,255,0.09); border-radius: 12px;
+    }}
+    .dl-add-panel.open {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }}
+    .dl-date {{
+      font-size: 0.9em; font-weight: 600; color: #C7CAD6;
+      margin: 18px 0 10px 4px;
+    }}
+    .dl-list {{ display: flex; flex-direction: column; gap: 10px; }}
+    .dl-item {{
+      display: flex; align-items: center; gap: 16px;
+      background: #202229;
+      border: 1px solid rgba(255,255,255,0.07);
+      border-radius: 12px;
+      padding: 14px 18px;
+      transition: background-color 130ms ease, border-color 130ms ease;
+    }}
+    .dl-item:hover {{ background: #262932; border-color: rgba(255,255,255,0.13); }}
+    .dl-ico {{
+      width: 36px; height: 36px; border-radius: 8px; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center;
+    }}
+    .dl-main {{ flex: 1; min-width: 0; }}
+    .dl-name {{
+      display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      color: #8BA4FF; font-size: 0.94em; font-weight: 500; text-decoration: underline;
+      text-decoration-color: rgba(139,164,255,0.45); text-underline-offset: 2px;
+    }}
+    .dl-name:hover {{ color: #B4C5FF; }}
+    .dl-sub {{ font-size: 0.78em; color: #9CA3AF; margin-top: 3px; }}
+    .dl-bar {{ margin-top: 7px; height: 4px; background: #14161B; border-radius: 999px; overflow: hidden; }}
+    .dl-bar-fill {{ height: 100%; background: linear-gradient(90deg,#7B8CFF,#10B981); }}
+    .dl-actions {{ display: flex; align-items: center; gap: 4px; flex-shrink: 0; }}
+    .dl-ico-btn {{
+      width: 32px; height: 32px; border-radius: 999px;
+      background: transparent; border: none; color: #A1A7B8;
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; text-decoration: none;
+      transition: background-color 130ms ease, color 130ms ease;
+    }}
+    .dl-ico-btn:hover {{ background: rgba(255,255,255,0.10); color: #FFFFFF; }}
+    .dl-ico-del:hover {{ color: #F87171; background: rgba(248,113,113,0.14); }}
+    .dl-action-pill {{
+      padding: 4px 10px; border-radius: 999px; font-size: 0.76em; font-weight: 600;
+      background: rgba(123,140,255,0.20); color: #C7D2FE; border: 1px solid rgba(123,140,255,0.40);
+      margin-right: 4px; text-decoration: none;
+    }}
+    .dl-empty {{
+      text-align: center; color: #9CA3AF; padding: 48px 20px;
+      background: #202229; border: 1px dashed rgba(255,255,255,0.10); border-radius: 12px;
+      font-size: 0.92em;
+    }}
+    @media (max-width: 720px) {{
+      .dl-header {{ grid-template-columns: 1fr; padding: 12px 16px; gap: 10px; }}
+      .dl-search-pill {{ max-width: none; }}
+    }}
+  </style>
   <script>
-    let dlFilter = 'all';
+    function toggleAddPanel() {{
+      const p = document.getElementById('dlAddPanel');
+      if (p) p.classList.toggle('open');
+    }}
     function startDownload() {{
       const u = document.getElementById('dlUrl').value.trim();
       const c = document.getElementById('dlConns').value;
@@ -3909,69 +4277,66 @@ impl InternalPagesRenderer {
         __pandaGo('panda://action/download-start?url=' + encodeURIComponent(u) + '&conns=' + encodeURIComponent(c));
       }}
     }}
-    function setDlFilter(kind, btn) {{
-      dlFilter = kind;
-      document.querySelectorAll('.seg-tab').forEach(b => b.classList.remove('active'));
-      if (btn) btn.classList.add('active');
-      filterDls();
+    function copyDlUrl(btn) {{
+      const url = btn.getAttribute('data-url') || '';
+      if (!url) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+        navigator.clipboard.writeText(url).catch(() => {{}});
+      }}
+      btn.style.color = '#10B981';
+      btn.title = 'Link copiato!';
+      setTimeout(() => {{ btn.style.color = ''; btn.title = 'Copia link'; }}, 1400);
     }}
     function filterDls() {{
       const q = (document.getElementById('dlSearch').value || '').trim().toLowerCase();
-      document.querySelectorAll('.dl-card').forEach(c => {{
-        const st = c.getAttribute('data-status');
+      document.querySelectorAll('.dl-item').forEach(c => {{
         const txt = c.getAttribute('data-search') || '';
-        const okSt = dlFilter === 'all' || st === dlFilter;
-        const okTxt = !q || txt.includes(q);
-        c.style.display = (okSt && okTxt) ? '' : 'none';
+        c.style.display = (!q || txt.includes(q)) ? '' : 'none';
+      }});
+      document.querySelectorAll('.dl-group').forEach(g => {{
+        const visible = Array.from(g.querySelectorAll('.dl-item')).some(i => i.style.display !== 'none');
+        g.style.display = visible ? '' : 'none';
       }});
     }}
   </script>
 </head>
 <body>
-  <div class="container">
-    <div class="page-top">
-      <div>
-        <h1 class="page-title">{ico_dl} Download</h1>
-        <p class="page-sub">Cartella: <code>{dl_dir}</code> &bull; HTTP multiconnessione e Torrent/Magnet.</p>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <a class="btn" href="panda://action/download-torrent-file">+ Apri .torrent</a>
-        <a class="btn" href="panda://downloads">Aggiorna</a>
-        <a class="btn btn-danger" href="panda://action/download-clear">Pulisci completati</a>
-      </div>
+  <header class="dl-header">
+    <div class="dl-brand">
+      <span class="dl-brand-ico" aria-hidden="true">{ico_dl}</span>
+      <span>Download</span>
+    </div>
+    <div class="dl-search-pill">
+      {ico_src}
+      <input id="dlSearch" type="text" placeholder="Cerca nella cronologia dei download" oninput="filterDls()" />
+    </div>
+    <div class="dl-hdr-actions">
+      <button type="button" class="dl-pill-btn" onclick="toggleAddPanel()">+ Nuovo</button>
+      <a class="dl-pill-btn" href="panda://action/download-clear">Cancella tutto</a>
+    </div>
+  </header>
+
+  <main class="dl-body">
+    <div id="dlAddPanel" class="dl-add-panel">
+      <input id="dlUrl" type="text" placeholder="URL https://... o magnet:?xt=urn:btih:..." style="flex:1;min-width:220px;" />
+      <select id="dlConns" style="min-width:140px;">
+        <option value="8" selected>8 connessioni</option>
+        <option value="16">16 connessioni</option>
+        <option value="4">4 connessioni</option>
+        <option value="2">2 connessioni</option>
+      </select>
+      <button type="button" class="btn btn-primary" onclick="startDownload()">Scarica</button>
+      <a class="btn" href="panda://action/download-torrent-file">.torrent</a>
     </div>
 
-    <div class="card" style="padding:14px 16px;">
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <input id="dlUrl" type="text" placeholder="URL file https://... o magnet:?xt=urn:btih:..." style="flex:1;min-width:240px;" />
-        <select id="dlConns" style="min-width:155px;">
-          <option value="8" selected>8 connessioni</option>
-          <option value="16">16 connessioni</option>
-          <option value="4">4 connessioni</option>
-          <option value="2">2 connessioni</option>
-        </select>
-        <button class="btn btn-primary" onclick="startDownload()">Scarica</button>
-      </div>
-    </div>
-
-    <div class="toolbar-row">
-      <div class="search-wrap">{ico_src}<input id="dlSearch" type="text" placeholder="Cerca download..." oninput="filterDls()" /></div>
-      <div class="seg-bar">
-        <button class="seg-tab active" onclick="setDlFilter('all', this)">Tutti</button>
-        <button class="seg-tab" onclick="setDlFilter('active', this)">Attivi</button>
-        <button class="seg-tab" onclick="setDlFilter('done', this)">Completati</button>
-      </div>
-    </div>
-
-    {rows}
-  </div>
+    {list_html}
+  </main>
 </body>
 </html>"##,
             styles = Self::base_styles(config),
             ico_dl = Self::svg_icon("download"),
             ico_src = Self::svg_icon("search"),
-            dl_dir = escape_html(&config.general.download_dir),
-            rows = rows,
+            list_html = list_html,
         )
     }
 
@@ -4319,6 +4684,7 @@ impl InternalPagesRenderer {
           <a class="btn" href="panda://action/import-browser?browser=edge">Edge</a>
           <a class="btn" href="panda://action/import-browser?browser=vivaldi">Vivaldi</a>
           <a class="btn" href="panda://action/import-browser?browser=safari">Safari</a>
+          <a class="btn btn-primary" href="panda://action/import-bookmarks-file">Importa da file (HTML / JSON)</a>
         </div>
       </div>
 

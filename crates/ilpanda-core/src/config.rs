@@ -144,6 +144,10 @@ impl WebSecurityProfile {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct GeneralConfig {
@@ -163,6 +167,10 @@ pub struct GeneralConfig {
     pub translation_target_lang: String,
     pub translation_mode: TranslationMode,
     pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_apply_updates: bool,
+    #[serde(default)]
+    pub notify_updates: bool,
     pub dismissed_update_version: String,
 }
 
@@ -223,6 +231,8 @@ impl Default for GeneralConfig {
             translation_target_lang: "it".to_string(),
             translation_mode: TranslationMode::Auto,
             auto_check_updates: true,
+            auto_apply_updates: true,
+            notify_updates: false,
             dismissed_update_version: String::new(),
         }
     }
@@ -798,6 +808,14 @@ impl MasterConfig {
             }
             "general.auto_check_updates" => {
                 self.general.auto_check_updates = parse_bool(val);
+                true
+            }
+            "general.auto_apply_updates" => {
+                self.general.auto_apply_updates = parse_bool(val);
+                true
+            }
+            "general.notify_updates" => {
+                self.general.notify_updates = parse_bool(val);
                 true
             }
             "general.dismissed_update_version" => {

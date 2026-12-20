@@ -98,6 +98,7 @@ struct UiShellHandles {
     seg_hidden: *mut c_void,
     profile_top_btn: *mut c_void,
     profile_top_lbl: *mut c_void,
+    profile_popover: *mut c_void,
     webapp_install_btn: *mut c_void,
     reader_btn: *mut c_void,
     translate_btn: *mut c_void,
@@ -147,6 +148,7 @@ impl UiShellHandles {
             seg_hidden: ptr::null_mut(),
             profile_top_btn: ptr::null_mut(),
             profile_top_lbl: ptr::null_mut(),
+            profile_popover: ptr::null_mut(),
             webapp_install_btn: ptr::null_mut(),
             reader_btn: ptr::null_mut(),
             translate_btn: ptr::null_mut(),
@@ -1574,11 +1576,14 @@ impl GuiRunner {
             }
         }
         let translator_mgr = LocalTranslatorManager::new(data_dir.join("langpacks"));
-        let initial_news = if config.general.news_enabled && !is_webapp {
+        let initial_news = if config.general.news_enabled
+            && !is_webapp
+            && effective_target.starts_with("panda://newtab")
+        {
             fetch_news_cached(
                 &config.general.news_category,
                 &config.general.news_language,
-                24,
+                60,
                 false,
             )
         } else {
@@ -1594,7 +1599,19 @@ impl GuiRunner {
             webkit.apply_security_profile(
                 config.privacy.security_profile == WebSecurityProfile::Lockdown,
             );
-            webkit.apply_memory_pressure_settings(896);
+            let prof_key = ilpanda_engine::MustMemoryGovernor::infer_profile_key(
+                config.performance.max_active_tabs,
+            );
+            let budget = ilpanda_engine::MustMemoryGovernor::budget_for_profile(
+                prof_key,
+                config.performance.max_ram_mb_per_tab,
+            );
+            webkit.apply_memory_pressure_budget(
+                budget.limit_mb,
+                budget.conservative_threshold,
+                budget.strict_threshold,
+                budget.poll_interval_secs,
+            );
             // CR-02: Create an ephemeral context in --private/temporary mode (fail-closed if unavailable),
             // or a per-profile isolated WebContext for persistent profiles.
             let ctx_opt = if initial_is_temp {
@@ -2943,6 +2960,9 @@ impl GuiRunner {
         if config.general.auto_check_updates && !is_private_mode && !is_webapp {
             let cur_ver = ilpanda_core::version().to_string();
             let dismissed = config.general.dismissed_update_version.clone();
+            let auto_apply = config.general.auto_apply_updates;
+            let notify_user = config.general.notify_updates;
+            let updates_dir = data_dir.join("updates");
             std::thread::spawn(move || {
                 let updater = PandaUpdater::new(&cur_ver);
                 let (status, release_opt) = updater.check_latest_update();
@@ -2955,14 +2975,36 @@ impl GuiRunner {
                 } = status
                 {
                     if latest_version != dismissed {
-                        let target_url = release_opt
-                            .as_ref()
-                            .and_then(PandaUpdater::pick_platform_asset)
-                            .map(|a| a.browser_download_url.clone())
-                            .unwrap_or(release_url);
-                        if let Ok(mut slot) = PENDING_UPDATE_INFO.lock() {
-                            *slot =
-                                Some((latest_version, target_url, instruction_message, is_flatpak));
+                        if auto_apply {
+                            if let Some(ref rel) = release_opt {
+                                match PandaUpdater::download_and_stage_update(rel, &updates_dir) {
+                                    Ok(p) => {
+                                        println!(
+                                            "🔄 Aggiornamento {} scaricato in {}",
+                                            latest_version,
+                                            p.display()
+                                        );
+                                    }
+                                    Err(e) => {
+                                        eprintln!("⚠️ Auto-update non riuscito: {}", e);
+                                    }
+                                }
+                            }
+                        }
+                        if notify_user {
+                            let target_url = release_opt
+                                .as_ref()
+                                .and_then(PandaUpdater::pick_platform_asset)
+                                .map(|a| a.browser_download_url.clone())
+                                .unwrap_or(release_url);
+                            if let Ok(mut slot) = PENDING_UPDATE_INFO.lock() {
+                                *slot = Some((
+                                    latest_version,
+                                    target_url,
+                                    instruction_message,
+                                    is_flatpak,
+                                ));
+                            }
                         }
                     }
                 }
@@ -3694,6 +3736,49 @@ impl GuiRunner {
         };
         (gtk.gtk_widget_destroy)(dlg);
         result
+    }
+
+    fn show_themed_notice(dialog_title: &str, message: &str) {
+        let gtk = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return,
+            }
+        };
+        let win = Self::shell_handles().window;
+        unsafe {
+            let c_title = safe_cstr(dialog_title);
+            let dlg = (gtk.gtk_dialog_new_with_buttons)(
+                c_title.as_ptr(),
+                win,
+                3,
+                b"Chiudi\0".as_ptr() as *const c_char,
+                0,
+                b"OK\0".as_ptr() as *const c_char,
+                1,
+                ptr::null(),
+            );
+            if dlg.is_null() {
+                return;
+            }
+            let dlg_ctx = (gtk.gtk_widget_get_style_context)(dlg);
+            if !dlg_ctx.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    dlg_ctx,
+                    b"must-dialog\0".as_ptr() as *const c_char,
+                );
+            }
+            let area = (gtk.gtk_dialog_get_content_area)(dlg);
+            let c_msg = safe_cstr(message);
+            let lbl = (gtk.gtk_label_new)(c_msg.as_ptr());
+            (gtk.gtk_widget_set_halign)(lbl, 1);
+            (gtk.gtk_box_pack_start)(area, lbl, 0, 0, 12);
+            (gtk.gtk_widget_set_size_request)(dlg, 380, -1);
+            (gtk.gtk_widget_show_all)(dlg);
+            (gtk.gtk_dialog_run)(dlg);
+            (gtk.gtk_widget_destroy)(dlg);
+        }
     }
 
     unsafe fn prompt_bookmark_dialog(
@@ -6708,9 +6793,19 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                     .find(|(k, _)| k == "browser")
                     .map(|(_, v)| v.into_owned())
                     .unwrap_or_default();
+                let mut total_bm = 0usize;
+                let mut total_h = 0usize;
+                let mut total_sc = 0usize;
+                let mut matched_profiles = 0usize;
+                let mut browser_label = key.clone();
                 if let Some(target_browser) = SupportedBrowser::from_key(&key) {
-                    let profiles = detect_installed_browsers();
-                    if let Some(prof) = profiles.into_iter().find(|p| p.browser == target_browser) {
+                    browser_label = target_browser.display_name().to_string();
+                    let profiles: Vec<_> = detect_installed_browsers()
+                        .into_iter()
+                        .filter(|p| p.browser == target_browser)
+                        .collect();
+                    matched_profiles = profiles.len();
+                    for prof in profiles {
                         let data = import_from_profile(
                             &prof,
                             ImportSelection {
@@ -6721,22 +6816,117 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                         );
                         let mut guard = lock_session();
                         if let Some(session) = guard.as_mut() {
-                            let folder = format!("Importati da {}", data.browser_label);
-                            let bm_n = session
+                            let folder = if prof.profile_name == "Default" {
+                                format!("Importati da {}", data.browser_label)
+                            } else {
+                                format!(
+                                    "Importati da {} ({})",
+                                    data.browser_label, prof.profile_name
+                                )
+                            };
+                            total_bm += session
                                 .workspace
                                 .import_bookmarks_dedup(&folder, &data.bookmarks);
-                            let h_n = session.workspace.import_history_dedup(&data.history);
-                            let sc_n = session.workspace.fill_empty_shortcuts(&data.top_sites, 24);
+                            total_h += session.workspace.import_history_dedup(&data.history);
+                            total_sc += session.workspace.fill_empty_shortcuts(&data.top_sites, 24);
                             let _ = session.workspace.save_to_file(&session.workspace_path);
-                            println!(
-                                "📥 Importati da {}: {} segnalibri, {} cronologia, {} scorciatoie",
-                                data.browser_label, bm_n, h_n, sc_n
-                            );
                         }
                     }
                 }
+                let summary_msg = if matched_profiles == 0 {
+                    format!(
+                        "Nessun profilo {} trovato o accessibile in sandbox.\n\nUsa \"Importa da file (HTML / JSON)\" per importare direttamente i segnalibri esportati.",
+                        browser_label
+                    )
+                } else {
+                    format!(
+                        "Importazione da {} completata ({} profili):\n• {} segnalibri\n• {} voci cronologia\n• {} scorciatoie",
+                        browser_label, matched_profiles, total_bm, total_h, total_sc
+                    )
+                };
+                println!("📥 {}", summary_msg.replace('\n', " | "));
+                Self::show_themed_notice("Importazione browser", &summary_msg);
                 Self::rebuild_sidebar_workspace_ui();
                 Self::load_url_into_active_viewport("panda://bookmarks", None);
+            }
+            "import-bookmarks-file" => {
+                let (gtk, win) = {
+                    let guard = lock_session();
+                    match guard.as_ref() {
+                        Some(s) => (s.gtk, Self::shell_handles().window),
+                        None => return,
+                    }
+                };
+                let chosen: Option<String> = unsafe {
+                    let title = safe_cstr("Importa segnalibri (HTML / JSON / Plist)");
+                    let cancel = safe_cstr("Annulla");
+                    let open = safe_cstr("Importa");
+                    let dialog = (gtk.gtk_file_chooser_dialog_new)(
+                        title.as_ptr(),
+                        win,
+                        0,
+                        cancel.as_ptr(),
+                        -6,
+                        open.as_ptr(),
+                        -3,
+                        ptr::null(),
+                    );
+                    let filter = (gtk.gtk_file_filter_new)();
+                    let f_name =
+                        safe_cstr("Segnalibri (*.html, *.htm, *.json, *.plist, Bookmarks)");
+                    (gtk.gtk_file_filter_set_name)(filter, f_name.as_ptr());
+                    for pat in [
+                        b"*.html\0".as_ptr(),
+                        b"*.htm\0".as_ptr(),
+                        b"*.json\0".as_ptr(),
+                        b"*.plist\0".as_ptr(),
+                        b"Bookmarks\0".as_ptr(),
+                    ] {
+                        (gtk.gtk_file_filter_add_pattern)(filter, pat as *const c_char);
+                    }
+                    (gtk.gtk_file_chooser_add_filter)(dialog, filter);
+                    let resp = (gtk.gtk_dialog_run)(dialog);
+                    let mut path_out = None;
+                    if resp == -3 {
+                        let fname_ptr = (gtk.gtk_file_chooser_get_filename)(dialog);
+                        if !fname_ptr.is_null() {
+                            path_out =
+                                Some(CStr::from_ptr(fname_ptr).to_string_lossy().to_string());
+                            (gtk.g_free)(fname_ptr as *mut c_void);
+                        }
+                    }
+                    (gtk.gtk_widget_destroy)(dialog);
+                    path_out
+                };
+                if let Some(p_str) = chosen {
+                    match ilpanda_core::importer::import_bookmarks_from_file(std::path::Path::new(
+                        &p_str,
+                    )) {
+                        Ok(bms) => {
+                            let imported = {
+                                let mut guard = lock_session();
+                                if let Some(session) = guard.as_mut() {
+                                    let n = session
+                                        .workspace
+                                        .import_bookmarks_dedup("Importati da file", &bms);
+                                    let _ = session.workspace.save_to_file(&session.workspace_path);
+                                    n
+                                } else {
+                                    0
+                                }
+                            };
+                            Self::show_themed_notice(
+                                "Importazione segnalibri",
+                                &format!("Importati {} segnalibri da file.", imported),
+                            );
+                            Self::rebuild_sidebar_workspace_ui();
+                            Self::load_url_into_active_viewport("panda://bookmarks", None);
+                        }
+                        Err(err) => {
+                            Self::show_themed_notice("Errore importazione", &err);
+                        }
+                    }
+                }
             }
             "download-torrent-file" => {
                 let (gtk, win, mgr, dl_dir) = {
@@ -6818,6 +7008,38 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                 }
                 Self::load_url_into_active_viewport("panda://downloads", None);
             }
+            "download-open-folder" => {
+                let id = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "id")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                let target_dir = {
+                    let guard = lock_session();
+                    guard.as_ref().and_then(|s| {
+                        let fallback = PathBuf::from(&s.config.general.download_dir);
+                        let found = s
+                            .downloads
+                            .list_downloads()
+                            .into_iter()
+                            .find(|d| d.id == id);
+                        found
+                            .and_then(|d| {
+                                let p = PathBuf::from(&d.dest_path);
+                                p.parent().map(|par| par.to_path_buf())
+                            })
+                            .or(Some(fallback))
+                    })
+                };
+                if let Some(dir) = target_dir {
+                    #[cfg(target_os = "linux")]
+                    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                    #[cfg(target_os = "macos")]
+                    let _ = std::process::Command::new("open").arg(&dir).spawn();
+                    #[cfg(target_os = "windows")]
+                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                }
+            }
             "news-category" => {
                 let cat = parsed
                     .query_pairs()
@@ -6838,7 +7060,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                             session.news_items = fetch_news_cached(
                                 &session.config.general.news_category,
                                 &session.config.general.news_language,
-                                24,
+                                60,
                                 false,
                             );
                         }
@@ -6861,7 +7083,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                             session.news_items = fetch_news_cached(
                                 &session.config.general.news_category,
                                 &session.config.general.news_language,
-                                24,
+                                60,
                                 false,
                             );
                         }
@@ -6878,7 +7100,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                         session.news_items = fetch_news_cached(
                             &session.config.general.news_category,
                             &session.config.general.news_language,
-                            24,
+                            60,
                             false,
                         );
                         let _ = session.config.save_to_file(&session.config_path);
@@ -6894,7 +7116,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                             session.news_items = fetch_news_cached(
                                 &session.config.general.news_category,
                                 &session.config.general.news_language,
-                                24,
+                                60,
                                 true,
                             );
                         }
@@ -7736,6 +7958,9 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             }
             if !handles.site_popover.is_null() {
                 unsafe { (session.gtk.gtk_popover_popdown)(handles.site_popover) };
+            }
+            if !handles.profile_popover.is_null() {
+                unsafe { (session.gtk.gtk_popover_popdown)(handles.profile_popover) };
             }
         }
     }
@@ -9409,6 +9634,238 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
     }
 
     unsafe extern "C" fn on_profiles_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        let handles = Self::shell_handles();
+        if handles.profile_top_btn.is_null() {
+            Self::navigate_to("panda://profiles");
+            return;
+        }
+        let (gtk, active_name, active_id, all_profiles) = {
+            let guard = lock_session();
+            let Some(session) = guard.as_ref() else {
+                return;
+            };
+            let active = session.workspace.active_profile();
+            let name = active
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "Profilo".to_string());
+            let id = active.map(|p| p.id.clone()).unwrap_or_default();
+            let list: Vec<(usize, String, String, bool)> = session
+                .workspace
+                .profiles
+                .iter()
+                .enumerate()
+                .map(|(idx, p)| (idx, p.id.clone(), p.name.clone(), p.is_temporary))
+                .collect();
+            (session.gtk, name, id, list)
+        };
+
+        let pop = if handles.profile_popover.is_null() {
+            let p = (gtk.gtk_popover_new)(handles.profile_top_btn);
+            (gtk.gtk_popover_set_position)(p, 3); // GTK_POS_BOTTOM
+            let p_ctx = (gtk.gtk_widget_get_style_context)(p);
+            if !p_ctx.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    p_ctx,
+                    b"must-profile-popover\0".as_ptr() as *const c_char,
+                );
+            }
+            Self::set_shell_handle(|h| h.profile_popover = p);
+            p
+        } else {
+            handles.profile_popover
+        };
+
+        Self::clear_container(gtk, pop);
+
+        let root = (gtk.gtk_box_new)(1, 2); // vertical
+        (gtk.gtk_widget_set_size_request)(root, 268, -1);
+
+        // Hero card: large circular avatar + profile name
+        let hero = (gtk.gtk_box_new)(1, 4);
+        let hero_ctx = (gtk.gtk_widget_get_style_context)(hero);
+        if !hero_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                hero_ctx,
+                b"must-profile-hero-card\0".as_ptr() as *const c_char,
+            );
+        }
+        let init_char = active_name
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "P".to_string());
+        let c_init = safe_cstr(&init_char);
+        let avatar_lg = (gtk.gtk_label_new)(c_init.as_ptr());
+        (gtk.gtk_widget_set_halign)(avatar_lg, 3); // GTK_ALIGN_CENTER
+        (gtk.gtk_widget_set_size_request)(avatar_lg, 64, 64);
+        let av_ctx = (gtk.gtk_widget_get_style_context)(avatar_lg);
+        if !av_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                av_ctx,
+                b"must-profile-avatar-lg\0".as_ptr() as *const c_char,
+            );
+        }
+        let c_aname = safe_cstr(&active_name);
+        let name_lbl = (gtk.gtk_label_new)(c_aname.as_ptr());
+        (gtk.gtk_widget_set_halign)(name_lbl, 3);
+        let nl_ctx = (gtk.gtk_widget_get_style_context)(name_lbl);
+        if !nl_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                nl_ctx,
+                b"must-profile-hero-name\0".as_ptr() as *const c_char,
+            );
+        }
+        (gtk.gtk_box_pack_start)(hero, avatar_lg, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(hero, name_lbl, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(root, hero, 0, 0, 0);
+
+        // Other profiles list
+        let others: Vec<_> = all_profiles
+            .into_iter()
+            .filter(|(_, pid, _, _)| pid != &active_id)
+            .collect();
+        if !others.is_empty() {
+            let sep1 = (gtk.gtk_separator_new)(0);
+            let s1_ctx = (gtk.gtk_widget_get_style_context)(sep1);
+            if !s1_ctx.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    s1_ctx,
+                    b"must-profile-sep\0".as_ptr() as *const c_char,
+                );
+            }
+            (gtk.gtk_box_pack_start)(root, sep1, 0, 0, 0);
+
+            let c_hdr = safe_cstr("Altri profili IlPanda");
+            let hdr_lbl = (gtk.gtk_label_new)(c_hdr.as_ptr());
+            (gtk.gtk_widget_set_halign)(hdr_lbl, 1); // GTK_ALIGN_START
+            let h_ctx = (gtk.gtk_widget_get_style_context)(hdr_lbl);
+            if !h_ctx.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    h_ctx,
+                    b"must-profile-section-lbl\0".as_ptr() as *const c_char,
+                );
+            }
+            (gtk.gtk_box_pack_start)(root, hdr_lbl, 0, 0, 0);
+
+            for (idx, _pid, pname, is_temp) in others {
+                let row_btn = (gtk.gtk_button_new)();
+                let rb_ctx = (gtk.gtk_widget_get_style_context)(row_btn);
+                if !rb_ctx.is_null() {
+                    (gtk.gtk_style_context_add_class)(
+                        rb_ctx,
+                        b"must-profile-row\0".as_ptr() as *const c_char,
+                    );
+                }
+                let hbox = (gtk.gtk_box_new)(0, 10);
+                let pi = pname
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "G".to_string());
+                let c_pi = safe_cstr(&pi);
+                let av_sm = (gtk.gtk_label_new)(c_pi.as_ptr());
+                (gtk.gtk_widget_set_size_request)(av_sm, 24, 24);
+                let as_ctx = (gtk.gtk_widget_get_style_context)(av_sm);
+                if !as_ctx.is_null() {
+                    (gtk.gtk_style_context_add_class)(
+                        as_ctx,
+                        b"must-profile-avatar-sm\0".as_ptr() as *const c_char,
+                    );
+                }
+                let display = if is_temp {
+                    format!("{} (Ospite)", pname)
+                } else {
+                    pname
+                };
+                let c_dn = safe_cstr(&display);
+                let lbl = (gtk.gtk_label_new)(c_dn.as_ptr());
+                (gtk.gtk_widget_set_halign)(lbl, 1);
+                (gtk.gtk_box_pack_start)(hbox, av_sm, 0, 0, 0);
+                (gtk.gtk_box_pack_start)(hbox, lbl, 1, 1, 0);
+                (gtk.gtk_container_add)(row_btn, hbox);
+                (gtk.g_signal_connect_data)(
+                    row_btn,
+                    b"clicked\0".as_ptr() as *const c_char,
+                    Self::on_profile_popover_switch,
+                    idx as *mut c_void,
+                    ptr::null_mut(),
+                    0,
+                );
+                (gtk.gtk_box_pack_start)(root, row_btn, 0, 0, 0);
+            }
+        }
+
+        let sep2 = (gtk.gtk_separator_new)(0);
+        let s2_ctx = (gtk.gtk_widget_get_style_context)(sep2);
+        if !s2_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                s2_ctx,
+                b"must-profile-sep\0".as_ptr() as *const c_char,
+            );
+        }
+        (gtk.gtk_box_pack_start)(root, sep2, 0, 0, 0);
+
+        let make_action_row =
+            |label: &str, icon_name: &str, cb: unsafe extern "C" fn(*mut c_void, *mut c_void)| {
+                let b =
+                    Self::make_icon_label_btn(&gtk, icon_name, label, "must-profile-row", label);
+                (gtk.g_signal_connect_data)(
+                    b,
+                    b"clicked\0".as_ptr() as *const c_char,
+                    cb,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    0,
+                );
+                (gtk.gtk_box_pack_start)(root, b, 0, 0, 0);
+            };
+        make_action_row(
+            "Aggiungi profilo IlPanda",
+            "list-add-symbolic",
+            Self::on_profile_popover_add,
+        );
+        make_action_row(
+            "Apri profilo ospite",
+            "avatar-default-symbolic",
+            Self::on_profile_popover_guest,
+        );
+        make_action_row(
+            "Gestisci i profili IlPanda",
+            "emblem-system-symbolic",
+            Self::on_profile_popover_manage,
+        );
+
+        (gtk.gtk_container_add)(pop, root);
+        (gtk.gtk_widget_show_all)(pop);
+        (gtk.gtk_popover_popup)(pop);
+    }
+
+    unsafe extern "C" fn on_profile_popover_switch(_w: *mut c_void, data: *mut c_void) {
+        Self::popdown_menu();
+        let idx = data as usize;
+        let target_id = {
+            let guard = lock_session();
+            guard
+                .as_ref()
+                .and_then(|s| s.workspace.profiles.get(idx).map(|p| p.id.clone()))
+        };
+        if let Some(id) = target_id {
+            Self::activate_profile_by_id_with_target(&id, "panda://newtab", false);
+        }
+    }
+
+    unsafe extern "C" fn on_profile_popover_add(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        Self::navigate_to("panda://profiles");
+    }
+
+    unsafe extern "C" fn on_profile_popover_guest(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        Self::create_and_activate_profile_with_target("Ospite", true, "panda://newtab", false);
+    }
+
+    unsafe extern "C" fn on_profile_popover_manage(_w: *mut c_void, _d: *mut c_void) {
         Self::popdown_menu();
         Self::navigate_to("panda://profiles");
     }
