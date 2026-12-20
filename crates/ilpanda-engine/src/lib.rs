@@ -1242,6 +1242,61 @@ impl MustEngine {
         "(function(){try{var e=document.getElementById('__ilpanda_glass_band');if(e&&e.parentNode)e.parentNode.removeChild(e);}catch(_){}})();"
     }
 
+    /// Lightweight passive scroll/wheel script that notifies native chrome (`ilpandaChrome`)
+    /// to smoothly hide on downward scroll and reveal immediately on upward wheel/scroll or top of page.
+    /// Zero DOM mutation, zero layout reads beyond `scrollY`, safe at 1Hz–160Hz+ VRR.
+    pub fn generate_chrome_autohide_script() -> &'static str {
+        r#"(function() {
+  if (window.__ilpandaChromeAutoHide) return;
+  window.__ilpandaChromeAutoHide = true;
+  var lastY = window.scrollY || 0;
+  var accumDown = 0;
+  var lastSent = true;
+  var pending = false;
+
+  function send(visible) {
+    if (visible === lastSent) return;
+    lastSent = visible;
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ilpandaChrome) {
+        window.webkit.messageHandlers.ilpandaChrome.postMessage(JSON.stringify({ visible: visible }));
+      }
+    } catch (_) {}
+  }
+
+  window.addEventListener('wheel', function(ev) {
+    if (ev.ctrlKey || ev.metaKey) return;
+    if (ev.deltaY < -4) {
+      accumDown = 0;
+      send(true);
+    } else if (ev.deltaY > 18 && (window.scrollY || 0) > 48) {
+      accumDown += ev.deltaY;
+      if (accumDown > 72) send(false);
+    }
+  }, { passive: true });
+
+  window.addEventListener('scroll', function() {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(function() {
+      pending = false;
+      var y = window.scrollY || 0;
+      if (y <= 16) {
+        accumDown = 0;
+        send(true);
+      } else if (y < lastY - 8) {
+        accumDown = 0;
+        send(true);
+      } else if (y > lastY + 12 && y > 80) {
+        accumDown += (y - lastY);
+        if (accumDown > 64) send(false);
+      }
+      lastY = y;
+    });
+  }, { passive: true });
+})();"#
+    }
+
     /// Extracts the active website's dominant theme color (`<meta name="theme-color">` or header/body bg)
     /// and posts it back to Rust via `ilpandaTheme` IPC for Dynamic Site Color chrome tinting.
     pub fn generate_theme_color_extractor_script() -> &'static str {

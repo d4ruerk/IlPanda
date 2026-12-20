@@ -1055,10 +1055,11 @@ impl WebKitRuntime {
                 let mps = new_mps();
                 if !mps.is_null() {
                     set_limit(mps, limit_mb);
-                    // Must set strict threshold BEFORE conservative (WebKit asserts conservative < strict)
-                    set_strict(mps, 0.78);
-                    set_cons(mps, 0.55);
-                    set_poll(mps, 5.0);
+                    // Must set strict threshold BEFORE conservative (WebKit asserts conservative < strict).
+                    // Calibrated high enough for 4K/120-160Hz video decoding without GC stalls or WebProcess kills.
+                    set_strict(mps, 0.90);
+                    set_cons(mps, 0.72);
+                    set_poll(mps, 10.0);
                     set_dm_mps(mps);
                     if let Some(free_fn) = self.fns.memory_pressure_settings_free {
                         free_fn(mps);

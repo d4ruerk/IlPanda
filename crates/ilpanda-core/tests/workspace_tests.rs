@@ -82,6 +82,17 @@ fn test_persistent_and_temporary_profiles_workspaces_folders_bookmarks() {
     assert!(store_del.switch_profile(&work_prof_id));
     let sc2 = store_del.add_shortcut("Mozilla", "https://www.mozilla.org");
     let sc3 = store_del.add_shortcut("Arch", "https://archlinux.org");
+    let bm_id = store_del.add_bookmark(None, "Old Name", "https://old.example.com");
+    let fid = store_del.active_profile().unwrap().folders[0].id.clone();
+    assert!(store_del.update_bookmark(&fid, &bm_id, "New Name", "https://new.example.com"));
+    assert_eq!(
+        store_del.active_profile().unwrap().folders[0]
+            .bookmarks
+            .iter()
+            .find(|b| b.id == bm_id)
+            .map(|b| (b.title.as_str(), b.url.as_str())),
+        Some(("New Name", "https://new.example.com"))
+    );
     {
         let active = store_del.active_profile().unwrap();
         assert_eq!(active.pinned_shortcuts.len(), 3);

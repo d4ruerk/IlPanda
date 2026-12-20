@@ -184,7 +184,7 @@ impl ResolvedThemePalette {
         self.generate_gtk_css_with_options(radius_px, true)
     }
 
-    pub fn generate_gtk_css_with_options(&self, radius_px: u8, liquid_glass: bool) -> String {
+    pub fn generate_gtk_css_with_options(&self, _radius_px: u8, liquid_glass: bool) -> String {
         let base_rgb =
             RgbColor::from_hex(&self.toolbar_bg).unwrap_or(RgbColor::new(0x16, 0x19, 0x24));
         let deep_slate = RgbColor::new(0x10, 0x12, 0x19);
@@ -654,12 +654,12 @@ window, .must-window {{
     color: #FFFFFF;
 }}
 
-/* Cohesive Soft Rounded Floating Viewport Frame */
+/* Full-Bleed Crisp Viewport Frame (zero GTK3 corner-clipping artifacts on WebKit surface) */
 .must-viewport-frame {{
     background-color: #111216;
-    border-radius: {radius}px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    margin: 4px 6px 6px 6px;
+    border-radius: 0px;
+    border: none;
+    margin: 0px;
     box-shadow: none;
 }}
 .must-welcome-mode {{
@@ -667,6 +667,75 @@ window, .must-window {{
     border: none;
     margin: 0px;
     box-shadow: none;
+}}
+
+/* Unified Liquid Glass Theme for Popovers, Menus & Dialogs (eliminates grey/white system popups) */
+popover, popover.background, .popover {{
+    background-color: rgba(20, 23, 34, 0.94);
+    color: {fg};
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 16px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}}
+dialog, messagedialog, .must-dialog {{
+    background-color: #161924;
+    color: {fg};
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 16px;
+}}
+dialog .dialog-vbox, .must-dialog box {{
+    padding: 10px 14px;
+    color: {fg};
+}}
+dialog label, messagedialog label, .must-dialog label {{
+    color: {fg};
+    font-size: 13px;
+}}
+dialog entry, .must-dialog entry, .must-dialog-entry {{
+    background-color: rgba(10, 12, 18, 0.72);
+    color: {fg};
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 10px;
+    padding: 8px 11px;
+    min-height: 34px;
+    font-size: 13px;
+    box-shadow: none;
+}}
+dialog entry:focus, .must-dialog entry:focus, .must-dialog-entry:focus {{
+    border-color: #8B9CFF;
+    box-shadow: 0 0 0 2px rgba(139, 156, 255, 0.25);
+}}
+dialog button, messagedialog button, .must-dialog button, .must-dialog-btn {{
+    background-color: rgba(255, 255, 255, 0.08);
+    background-image: none;
+    color: {fg};
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    padding: 6px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: none;
+}}
+dialog button:hover, messagedialog button:hover, .must-dialog button:hover {{
+    background-color: rgba(255, 255, 255, 0.15);
+}}
+dialog button.suggested-action, .must-dialog-btn-primary {{
+    background-color: #7B8CFF;
+    border-color: #8B9CFF;
+    color: #FFFFFF;
+}}
+dialog button.suggested-action:hover, .must-dialog-btn-primary:hover {{
+    background-color: #6B7EF5;
+}}
+.must-dialog-field-lbl {{
+    color: {muted};
+    font-size: 11.5px;
+    font-weight: 700;
+    margin-top: 6px;
+    margin-bottom: 2px;
+}}
+.must-top-sensor {{
+    background: transparent;
 }}
 "#,
             frame_bg = frame_bg,
@@ -682,7 +751,6 @@ window, .must-window {{
             hover_bg = hover_bg,
             pill_border = pill_border,
             sep_border = sep_border,
-            radius = radius_px,
         )
     }
 }
@@ -3027,8 +3095,12 @@ impl InternalPagesRenderer {
           <div class="sec-title">Liquid Glass, Tema &amp; Colori</div>
           <div class="b-card">
             <div class="b-row">
-              <div><div class="label">Liquid Glass (vetro sfocato)</div><div class="desc">Mostra la pagina web sfocata dietro la barra e le schede. Attivo di default.</div></div>
+              <div><div class="label">Liquid Glass (vetro sfocato)</div><div class="desc">Stile traslucido moderno per barre, menu e finestre di IlPanda.</div></div>
               {sw_liquid_glass}
+            </div>
+            <div class="b-row">
+              <div><div class="label">Nascondi barra superiore durante lo scorrimento</div><div class="desc">Si nasconde scorrendo in gi&ugrave; e riappare subito scorrendo in su o avvicinando il mouse in alto.</div></div>
+              {sw_auto_hide_chrome}
             </div>
             <div class="b-row">
               <div><div class="label">Stile colore interfaccia</div><div class="desc">Scegli se adattare il colore al sito web o usare un colore statico.</div></div>
@@ -3378,6 +3450,10 @@ impl InternalPagesRenderer {
             sw_liquid_glass = Self::toggle_switch(
                 config.appearance.liquid_glass_enabled,
                 "applySetting('appearance.liquid_glass_enabled', this.checked)"
+            ),
+            sw_auto_hide_chrome = Self::toggle_switch(
+                config.appearance.auto_hide_chrome,
+                "applySetting('appearance.auto_hide_chrome', this.checked)"
             ),
             ccm_dyn = sel(config.appearance.chrome_color_mode
                 == ilpanda_core::config::ChromeColorMode::DynamicSite),

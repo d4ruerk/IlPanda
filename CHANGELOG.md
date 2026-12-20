@@ -2,6 +2,15 @@
 
 All notable changes to **IlPanda** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/lang/en/).
 
+## [1.1.6] - 2026-12-20
+
+### New Features & Improvements
+- **Input Latency, 4K / 1–160Hz+ VRR & YouTube Stability:** Removed the injected `#__ilpanda_glass_band` `backdrop-filter` overlay from web pages (eliminating both the dark halo above YouTube's header and GPU compositor readback stalls at 4K / high refresh rates). Raised WebKit2GTK memory pressure ceiling from `256 MB` to `896 MB` (`strict = 0.90`, `conservative = 0.72`, `poll = 10s`) to stop GC freezes and YouTube video WebProcess crashes, and added `--filesystem=xdg-run/pipewire-0:ro` to Flatpak for seamless PipeWire media (`crates/ilpanda-app/src/gui.rs`, `crates/must-sys/src/webkit.rs`, `io.github.d4ruerk.IlPanda.yml`).
+- **Clean Full-Bleed Viewport Corners:** Switched `.must-viewport-frame` to crisp `0px` full-bleed edges so native `WebKitWebView` surfaces never poke white rectangular corners through rounded GTK3 borders (`crates/ilpanda-ui/src/lib.rs`).
+- **Fixed `browseraudit.com` Download Hijack & Back/Forward Reliability:** Anti-drive-by blocks in `on_decide_policy` now block silently without replacing the active tab with `panda://downloads`. Synchronized `session.history` on in-page/SPA URI changes and fixed `on_back_clicked` / `on_forward_clicked` to route cleanly back to internal `panda://` pages without holding the session lock (`crates/ilpanda-app/src/gui.rs`).
+- **Auto-Hiding Top Chrome & Sidebar Pin Relocation:** Wrapped the top toolbar and horizontal tab bar in an animated `GtkRevealer` (`appearance.auto_hide_chrome = true`) driven by a zero-mutation passive scroll/wheel listener (`ilpandaChrome` IPC) and a 6px top hover sensor, and moved the sidebar lock/pin button inside the sidebar header (`crates/ilpanda-app/src/gui.rs`, `crates/ilpanda-engine/src/lib.rs`, `crates/ilpanda-core/src/config.rs`, `crates/ilpanda-ui/src/lib.rs`).
+- **Unified Dialog Theming & Full Bookmark Editor:** Added cohesive Liquid Glass GTK CSS for all `popover`, `dialog`, `messagedialog`, entries, and buttons (eliminating grey/white unstyled system popups). Added `WorkspaceStore::update_bookmark`, a themed `prompt_bookmark_dialog` with editable **Nome** and **URL**, and an inline **Edit (`✎`)** button on every bookmark in the sidebar (`crates/ilpanda-core/src/workspace.rs`, `crates/ilpanda-app/src/gui.rs`, `crates/ilpanda-ui/src/lib.rs`, `crates/ilpanda-core/tests/workspace_tests.rs`).
+
 ## [1.1.5] - 2026-12-20
 
 ### New Features & Improvements

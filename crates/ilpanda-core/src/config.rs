@@ -245,6 +245,7 @@ pub struct AppearanceConfig {
     pub force_smart_dark_mode: bool,
     pub night_mode_exclusions: Vec<String>,
     pub liquid_glass_enabled: bool,
+    pub auto_hide_chrome: bool,
     pub chrome_color_mode: ChromeColorMode,
     pub compact_mode: bool,
     pub ambient_gradient: bool,
@@ -269,6 +270,7 @@ impl Default for AppearanceConfig {
             force_smart_dark_mode: false,
             night_mode_exclusions: Vec::new(),
             liquid_glass_enabled: true,
+            auto_hide_chrome: true,
             chrome_color_mode: ChromeColorMode::DynamicSite,
             compact_mode: false,
             ambient_gradient: true,
@@ -804,6 +806,10 @@ impl MasterConfig {
             }
             "appearance.liquid_glass_enabled" => {
                 self.appearance.liquid_glass_enabled = parse_bool(val);
+                true
+            }
+            "appearance.auto_hide_chrome" => {
+                self.appearance.auto_hide_chrome = parse_bool(val);
                 true
             }
             "appearance.chrome_color_mode" => {

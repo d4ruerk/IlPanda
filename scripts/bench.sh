@@ -22,7 +22,7 @@ CPU_MODEL="$(awk -F: '/model name/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' /p
 cat > "$OUT_DIR/report.json" <<EOF
 {
   "project": "d4ruerk/IlPanda",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "date_utc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "environment": {
     "rustc": "$RUSTC_VER",

@@ -403,6 +403,35 @@ impl WorkspaceStore {
         id
     }
 
+    pub fn update_bookmark(
+        &mut self,
+        folder_id: &str,
+        bookmark_id: &str,
+        new_title: &str,
+        new_url: &str,
+    ) -> bool {
+        let clean_url = new_url.trim();
+        if clean_url.is_empty() {
+            return false;
+        }
+        let clean_title = new_title.trim();
+        let Some(prof) = self.active_profile_mut() else {
+            return false;
+        };
+        if let Some(fld) = prof.folders.iter_mut().find(|f| f.id == folder_id) {
+            if let Some(bm) = fld.bookmarks.iter_mut().find(|b| b.id == bookmark_id) {
+                bm.title = if clean_title.is_empty() {
+                    clean_url.to_string()
+                } else {
+                    clean_title.to_string()
+                };
+                bm.url = clean_url.to_string();
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn remove_bookmark(&mut self, folder_id: &str, bookmark_id: &str) -> bool {
         let Some(prof) = self.active_profile_mut() else {
             return false;

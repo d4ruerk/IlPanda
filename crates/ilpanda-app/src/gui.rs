@@ -87,6 +87,8 @@ struct UiShellHandles {
     pin_btn: *mut c_void,
     popover: *mut c_void,
     lock_btn: *mut c_void,
+    top_chrome_revealer: *mut c_void,
+    top_hover_box: *mut c_void,
     site_popover: *mut c_void,
     site_main_box: *mut c_void,
     site_sec_box: *mut c_void,
@@ -134,6 +136,8 @@ impl UiShellHandles {
             tab_bar: ptr::null_mut(),
             popover: ptr::null_mut(),
             lock_btn: ptr::null_mut(),
+            top_chrome_revealer: ptr::null_mut(),
+            top_hover_box: ptr::null_mut(),
             site_popover: ptr::null_mut(),
             site_main_box: ptr::null_mut(),
             site_sec_box: ptr::null_mut(),
@@ -350,7 +354,6 @@ struct InjectionPlan {
     vp_js: Option<String>,
     ctx_js: Option<String>,
     smart_dark: bool,
-    liquid_glass: bool,
     allow_dns_prefetch: bool,
     is_store_detail: bool,
     prefetch_host: Option<String>,
@@ -1591,7 +1594,7 @@ impl GuiRunner {
             webkit.apply_security_profile(
                 config.privacy.security_profile == WebSecurityProfile::Lockdown,
             );
-            webkit.apply_memory_pressure_settings(256);
+            webkit.apply_memory_pressure_settings(896);
             // CR-02: Create an ephemeral context in --private/temporary mode (fail-closed if unavailable),
             // or a per-profile isolated WebContext for persistent profiles.
             let ctx_opt = if initial_is_temp {
@@ -1815,9 +1818,17 @@ impl GuiRunner {
         Self::setup_mpris2(gio_syms);
 
         // =====================================================================
-        // ROOT CHROME: Horizontal Tab Bar + Sleek Top Toolbar + Overlay
+        // ROOT CHROME: Auto-Hiding Revealer (Horizontal Tab Bar + Top Toolbar) + Overlay
         // =====================================================================
         let root_vbox = (gtk.gtk_box_new)(1, 0);
+
+        let top_chrome_revealer = (gtk.gtk_revealer_new)();
+        Self::set_shell_handle(|h| h.top_chrome_revealer = top_chrome_revealer);
+        (gtk.gtk_revealer_set_transition_type)(top_chrome_revealer, 5); // SLIDE_DOWN
+        (gtk.gtk_revealer_set_transition_duration)(top_chrome_revealer, 180);
+        (gtk.gtk_revealer_set_reveal_child)(top_chrome_revealer, 1);
+
+        let top_chrome_vbox = (gtk.gtk_box_new)(1, 0);
 
         let top_tabbar = (gtk.gtk_box_new)(0, 4);
         Self::set_shell_handle(|h| h.tab_bar = top_tabbar);
@@ -1828,7 +1839,7 @@ impl GuiRunner {
                 b"must-top-tabbar\0".as_ptr() as *const c_char,
             );
         }
-        (gtk.gtk_box_pack_start)(root_vbox, top_tabbar, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(top_chrome_vbox, top_tabbar, 0, 0, 0);
 
         let topbar = (gtk.gtk_box_new)(0, 4);
         Self::set_shell_handle(|h| h.topbar = topbar);
@@ -1837,11 +1848,8 @@ impl GuiRunner {
             (gtk.gtk_style_context_add_class)(tb_ctx, b"must-topbar\0".as_ptr() as *const c_char);
         }
 
-        let btn_pin = Self::make_sym_btn(
-            &gtk,
-            "sidebar-show-symbolic",
-            "Blocca o nascondi barra laterale",
-        );
+        let btn_pin =
+            Self::make_sym_btn(&gtk, "view-pin-symbolic", "Blocca o sblocca barra laterale");
         Self::set_shell_handle(|h| h.pin_btn = btn_pin);
         let btn_back = Self::make_sym_btn(&gtk, "go-previous-symbolic", "Indietro");
         let btn_forward = Self::make_sym_btn(&gtk, "go-next-symbolic", "Avanti");
@@ -1850,14 +1858,7 @@ impl GuiRunner {
         let btn_star =
             Self::make_sym_btn(&gtk, "bookmark-new-symbolic", "Salva pagina nei segnalibri");
 
-        for btn in [
-            btn_pin,
-            btn_back,
-            btn_forward,
-            btn_reload,
-            btn_home,
-            btn_star,
-        ] {
+        for btn in [btn_back, btn_forward, btn_reload, btn_home, btn_star] {
             (gtk.gtk_box_pack_start)(topbar, btn, 0, 0, 0);
         }
 
@@ -1980,7 +1981,9 @@ impl GuiRunner {
         ] {
             (gtk.gtk_box_pack_start)(topbar, btn, 0, 0, 0);
         }
-        (gtk.gtk_box_pack_start)(root_vbox, topbar, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(top_chrome_vbox, topbar, 0, 0, 0);
+        (gtk.gtk_container_add)(top_chrome_revealer, top_chrome_vbox);
+        (gtk.gtk_box_pack_start)(root_vbox, top_chrome_revealer, 0, 0, 0);
 
         // Non-blocking native GTK banner for Smart ContextMenu Unblocker (v1.1.3 §2)
         let ctx_banner = (gtk.gtk_box_new)(0, 8);
@@ -2364,7 +2367,8 @@ impl GuiRunner {
         let side_scroll = (gtk.gtk_scrolled_window_new)(ptr::null_mut(), ptr::null_mut());
         let side_body = (gtk.gtk_box_new)(1, 4);
 
-        // A) "+ Nuova scheda   Ctrl+T"
+        // A) Sidebar header row: "+ Nuova scheda Ctrl+T" + Lock/Pin button moved inside sidebar
+        let side_hdr_row = (gtk.gtk_box_new)(0, 4);
         let btn_new_tab = Self::make_icon_label_btn(
             &gtk,
             "tab-new-symbolic",
@@ -2372,7 +2376,9 @@ impl GuiRunner {
             "must-new-tab-btn",
             "Apri nuova scheda nella sezione corrente",
         );
-        (gtk.gtk_box_pack_start)(side_body, btn_new_tab, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(side_hdr_row, btn_new_tab, 1, 1, 0);
+        (gtk.gtk_box_pack_end)(side_hdr_row, btn_pin, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(side_body, side_hdr_row, 0, 0, 0);
         (gtk.g_signal_connect_data)(
             btn_new_tab,
             b"clicked\0".as_ptr() as *const c_char,
@@ -2511,6 +2517,33 @@ impl GuiRunner {
         );
 
         (gtk.gtk_overlay_add_overlay)(overlay, hover_event_box);
+
+        // Top 6px hover sensor to smoothly reveal auto-hidden top chrome on mouse approach
+        let top_hover_box = (gtk.gtk_event_box_new)();
+        Self::set_shell_handle(|h| h.top_hover_box = top_hover_box);
+        (gtk.gtk_widget_set_halign)(top_hover_box, 0); // GTK_ALIGN_FILL
+        (gtk.gtk_widget_set_valign)(top_hover_box, 1); // GTK_ALIGN_START
+        (gtk.gtk_widget_set_size_request)(top_hover_box, -1, 6);
+        (gtk.gtk_widget_add_events)(top_hover_box, 0x1000); // GDK_ENTER_NOTIFY_MASK
+        let thb_ctx = (gtk.gtk_widget_get_style_context)(top_hover_box);
+        if !thb_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                thb_ctx,
+                b"must-top-sensor\0".as_ptr() as *const c_char,
+            );
+        }
+        (gtk.g_signal_connect_data)(
+            top_hover_box,
+            b"enter-notify-event\0".as_ptr() as *const c_char,
+            std::mem::transmute::<
+                unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int,
+                unsafe extern "C" fn(*mut c_void, *mut c_void),
+            >(Self::on_top_edge_enter),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.gtk_overlay_add_overlay)(overlay, top_hover_box);
         (gtk.gtk_box_pack_start)(root_vbox, overlay, 1, 1, 0);
         (gtk.gtk_container_add)(window, root_vbox);
 
@@ -3038,6 +3071,22 @@ impl GuiRunner {
                         unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
                         unsafe extern "C" fn(*mut c_void, *mut c_void),
                     >(Self::on_translate_script_message),
+                    webview.as_raw(),
+                    ptr::null_mut(),
+                    0,
+                );
+            }
+        }
+        if webkit.register_script_message_handler(webview, "ilpandaChrome", None) {
+            let cm = webkit.user_content_manager_raw(webview);
+            if !cm.is_null() {
+                (gtk.g_signal_connect_data)(
+                    cm,
+                    b"script-message-received::ilpandaChrome\0".as_ptr() as *const c_char,
+                    std::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+                        unsafe extern "C" fn(*mut c_void, *mut c_void),
+                    >(Self::on_chrome_script_message),
                     webview.as_raw(),
                     ptr::null_mut(),
                     0,
@@ -3609,11 +3658,22 @@ impl GuiRunner {
         if dlg.is_null() {
             return None;
         }
+        let dlg_ctx = (gtk.gtk_widget_get_style_context)(dlg);
+        if !dlg_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(dlg_ctx, b"must-dialog\0".as_ptr() as *const c_char);
+        }
         let area = (gtk.gtk_dialog_get_content_area)(dlg);
         let entry = (gtk.gtk_entry_new)();
-        if let Ok(c_ph) = CString::new(placeholder) {
-            (gtk.gtk_entry_set_placeholder_text)(entry, c_ph.as_ptr());
+        let ent_ctx = (gtk.gtk_widget_get_style_context)(entry);
+        if !ent_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                ent_ctx,
+                b"must-dialog-entry\0".as_ptr() as *const c_char,
+            );
         }
+        let c_ph = safe_cstr(placeholder);
+        (gtk.gtk_entry_set_placeholder_text)(entry, c_ph.as_ptr());
+        (gtk.gtk_widget_set_size_request)(entry, 360, -1);
         (gtk.gtk_box_pack_start)(area, entry, 0, 0, 10);
         (gtk.gtk_widget_show_all)(dlg);
         let resp = (gtk.gtk_dialog_run)(dlg);
@@ -3628,6 +3688,94 @@ impl GuiRunner {
                 } else {
                     Some(s)
                 }
+            }
+        } else {
+            None
+        };
+        (gtk.gtk_widget_destroy)(dlg);
+        result
+    }
+
+    unsafe fn prompt_bookmark_dialog(
+        dialog_title: &str,
+        initial_title: &str,
+        initial_url: &str,
+    ) -> Option<(String, String)> {
+        let gtk = {
+            let guard = lock_session();
+            guard.as_ref()?.gtk
+        };
+        let win = Self::shell_handles().window;
+        let c_title = safe_cstr(dialog_title);
+        let dlg = (gtk.gtk_dialog_new_with_buttons)(
+            c_title.as_ptr(),
+            win,
+            3,
+            b"Annulla\0".as_ptr() as *const c_char,
+            0,
+            b"Salva\0".as_ptr() as *const c_char,
+            1,
+            ptr::null(),
+        );
+        if dlg.is_null() {
+            return None;
+        }
+        let dlg_ctx = (gtk.gtk_widget_get_style_context)(dlg);
+        if !dlg_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(dlg_ctx, b"must-dialog\0".as_ptr() as *const c_char);
+        }
+        let area = (gtk.gtk_dialog_get_content_area)(dlg);
+        let lbl_t = (gtk.gtk_label_new)(b"Nome segnalibro\0".as_ptr() as *const c_char);
+        (gtk.gtk_label_set_xalign)(lbl_t, 0.0);
+        let lt_ctx = (gtk.gtk_widget_get_style_context)(lbl_t);
+        if !lt_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                lt_ctx,
+                b"must-dialog-field-lbl\0".as_ptr() as *const c_char,
+            );
+        }
+        let title_entry = (gtk.gtk_entry_new)();
+        let c_it = safe_cstr(initial_title);
+        (gtk.gtk_entry_set_text)(title_entry, c_it.as_ptr());
+        (gtk.gtk_widget_set_size_request)(title_entry, 400, -1);
+
+        let lbl_u = (gtk.gtk_label_new)(b"Indirizzo / URL\0".as_ptr() as *const c_char);
+        (gtk.gtk_label_set_xalign)(lbl_u, 0.0);
+        let lu_ctx = (gtk.gtk_widget_get_style_context)(lbl_u);
+        if !lu_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                lu_ctx,
+                b"must-dialog-field-lbl\0".as_ptr() as *const c_char,
+            );
+        }
+        let url_entry = (gtk.gtk_entry_new)();
+        let c_iu = safe_cstr(initial_url);
+        (gtk.gtk_entry_set_text)(url_entry, c_iu.as_ptr());
+        (gtk.gtk_widget_set_size_request)(url_entry, 400, -1);
+
+        (gtk.gtk_box_pack_start)(area, lbl_t, 0, 0, 2);
+        (gtk.gtk_box_pack_start)(area, title_entry, 0, 0, 4);
+        (gtk.gtk_box_pack_start)(area, lbl_u, 0, 0, 2);
+        (gtk.gtk_box_pack_start)(area, url_entry, 0, 0, 6);
+        (gtk.gtk_widget_show_all)(dlg);
+        let resp = (gtk.gtk_dialog_run)(dlg);
+        let result = if resp == 1 {
+            let t_ptr = (gtk.gtk_entry_get_text)(title_entry);
+            let u_ptr = (gtk.gtk_entry_get_text)(url_entry);
+            let t = if t_ptr.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(t_ptr).to_string_lossy().trim().to_string()
+            };
+            let u = if u_ptr.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(u_ptr).to_string_lossy().trim().to_string()
+            };
+            if u.is_empty() {
+                None
+            } else {
+                Some((if t.is_empty() { u.clone() } else { t }, u))
             }
         } else {
             None
@@ -3658,6 +3806,10 @@ impl GuiRunner {
         );
         if dlg.is_null() {
             return false;
+        }
+        let dlg_ctx = (gtk.gtk_widget_get_style_context)(dlg);
+        if !dlg_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(dlg_ctx, b"must-dialog\0".as_ptr() as *const c_char);
         }
         let area = (gtk.gtk_dialog_get_content_area)(dlg);
         if let Ok(c_msg) = CString::new(message) {
@@ -4101,6 +4253,18 @@ impl GuiRunner {
                                     "must-bm-btn",
                                     &bm.url,
                                 );
+                                let btn_edit = (gtk.gtk_button_new_with_label)(
+                                    "\u{270E}\0".as_ptr() as *const c_char,
+                                );
+                                let e_ctx = (gtk.gtk_widget_get_style_context)(btn_edit);
+                                if !e_ctx.is_null() {
+                                    (gtk.gtk_style_context_add_class)(
+                                        e_ctx,
+                                        b"must-tab-close\0".as_ptr() as *const c_char,
+                                    );
+                                }
+                                let c_etip = safe_cstr("Modifica segnalibro");
+                                (gtk.gtk_widget_set_tooltip_text)(btn_edit, c_etip.as_ptr());
                                 let btn_del = (gtk.gtk_button_new_with_label)(
                                     b"\xC3\x97\0".as_ptr() as *const c_char,
                                 );
@@ -4114,11 +4278,20 @@ impl GuiRunner {
                                 let packed = ((f_idx << 16) | (b_idx & 0xFFFF)) as *mut c_void;
                                 (gtk.gtk_box_pack_start)(row, btn_bm, 1, 1, 0);
                                 (gtk.gtk_box_pack_end)(row, btn_del, 0, 0, 0);
+                                (gtk.gtk_box_pack_end)(row, btn_edit, 0, 0, 0);
                                 (gtk.gtk_box_pack_start)(bm_box, row, 0, 0, 0);
                                 (gtk.g_signal_connect_data)(
                                     btn_bm,
                                     b"clicked\0".as_ptr() as *const c_char,
                                     Self::on_open_bookmark_clicked,
+                                    packed,
+                                    ptr::null_mut(),
+                                    0,
+                                );
+                                (gtk.g_signal_connect_data)(
+                                    btn_edit,
+                                    b"clicked\0".as_ptr() as *const c_char,
+                                    Self::on_edit_bookmark_clicked,
                                     packed,
                                     ptr::null_mut(),
                                     0,
@@ -4273,7 +4446,6 @@ impl GuiRunner {
                 vp_js: None,
                 ctx_js: None,
                 smart_dark: false,
-                liquid_glass: false,
                 allow_dns_prefetch: false,
                 is_store_detail: false,
                 prefetch_host: None,
@@ -4413,7 +4585,6 @@ impl GuiRunner {
             vp_js,
             ctx_js,
             smart_dark: is_web && smart_dark,
-            liquid_glass: is_web && liquid_glass,
             allow_dns_prefetch: is_web && !session.config.privacy.zero_telemetry,
             is_store_detail: is_web && is_store_detail,
             prefetch_host,
@@ -4498,10 +4669,13 @@ impl GuiRunner {
                 true,
             );
         }
-        if plan.liquid_glass {
-            let band_js = MustEngine::generate_liquid_glass_band_script(84);
-            webkit.add_user_script(webview, &band_js, true, true);
-        }
+        // Removed injected top blur band from web pages (eliminates dark halo & 4K/160Hz GPU lag).
+        webkit.add_user_script(
+            webview,
+            MustEngine::generate_chrome_autohide_script(),
+            true,
+            false,
+        );
         webkit.add_user_script(
             webview,
             MustEngine::generate_theme_color_extractor_script(),
@@ -5150,6 +5324,8 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
     }
 
     fn load_url_into_active_viewport(destination: &str, pre_rendered_html: Option<&str>) {
+        // Always reveal top chrome on new navigations and internal pages
+        Self::set_top_chrome_revealed(true);
         // H-12: Ensure the active tab has a live WebView before preparing injections.
         let (active_wv, _) = Self::ensure_active_tab_webview();
         let handles = Self::shell_handles();
@@ -7153,7 +7329,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                         "🛡️ Anti-Drive-By Download (RESPONSE): bloccato {} ({})",
                         resp_uri, mime_l
                     );
-                    Self::navigate_to("panda://downloads");
+                    // Stay on the current page instead of hijacking the tab to panda://downloads
                     return 1;
                 }
             }
@@ -7353,7 +7529,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                 "🛡️ Anti-Drive-By Download: bloccato eseguibile/script automatico ({})",
                 uri
             );
-            Self::navigate_to("panda://downloads");
+            // Block silently without replacing the active page
             return 1;
         }
         if uri.starts_with("http://") || uri.starts_with("https://") {
@@ -7994,13 +8170,51 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                 None => return,
             }
         };
-        let default_label = format!("{} — {}", cur_title, cur_url);
-        if let Some(title_input) = Self::prompt_text_dialog("Salva nei Segnalibri", &default_label)
+        if let Some((title_input, url_input)) =
+            Self::prompt_bookmark_dialog("Salva nei Segnalibri", &cur_title, &cur_url)
         {
             {
                 let mut guard = lock_session();
                 if let Some(session) = guard.as_mut() {
-                    session.workspace.add_bookmark(None, &title_input, &cur_url);
+                    session
+                        .workspace
+                        .add_bookmark(None, &title_input, &url_input);
+                    let _ = session.workspace.save_to_file(&session.workspace_path);
+                }
+            }
+            Self::rebuild_sidebar_workspace_ui();
+        }
+    }
+
+    unsafe extern "C" fn on_edit_bookmark_clicked(_w: *mut c_void, data: *mut c_void) {
+        let packed = data as usize;
+        let f_idx = packed >> 16;
+        let b_idx = packed & 0xFFFF;
+        let info = {
+            let guard = lock_session();
+            guard.as_ref().and_then(|s| {
+                s.workspace
+                    .active_profile()
+                    .and_then(|p| p.folders.get(f_idx))
+                    .and_then(|f| {
+                        f.bookmarks
+                            .get(b_idx)
+                            .map(|b| (f.id.clone(), b.id.clone(), b.title.clone(), b.url.clone()))
+                    })
+            })
+        };
+        let Some((fid, bid, old_title, old_url)) = info else {
+            return;
+        };
+        if let Some((new_title, new_url)) =
+            Self::prompt_bookmark_dialog("Modifica Segnalibro", &old_title, &old_url)
+        {
+            {
+                let mut guard = lock_session();
+                if let Some(session) = guard.as_mut() {
+                    session
+                        .workspace
+                        .update_bookmark(&fid, &bid, &new_title, &new_url);
                     let _ = session.workspace.save_to_file(&session.workspace_path);
                 }
             }
@@ -8288,42 +8502,53 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
     }
 
     unsafe extern "C" fn on_back_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::set_top_chrome_revealed(true);
         let webview_opt = Self::shell_handles().webview;
-        let (fallback_url, should_go_webkit) = {
+        let (fallback_url, wk_adapter_opt) = {
             let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
             };
-            let wk_can = match (webview_opt, session.webkit.as_ref()) {
-                (Some(wv), Some(wk)) => {
-                    let is_local = wk
-                        .current_uri(wv)
-                        .map(|u| {
-                            Self::is_internal_webview_uri(&u) || Self::is_exact_localhost_url(&u)
-                        })
-                        .unwrap_or(false);
-                    !is_local && wk.can_go_back(wv)
-                }
-                _ => false,
-            };
-            if wk_can {
-                (None, true)
-            } else if session.history_idx > 0 {
+            let prev_is_internal = session.history_idx > 0
+                && session
+                    .history
+                    .get(session.history_idx - 1)
+                    .map(|u| u.starts_with("panda://"))
+                    .unwrap_or(false);
+            if prev_is_internal {
                 session.history_idx -= 1;
-                (Some(session.history[session.history_idx].clone()), false)
+                (Some(session.history[session.history_idx].clone()), None)
             } else {
-                (None, false)
+                let wk_can = match (webview_opt, session.webkit.as_ref()) {
+                    (Some(wv), Some(wk)) => {
+                        let is_local = wk
+                            .current_uri(wv)
+                            .map(|u| {
+                                Self::is_internal_webview_uri(&u)
+                                    || Self::is_exact_localhost_url(&u)
+                            })
+                            .unwrap_or(false);
+                        !is_local && wk.can_go_back(wv)
+                    }
+                    _ => false,
+                };
+                if wk_can {
+                    if session.history_idx > 0 {
+                        session.history_idx -= 1;
+                    }
+                    (None, session.webkit.clone())
+                } else if session.history_idx > 0 {
+                    session.history_idx -= 1;
+                    (Some(session.history[session.history_idx].clone()), None)
+                } else {
+                    (None, None)
+                }
             }
         };
 
-        if should_go_webkit {
-            if let Some(webview) = webview_opt {
-                let guard = lock_session();
-                if let Some(webkit) = guard.as_ref().and_then(|s| s.webkit.as_ref()) {
-                    webkit.go_back(webview);
-                }
-            }
+        if let (Some(webview), Some(wk)) = (webview_opt, wk_adapter_opt) {
+            wk.go_back(webview);
         } else if let Some(url) = fallback_url {
             let cfg = {
                 let mut guard = lock_session();
@@ -8343,42 +8568,52 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
     }
 
     unsafe extern "C" fn on_forward_clicked(_w: *mut c_void, _d: *mut c_void) {
+        Self::set_top_chrome_revealed(true);
         let webview_opt = Self::shell_handles().webview;
-        let (fallback_url, should_go_webkit) = {
+        let (fallback_url, wk_adapter_opt) = {
             let mut guard = lock_session();
             let session = match guard.as_mut() {
                 Some(s) => s,
                 None => return,
             };
-            let wk_can = match (webview_opt, session.webkit.as_ref()) {
-                (Some(wv), Some(wk)) => {
-                    let is_local = wk
-                        .current_uri(wv)
-                        .map(|u| {
-                            Self::is_internal_webview_uri(&u) || Self::is_exact_localhost_url(&u)
-                        })
-                        .unwrap_or(false);
-                    !is_local && wk.can_go_forward(wv)
-                }
-                _ => false,
-            };
-            if wk_can {
-                (None, true)
-            } else if session.history_idx + 1 < session.history.len() {
+            let next_is_internal = session
+                .history
+                .get(session.history_idx + 1)
+                .map(|u| u.starts_with("panda://"))
+                .unwrap_or(false);
+            if next_is_internal {
                 session.history_idx += 1;
-                (Some(session.history[session.history_idx].clone()), false)
+                (Some(session.history[session.history_idx].clone()), None)
             } else {
-                (None, false)
+                let wk_can = match (webview_opt, session.webkit.as_ref()) {
+                    (Some(wv), Some(wk)) => {
+                        let is_local = wk
+                            .current_uri(wv)
+                            .map(|u| {
+                                Self::is_internal_webview_uri(&u)
+                                    || Self::is_exact_localhost_url(&u)
+                            })
+                            .unwrap_or(false);
+                        !is_local && wk.can_go_forward(wv)
+                    }
+                    _ => false,
+                };
+                if wk_can {
+                    if session.history_idx + 1 < session.history.len() {
+                        session.history_idx += 1;
+                    }
+                    (None, session.webkit.clone())
+                } else if session.history_idx + 1 < session.history.len() {
+                    session.history_idx += 1;
+                    (Some(session.history[session.history_idx].clone()), None)
+                } else {
+                    (None, None)
+                }
             }
         };
 
-        if should_go_webkit {
-            if let Some(webview) = webview_opt {
-                let guard = lock_session();
-                if let Some(webkit) = guard.as_ref().and_then(|s| s.webkit.as_ref()) {
-                    webkit.go_forward(webview);
-                }
-            }
+        if let (Some(webview), Some(wk)) = (webview_opt, wk_adapter_opt) {
+            wk.go_forward(webview);
         } else if let Some(url) = fallback_url {
             let cfg = {
                 let mut guard = lock_session();
@@ -8426,6 +8661,20 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             }
             let changed = session.last_loaded_url != uri;
             session.last_loaded_url = uri.clone();
+            if changed && (uri.starts_with("http://") || uri.starts_with("https://")) {
+                let already_at_cur = session
+                    .history
+                    .get(session.history_idx)
+                    .map(|h| h == &uri)
+                    .unwrap_or(false);
+                if !already_at_cur {
+                    if session.history_idx + 1 < session.history.len() {
+                        session.history.truncate(session.history_idx + 1);
+                    }
+                    session.history.push(uri.clone());
+                    session.history_idx = session.history.len() - 1;
+                }
+            }
             if let Some(tab) = session.tabs.get_mut(session.active_tab_idx) {
                 if tab.current_url != uri {
                     tab.current_url = uri.clone();
@@ -9169,6 +9418,69 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         Self::navigate_to("panda://adblock");
     }
 
+    fn set_top_chrome_revealed(reveal: bool) {
+        let rev = Self::shell_handles().top_chrome_revealer;
+        if rev.is_null() {
+            return;
+        }
+        if !reveal && ENTRY_FOCUSED.load(Ordering::SeqCst) {
+            return;
+        }
+        let gtk = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return,
+            }
+        };
+        unsafe { (gtk.gtk_revealer_set_reveal_child)(rev, if reveal { 1 } else { 0 }) };
+    }
+
+    unsafe extern "C" fn on_top_edge_enter(
+        _w: *mut c_void,
+        _event: *mut c_void,
+        _d: *mut c_void,
+    ) -> c_int {
+        Self::set_top_chrome_revealed(true);
+        0
+    }
+
+    unsafe extern "C" fn on_chrome_script_message(
+        _cm: *mut c_void,
+        js_result: *mut c_void,
+        user_data: *mut c_void,
+    ) {
+        if !is_webview_live(user_data) {
+            return;
+        }
+        let (webkit, auto_hide, is_internal) = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => match s.webkit.clone() {
+                    Some(wk) => (
+                        wk,
+                        s.config.appearance.auto_hide_chrome,
+                        s.last_loaded_url.starts_with("panda://"),
+                    ),
+                    None => return,
+                },
+                None => return,
+            }
+        };
+        if !auto_hide || is_internal {
+            Self::set_top_chrome_revealed(true);
+            return;
+        }
+        let Some(raw_json) = webkit.runtime().extract_js_result_string(js_result) else {
+            return;
+        };
+        if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw_json) {
+            if let Some(vis) = payload.get("visible").and_then(|v| v.as_bool()) {
+                Self::set_top_chrome_revealed(vis);
+            }
+        }
+    }
+
     unsafe extern "C" fn on_reader_mode_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::play_ui_sound();
         Self::popdown_menu();
@@ -9676,6 +9988,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
     }
 
     fn focus_url_entry() {
+        Self::set_top_chrome_revealed(true);
         let entry = Self::shell_handles().entry;
         if entry.is_null() {
             return;
