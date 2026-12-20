@@ -1251,11 +1251,16 @@ impl MustEngine {
   window.__ilpandaChromeAutoHide = true;
   var lastY = window.scrollY || 0;
   var accumDown = 0;
+  var accumUp = 0;
   var lastSent = true;
+  var lastToggleAt = 0;
   var pending = false;
 
   function send(visible) {
     if (visible === lastSent) return;
+    var now = Date.now();
+    if (now - lastToggleAt < 350) return;
+    lastToggleAt = now;
     lastSent = visible;
     try {
       if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ilpandaChrome) {
@@ -1266,12 +1271,20 @@ impl MustEngine {
 
   window.addEventListener('wheel', function(ev) {
     if (ev.ctrlKey || ev.metaKey) return;
-    if (ev.deltaY < -4) {
+    if (ev.deltaY < -6) {
       accumDown = 0;
-      send(true);
-    } else if (ev.deltaY > 18 && (window.scrollY || 0) > 48) {
+      accumUp += Math.abs(ev.deltaY);
+      if (accumUp >= 36) {
+        accumUp = 0;
+        send(true);
+      }
+    } else if (ev.deltaY > 14 && (window.scrollY || 0) > 100) {
+      accumUp = 0;
       accumDown += ev.deltaY;
-      if (accumDown > 72) send(false);
+      if (accumDown >= 140) {
+        accumDown = 0;
+        send(false);
+      }
     }
   }, { passive: true });
 
@@ -1281,20 +1294,79 @@ impl MustEngine {
     requestAnimationFrame(function() {
       pending = false;
       var y = window.scrollY || 0;
-      if (y <= 16) {
+      if (y <= 10) {
         accumDown = 0;
+        accumUp = 0;
         send(true);
-      } else if (y < lastY - 8) {
+      } else if (y < lastY - 12) {
         accumDown = 0;
-        send(true);
-      } else if (y > lastY + 12 && y > 80) {
+        accumUp += (lastY - y);
+        if (accumUp >= 36) {
+          accumUp = 0;
+          send(true);
+        }
+      } else if (y > lastY + 12 && y > 120) {
+        accumUp = 0;
         accumDown += (y - lastY);
-        if (accumDown > 64) send(false);
+        if (accumDown >= 140) {
+          accumDown = 0;
+          send(false);
+        }
       }
       lastY = y;
     });
   }, { passive: true });
 })();"#
+    }
+
+    /// Lightweight 4-corner radial mask overlay (zero backdrop-filter, zero GPU cost)
+    /// giving web viewports crisp rounded corners matching the outer browser frame.
+    pub fn generate_viewport_corner_mask_css(frame_hex: &str, radius_px: u8) -> String {
+        let safe_hex = if frame_hex.starts_with('#')
+            && frame_hex.len() == 7
+            && frame_hex[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            frame_hex
+        } else {
+            "#101219"
+        };
+        let r = radius_px.clamp(6, 16);
+        format!(
+            "html::before,html::after,body::before,body::after{{}}\n\
+             html{{background-color:{safe_hex};}}\n\
+             #__ilpanda_c_tl,#__ilpanda_c_tr,#__ilpanda_c_bl,#__ilpanda_c_br{{position:fixed;width:{r}px;height:{r}px;pointer-events:none;z-index:2147483646;}}\n\
+             #__ilpanda_c_tl{{top:0;left:0;background:radial-gradient(circle at 100% 100%,transparent {r}px,{safe_hex} {r}.5px);}}\n\
+             #__ilpanda_c_tr{{top:0;right:0;background:radial-gradient(circle at 0% 100%,transparent {r}px,{safe_hex} {r}.5px);}}\n\
+             #__ilpanda_c_bl{{bottom:0;left:0;background:radial-gradient(circle at 100% 0%,transparent {r}px,{safe_hex} {r}.5px);}}\n\
+             #__ilpanda_c_br{{bottom:0;right:0;background:radial-gradient(circle at 0% 0%,transparent {r}px,{safe_hex} {r}.5px);}}"
+        )
+    }
+
+    pub fn generate_corner_mask_script(frame_hex: &str, radius_px: u8) -> String {
+        let safe_hex = if frame_hex.starts_with('#')
+            && frame_hex.len() == 7
+            && frame_hex[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            frame_hex
+        } else {
+            "#101219"
+        };
+        let r = radius_px.clamp(6, 16);
+        format!(
+            r#"(function(){{
+  var col="{safe_hex}",r={r};
+  var corners=[["tl","top:0;left:0","100% 100%"],["tr","top:0;right:0","0% 100%"],["bl","bottom:0;left:0","100% 0%"],["br","bottom:0;right:0","0% 0%"]];
+  function ensure(){{
+    var root=document.documentElement;if(!root)return;
+    for(var i=0;i<corners.length;i++){{
+      var c=corners[i],id="__ilpanda_c_"+c[0],el=document.getElementById(id);
+      if(!el){{el=document.createElement("div");el.id=id;el.setAttribute("aria-hidden","true");root.appendChild(el);}}
+      el.style.cssText="position:fixed;"+c[1]+";width:"+r+"px;height:"+r+"px;pointer-events:none;z-index:2147483646;background:radial-gradient(circle at "+c[2]+",transparent "+(r-0.5)+"px,"+col+" "+r+"px);";
+    }}
+  }}
+  ensure();
+}})();"#
+        )
     }
 
     /// Extracts the active website's dominant theme color (`<meta name="theme-color">` or header/body bg)
@@ -3030,6 +3102,32 @@ impl MustEngine {
     }
 }
 
+/// Filter aggressiveness level for the native Must Shield per-site popover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShieldFilterLevel {
+    Minimal,
+    #[default]
+    Optimal,
+    Aggressive,
+}
+
+impl ShieldFilterLevel {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Optimal => "optimal",
+            Self::Aggressive => "aggressive",
+        }
+    }
+    pub fn label_it(self) -> &'static str {
+        match self {
+            Self::Minimal => "Minima",
+            Self::Optimal => "Ottimale",
+            Self::Aggressive => "Aggressiva",
+        }
+    }
+}
+
 /// Native Rust memory budget calculated by `MustMemoryGovernor` combining
 /// WebKit pressure thresholds, Chromium tab-cap discipline, and Gecko cache trimming.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -3042,6 +3140,108 @@ pub struct MustMemoryBudget {
     pub cache_model: i32,
 }
 
+impl MustShieldEngine {
+    /// Generates a lightweight, zero-DOM-breakage anti-adblock stealth script
+    /// that prevents bait-variable/detector probes without interfering with video players.
+    pub fn generate_stealth_anti_detect_script(
+        level: ShieldFilterLevel,
+        block_popups: bool,
+    ) -> String {
+        let aggressive_flag = if matches!(level, ShieldFilterLevel::Aggressive) {
+            "true"
+        } else {
+            "false"
+        };
+        let popup_flag = if block_popups { "true" } else { "false" };
+        format!(
+            r#"(function(){{
+  if (window.__ilpandaShieldStealth) return;
+  window.__ilpandaShieldStealth = true;
+  var AGGR = {aggressive_flag};
+  var BLOCK_POP = {popup_flag};
+  try {{
+    Object.defineProperty(window, 'canRunAds', {{ get: function(){{ return true; }}, set: function(){{}}, configurable: true }});
+    Object.defineProperty(window, 'isAdBlockActive', {{ get: function(){{ return false; }}, set: function(){{}}, configurable: true }});
+    Object.defineProperty(window, 'adblockDetected', {{ get: function(){{ return false; }}, set: function(){{}}, configurable: true }});
+    if (!window.blockAdBlock) {{
+      var noop = function(){{ return this; }};
+      window.blockAdBlock = {{ check: noop, emitEvent: noop, on: noop, onDetected: noop, onNotDetected: noop, setOption: noop }};
+    }}
+    if (!window.fuckAdBlock) window.fuckAdBlock = window.blockAdBlock;
+  }} catch (_) {{}}
+  if (AGGR) {{
+    try {{
+      var origFetch = window.fetch;
+      if (typeof origFetch === 'function') {{
+        window.fetch = function(input, init) {{
+          var u = typeof input === 'string' ? input : (input && input.url) || '';
+          if (/(^|[./])(pagead|doubleclick|adservice|googlesyndication|taboola|outbrain)\b/i.test(u)) {{
+            return Promise.resolve(new Response('', {{ status: 204 }}));
+          }}
+          return origFetch.call(this, input, init);
+        }};
+      }}
+    }} catch (_) {{}}
+  }}
+  if (BLOCK_POP) {{
+    try {{
+      var origOpen = window.open;
+      window.open = function(url, target, features) {{
+        var ev = window.event;
+        if (!ev || !ev.isTrusted) return null;
+        return origOpen.call(this, url, target, features);
+      }};
+    }} catch (_) {{}}
+  }}
+}})();"#
+        )
+    }
+
+    /// Generates an interactive element-picker overlay ("Rimuovi elemento").
+    /// Hover highlights elements; click hides them for the current session; Esc cancels.
+    pub fn generate_element_picker_script() -> &'static str {
+        r#"(function(){
+  if (window.__ilpandaPickerActive) return;
+  window.__ilpandaPickerActive = true;
+  var ov = document.createElement('div');
+  ov.id = '__ilpanda_picker_ov';
+  ov.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #7B8CFF;background:rgba(123,140,255,0.18);border-radius:4px;display:none;transition:all 60ms linear;';
+  document.documentElement.appendChild(ov);
+  var badge = document.createElement('div');
+  badge.textContent = 'Clicca un elemento da nascondere • Esc per annullare';
+  badge.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#1A1B24;color:#F3F5FC;border:1px solid rgba(123,140,255,0.55);border-radius:999px;padding:6px 14px;font:600 12px/1.3 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,0.45);';
+  document.documentElement.appendChild(badge);
+  function cleanup() {
+    window.__ilpandaPickerActive = false;
+    document.removeEventListener('mousemove', onMove, true);
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('keydown', onKey, true);
+    if (ov.parentNode) ov.parentNode.removeChild(ov);
+    if (badge.parentNode) badge.parentNode.removeChild(badge);
+  }
+  function onMove(e) {
+    var t = e.target;
+    if (!t || t === ov || t === badge || t === document.documentElement || t === document.body) { ov.style.display = 'none'; return; }
+    var r = t.getBoundingClientRect();
+    ov.style.display = 'block';
+    ov.style.top = r.top + 'px'; ov.style.left = r.left + 'px';
+    ov.style.width = r.width + 'px'; ov.style.height = r.height + 'px';
+  }
+  function onClick(e) {
+    var t = e.target;
+    if (!t || t === ov || t === badge || t === document.documentElement || t === document.body) return;
+    e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    t.style.setProperty('display', 'none', 'important');
+    cleanup();
+  }
+  function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); cleanup(); } }
+  document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('keydown', onKey, true);
+})();"#
+    }
+}
+
 /// Computes tight, on-demand memory budgets so the rendering backend avoids
 /// speculative over-allocation instead of allocating and discarding memory arbitrarily.
 pub struct MustMemoryGovernor;
@@ -3050,26 +3250,26 @@ impl MustMemoryGovernor {
     pub fn budget_for_profile(ram_profile_key: &str, max_ram_mb: u32) -> MustMemoryBudget {
         match ram_profile_key.trim().to_ascii_lowercase().as_str() {
             "low_ram" | "eco" => MustMemoryBudget {
-                limit_mb: max_ram_mb.clamp(256, 384),
-                conservative_threshold: 0.65,
-                strict_threshold: 0.85,
-                poll_interval_secs: 8.0,
+                limit_mb: max_ram_mb.clamp(512, 640),
+                conservative_threshold: 0.72,
+                strict_threshold: 0.90,
+                poll_interval_secs: 10.0,
                 enable_page_cache: false,
                 cache_model: 0,
             },
             "performance" | "power" => MustMemoryBudget {
-                limit_mb: max_ram_mb.clamp(512, 768),
-                conservative_threshold: 0.75,
-                strict_threshold: 0.90,
-                poll_interval_secs: 12.0,
+                limit_mb: max_ram_mb.clamp(1024, 1280),
+                conservative_threshold: 0.80,
+                strict_threshold: 0.94,
+                poll_interval_secs: 15.0,
                 enable_page_cache: false,
                 cache_model: 0,
             },
             _ => MustMemoryBudget {
-                limit_mb: max_ram_mb.clamp(384, 512),
-                conservative_threshold: 0.70,
-                strict_threshold: 0.88,
-                poll_interval_secs: 10.0,
+                limit_mb: max_ram_mb.clamp(768, 896),
+                conservative_threshold: 0.75,
+                strict_threshold: 0.92,
+                poll_interval_secs: 12.0,
                 enable_page_cache: false,
                 cache_model: 0,
             },
@@ -3095,17 +3295,17 @@ mod context_menu_guard_tests {
     #[test]
     fn memory_governor_computes_safe_ordered_budgets() {
         let low = MustMemoryGovernor::budget_for_profile("low_ram", 192);
-        assert_eq!(low.limit_mb, 256);
+        assert_eq!(low.limit_mb, 512);
         assert!(low.conservative_threshold < low.strict_threshold);
         assert!(!low.enable_page_cache);
         assert_eq!(low.cache_model, 0);
 
         let bal = MustMemoryGovernor::budget_for_profile("balanced", 320);
-        assert_eq!(bal.limit_mb, 384);
+        assert_eq!(bal.limit_mb, 768);
         assert!(bal.conservative_threshold < bal.strict_threshold);
 
-        let perf = MustMemoryGovernor::budget_for_profile("performance", 1024);
-        assert_eq!(perf.limit_mb, 768);
+        let perf = MustMemoryGovernor::budget_for_profile("performance", 2048);
+        assert_eq!(perf.limit_mb, 1280);
         assert!(perf.conservative_threshold < perf.strict_threshold);
 
         assert_eq!(MustMemoryGovernor::infer_profile_key(6), "low_ram");

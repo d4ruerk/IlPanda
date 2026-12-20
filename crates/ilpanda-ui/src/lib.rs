@@ -235,9 +235,9 @@ impl ResolvedThemePalette {
         } else {
             "#B4BCD0"
         };
-        let topbar_radius = if liquid_glass { "16px" } else { "0px" };
+        let topbar_radius = if liquid_glass { "10px" } else { "0px" };
         let topbar_margin = if liquid_glass {
-            "8px 10px 4px 10px"
+            "2px 6px 3px 6px"
         } else {
             "0px"
         };
@@ -275,11 +275,11 @@ window, .must-window {{
     font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
 }}
 
-/* Floating Liquid Glass Top Chrome Bar */
+/* Compact Floating Liquid Glass Top Chrome Bar */
 .must-topbar {{
     background-color: {topbar_bg};
     color: {fg};
-    padding: 6px 12px;
+    padding: 3px 8px;
     margin: {topbar_margin};
     border-radius: {topbar_radius};
     border: {topbar_border};
@@ -294,11 +294,11 @@ window, .must-window {{
     border: 1px solid transparent;
     box-shadow: none;
     color: {fg};
-    border-radius: 10px;
-    padding: 4px 8px;
-    min-width: 30px;
-    min-height: 30px;
-    font-size: 12.5px;
+    border-radius: 8px;
+    padding: 2px 6px;
+    min-width: 26px;
+    min-height: 26px;
+    font-size: 12px;
     font-weight: 600;
     transition: background-color 140ms ease, border-color 140ms ease;
 }}
@@ -312,13 +312,13 @@ window, .must-window {{
     color: #FFFFFF;
 }}
 
-/* Unified Liquid Glass URL Pill Container */
+/* Unified Compact Liquid Glass URL Pill Container */
 .must-url-container {{
     background-color: {address_bg};
     border: 1px solid {pill_border};
     border-radius: 999px;
-    padding: 2px 10px;
-    min-height: 34px;
+    padding: 1px 8px;
+    min-height: 28px;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
     transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
 }}
@@ -674,12 +674,12 @@ window, .must-window {{
     color: #FFFFFF;
 }}
 
-/* Full-Bleed Crisp Viewport Frame (zero GTK3 corner-clipping artifacts on WebKit surface) */
+/* Rounded Viewport Frame (paired with 4-corner lightweight radial masks inside viewport) */
 .must-viewport-frame {{
     background-color: #111216;
-    border-radius: 0px;
-    border: none;
-    margin: 0px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    margin: 0px 6px 6px 6px;
     box-shadow: none;
 }}
 .must-welcome-mode {{
@@ -821,6 +821,114 @@ dialog button.suggested-action:hover, .must-dialog-btn-primary:hover {{
     background-color: rgba(255, 255, 255, 0.10);
     min-height: 1px;
     margin: 8px 2px;
+}}
+/* Minimal Windows 11-inspired CSD Titlebar */
+.must-titlebar {{
+    background-color: {frame_bg};
+    background-image: none;
+    color: {fg};
+    border: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    min-height: 30px;
+    padding: 0 2px 0 10px;
+    box-shadow: none;
+}}
+.must-titlebar-lbl {{
+    color: {muted};
+    font-size: 12px;
+    font-weight: 600;
+}}
+.must-win-btn {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    border-radius: 6px;
+    color: {fg};
+    min-width: 34px;
+    min-height: 24px;
+    padding: 0 6px;
+    font-size: 12px;
+    font-weight: 400;
+}}
+.must-win-btn:hover {{
+    background-color: rgba(255, 255, 255, 0.10);
+}}
+.must-win-close:hover {{
+    background-color: #E81123;
+    color: #FFFFFF;
+}}
+/* Native Must Shield Popover */
+.must-shield-popover {{
+    background-color: #1A1B24;
+    color: #F3F5FC;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 16px;
+    padding: 14px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.56);
+}}
+.must-shield-domain {{
+    color: #FFFFFF;
+    font-size: 14px;
+    font-weight: 700;
+}}
+.must-shield-card {{
+    background-color: #232531;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 8px 12px;
+}}
+.must-shield-badge {{
+    background-color: rgba(123, 140, 255, 0.24);
+    color: #DCE2FF;
+    border-radius: 8px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+    min-width: 24px;
+}}
+.must-shield-badge-zero {{
+    background-color: rgba(16, 185, 129, 0.20);
+    color: #6EE7B7;
+}}
+.must-shield-seg {{
+    background-color: #14151D;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 10px;
+    padding: 2px;
+}}
+.must-shield-seg-btn {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    color: #A5AEC4;
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+}}
+.must-shield-seg-btn:hover {{
+    color: #FFFFFF;
+}}
+.must-shield-seg-active {{
+    background-color: #5C6CFA;
+    color: #FFFFFF;
+}}
+.must-shield-row-btn {{
+    background: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    color: #E5E7EB;
+    border-radius: 8px;
+    padding: 7px 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+}}
+.must-shield-row-btn:hover {{
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #FFFFFF;
 }}
 "#,
             frame_bg = frame_bg,
@@ -1872,64 +1980,68 @@ impl InternalPagesRenderer {
         struct DailyPhoto {
             url: &'static str,
             credit: &'static str,
+            category: &'static str,
         }
         const PHOTOS: &[DailyPhoto] = &[
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1511497584788-876760111969?auto=format&fit=crop&w=1920&q=82",
-                credit: "Sergei Akulich",
-            },
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=1920&q=82",
-                credit: "Sebastian Unrau",
-            },
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=1920&q=82",
-                credit: "Lukasz Szmigiel",
-            },
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1920&q=82",
-                credit: "Bailey Zindel",
-            },
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1920&q=82",
-                credit: "Kalen Emsley",
-            },
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1501854140801-50d01698950b?auto=format&fit=crop&w=1920&q=82",
-                credit: "Qingbao Meng",
-            },
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=1920&q=82",
-                credit: "Filip Zrnzevic",
-            },
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1920&q=82",
-                credit: "Benjamin Voros",
-            },
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1472214103451-9374bd1c798e?auto=format&fit=crop&w=1920&q=82",
-                credit: "Robert Lukeman",
-            },
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1433086966358-54859d0ed716?auto=format&fit=crop&w=1920&q=82",
-                credit: "Blake Verdoorn",
-            },
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1500534314209-a25ddb2bd429?auto=format&fit=crop&w=1920&q=82",
-                credit: "Paul Gilmore",
-            },
-            DailyPhoto {
-                url: "https://images.unsplash.com/photo-1469474968028-56623f02e42e?auto=format&fit=crop&w=1920&q=82",
-                credit: "David Marcu",
-            },
+            // Montagne
+            DailyPhoto { url: "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=2560&q=85", credit: "Bailey Zindel", category: "montagne" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=2560&q=85", credit: "Kalen Emsley", category: "montagne" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=2560&q=85", credit: "Benjamin Voros", category: "montagne" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1469474968028-56623f02e42e?auto=format&fit=crop&w=2560&q=85", credit: "David Marcu", category: "montagne" },
+            // Animali
+            DailyPhoto { url: "https://images.unsplash.com/photo-1474511320723-9a56873867b5?auto=format&fit=crop&w=2560&q=85", credit: "Ray Hennessy", category: "animali" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1564349683136-77e08dba1ef7?auto=format&fit=crop&w=2560&q=85", credit: "Bruce Hong", category: "animali" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1504173010664-32509aeebb62?auto=format&fit=crop&w=2560&q=85", credit: "Hans Veth", category: "animali" },
+            // Giungla
+            DailyPhoto { url: "https://images.unsplash.com/photo-1511497584788-876760111969?auto=format&fit=crop&w=2560&q=85", credit: "Sergei Akulich", category: "giungla" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=2560&q=85", credit: "Sebastian Unrau", category: "giungla" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=2560&q=85", credit: "Filip Zrnzevic", category: "giungla" },
+            // Spazio
+            DailyPhoto { url: "https://images.unsplash.com/photo-1462331940025-496dfbfc7564?auto=format&fit=crop&w=2560&q=85", credit: "NASA", category: "spazio" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=2560&q=85", credit: "NASA", category: "spazio" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1444703686981-a3abbc4d4fe3?auto=format&fit=crop&w=2560&q=85", credit: "Greg Rakozy", category: "spazio" },
+            // Citta
+            DailyPhoto { url: "https://images.unsplash.com/photo-1477959858617-67f85cf4f1df?auto=format&fit=crop&w=2560&q=85", credit: "Pedro Lastra", category: "citta" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1519501025264-65ba15a82390?auto=format&fit=crop&w=2560&q=85", credit: "Aleksandar Pasaric", category: "citta" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1480714378408-67cf0d13bc1b?auto=format&fit=crop&w=2560&q=85", credit: "Luca Bravo", category: "citta" },
+            // Scienza
+            DailyPhoto { url: "https://images.unsplash.com/photo-1507413245164-6160d8298b31?auto=format&fit=crop&w=2560&q=85", credit: "Hal Gatewood", category: "scienza" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1532094349884-543bc11b234d?auto=format&fit=crop&w=2560&q=85", credit: "Hans Reniers", category: "scienza" },
+            // Tecnologia
+            DailyPhoto { url: "https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=2560&q=85", credit: "Alexandre Debieve", category: "tecnologia" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1526374965328-7f61d4dc18c5?auto=format&fit=crop&w=2560&q=85", credit: "Markus Spiske", category: "tecnologia" },
+            // Natura
+            DailyPhoto { url: "https://images.unsplash.com/photo-1501854140801-50d01698950b?auto=format&fit=crop&w=2560&q=85", credit: "Qingbao Meng", category: "natura" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1472214103451-9374bd1c798e?auto=format&fit=crop&w=2560&q=85", credit: "Robert Lukeman", category: "natura" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1433086966358-54859d0ed716?auto=format&fit=crop&w=2560&q=85", credit: "Blake Verdoorn", category: "natura" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&w=2560&q=85", credit: "Lukasz Szmigiel", category: "natura" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1500534314209-a25ddb2bd429?auto=format&fit=crop&w=2560&q=85", credit: "Paul Gilmore", category: "natura" },
+            // Dipinti
+            DailyPhoto { url: "https://images.unsplash.com/photo-1579783902614-a3fb3927b6a5?auto=format&fit=crop&w=2560&q=85", credit: "Europeana", category: "dipinti" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1578301978693-85fa9c0320b9?auto=format&fit=crop&w=2560&q=85", credit: "Birmingham Museums Trust", category: "dipinti" },
+            DailyPhoto { url: "https://images.unsplash.com/photo-1549490349-8643362247b5?auto=format&fit=crop&w=2560&q=85", credit: "Geordanna Cordero", category: "dipinti" },
+        ];
+
+        const LOCAL_SCENES: &[(&str, &str)] = &[
+            ("radial-gradient(circle at 22% 24%, rgba(92,118,224,0.28) 0%, transparent 48%), radial-gradient(circle at 78% 72%, rgba(20,148,128,0.26) 0%, transparent 52%), #0d1118", "Aurora Boreale"),
+            ("radial-gradient(circle at 70% 20%, rgba(244,114,182,0.22) 0%, transparent 46%), radial-gradient(circle at 24% 78%, rgba(56,189,248,0.24) 0%, transparent 50%), #0e101c", "Spazio Profondo"),
+            ("radial-gradient(circle at 50% 15%, rgba(52,211,153,0.24) 0%, transparent 48%), radial-gradient(circle at 18% 82%, rgba(16,185,129,0.20) 0%, transparent 46%), #0b1611", "Foresta Bambù"),
+            ("radial-gradient(circle at 80% 30%, rgba(251,146,60,0.26) 0%, transparent 45%), radial-gradient(circle at 20% 70%, rgba(99,102,241,0.22) 0%, transparent 52%), #120f1c", "Tramonto Alpino"),
+            ("radial-gradient(circle at 30% 22%, rgba(14,165,233,0.24) 0%, transparent 48%), radial-gradient(circle at 80% 80%, rgba(168,85,247,0.20) 0%, transparent 48%), #0c1220", "Orizzonte Notturno"),
+            ("radial-gradient(circle at 15% 40%, rgba(245,158,11,0.20) 0%, transparent 46%), radial-gradient(circle at 85% 65%, rgba(20,184,166,0.22) 0%, transparent 50%), #101417", "Oasi Naturale"),
         ];
 
         let unix_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let day_index = unix_secs / 86_400;
-        let pseudo_rand = day_index
+        let slot_index = match config.new_tab.wallpaper_rotation {
+            ilpanda_core::config::WallpaperRotation::EveryNewTab => unix_secs / 3,
+            ilpanda_core::config::WallpaperRotation::Weekly => unix_secs / (86_400 * 7),
+            ilpanda_core::config::WallpaperRotation::Static => 0,
+            ilpanda_core::config::WallpaperRotation::Daily => unix_secs / 86_400,
+        };
+        let pseudo_rand = slot_index
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407)
             >> 32;
@@ -1938,21 +2050,33 @@ impl InternalPagesRenderer {
             .remote_newtab_wallpaper
             && config.new_tab.wallpaper_enabled
         {
-            let photo = &PHOTOS[(pseudo_rand as usize) % PHOTOS.len()];
+            let cat = config.new_tab.wallpaper_category.to_ascii_lowercase();
+            let filtered: Vec<&DailyPhoto> = if cat == "tutte" || cat.is_empty() {
+                PHOTOS.iter().collect()
+            } else {
+                let m: Vec<&DailyPhoto> = PHOTOS.iter().filter(|p| p.category == cat).collect();
+                if m.is_empty() {
+                    PHOTOS.iter().collect()
+                } else {
+                    m
+                }
+            };
+            let photo = filtered[(pseudo_rand as usize) % filtered.len()];
             let src_url = format!(
                 "https://unsplash.com/?utm_source=ilpanda&credit={}",
                 url_encode(photo.credit)
             );
             (
                 format!(
-                    "linear-gradient(180deg, rgba(8,12,11,0.52) 0%, rgba(8,12,11,0.14) 36%, rgba(8,12,11,0.18) 68%, rgba(8,12,11,0.68) 100%), url('{url}'), radial-gradient(ellipse at 50% 42%, rgba(214, 152, 78, 0.42) 0%, rgba(28, 60, 44, 0.78) 46%, #0b1310 100%)",
+                    "linear-gradient(180deg, rgba(8,12,11,0.46) 0%, rgba(8,12,11,0.12) 38%, rgba(8,12,11,0.16) 68%, rgba(8,12,11,0.66) 100%), url('{url}'), radial-gradient(ellipse at 50% 42%, rgba(214, 152, 78, 0.42) 0%, rgba(28, 60, 44, 0.78) 46%, #0b1310 100%)",
                     url = photo.url
                 ),
                 if config.new_tab.wallpaper_show_credits {
                     format!(
-                        r#"<a class="nt-credit-badge" href="{src}" title="Apri pagina sorgente">Foto di {credit} &middot; Unsplash</a>"#,
+                        r#"<a class="nt-credit-badge" href="{src}" title="Apri pagina sorgente">Foto di {credit} &middot; Unsplash ({cat})</a>"#,
                         src = escape_html(&src_url),
-                        credit = escape_html(photo.credit)
+                        credit = escape_html(photo.credit),
+                        cat = escape_html(photo.category),
                     )
                 } else {
                     String::new()
@@ -1960,9 +2084,13 @@ impl InternalPagesRenderer {
                 src_url,
             )
         } else if config.appearance.ambient_gradient {
+            let (grad, scene_name) = LOCAL_SCENES[(pseudo_rand as usize) % LOCAL_SCENES.len()];
             (
-                "radial-gradient(circle at 22% 24%, rgba(92, 118, 224, 0.24) 0%, transparent 48%), radial-gradient(circle at 78% 72%, rgba(20, 148, 128, 0.22) 0%, transparent 52%), radial-gradient(ellipse at 50% 38%, rgba(30, 44, 62, 0.72) 0%, #0d1118 100%)".to_string(),
-                "Sfondo locale (Zero Egress &mdash; opt-in foto in Impostazioni)".to_string(),
+                grad.to_string(),
+                format!(
+                    r#"<span>{} &middot; Zero Egress &mdash; <a href="panda://action/set?key=appearance.remote_newtab_wallpaper&val=true&return=panda%3A%2F%2Fnewtab" style="color:#A5B4FC;">Attiva foto HD gratuite</a></span>"#,
+                    scene_name
+                ),
                 String::new(),
             )
         } else {
@@ -2016,42 +2144,54 @@ impl InternalPagesRenderer {
                     initial = escape_html(&initial),
                 ));
             }
-            for (idx, vs) in prof.visited_sites.iter().enumerate() {
-                if shown_urls.len() >= max_grid_slots {
-                    break;
-                }
-                if shown_urls.iter().any(|u| u.starts_with(&vs.origin)) {
-                    continue;
-                }
-                shown_urls.push(vs.origin.clone());
-                let host = vs
-                    .origin
-                    .trim_start_matches("https://")
-                    .trim_start_matches("http://")
-                    .trim_start_matches("www.");
-                let label = host.split('.').next().unwrap_or(host);
-                let cap_label = {
-                    let mut chars = label.chars();
-                    match chars.next() {
-                        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
-                        None => host.to_string(),
+            if config.new_tab.dynamic_top_sites_enabled {
+                let mut frequent: Vec<_> = prof
+                    .visited_sites
+                    .iter()
+                    .filter(|vs| vs.visit_count >= 2)
+                    .collect();
+                frequent.sort_by(|a, b| {
+                    b.visit_count
+                        .cmp(&a.visit_count)
+                        .then_with(|| b.last_visited_unix.cmp(&a.last_visited_unix))
+                });
+                for (idx, vs) in frequent.into_iter().take(4).enumerate() {
+                    if shown_urls.len() >= max_grid_slots {
+                        break;
                     }
-                };
-                let initial = cap_label.chars().next().unwrap_or('W').to_string();
-                let color = tile_colors[(idx + 3) % tile_colors.len()];
-                tiles_html.push_str(&format!(
-                    r##"<div class="nt-tile-wrap">
+                    if shown_urls.iter().any(|u| u.starts_with(&vs.origin)) {
+                        continue;
+                    }
+                    shown_urls.push(vs.origin.clone());
+                    let host = vs
+                        .origin
+                        .trim_start_matches("https://")
+                        .trim_start_matches("http://")
+                        .trim_start_matches("www.");
+                    let label = host.split('.').next().unwrap_or(host);
+                    let cap_label = {
+                        let mut chars = label.chars();
+                        match chars.next() {
+                            Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+                            None => host.to_string(),
+                        }
+                    };
+                    let initial = cap_label.chars().next().unwrap_or('W').to_string();
+                    let color = tile_colors[(idx + 3) % tile_colors.len()];
+                    tiles_html.push_str(&format!(
+                        r##"<div class="nt-tile-wrap">
   <a class="nt-tile" href="{url}" title="{host}">
     <div class="nt-icon" style="--badge:{color};"><span>{initial}</span></div>
     <div class="nt-label">{label}</div>
   </a>
 </div>"##,
-                    url = escape_html(&vs.origin),
-                    host = escape_html(host),
-                    color = color,
-                    initial = escape_html(&initial),
-                    label = escape_html(&cap_label),
-                ));
+                        url = escape_html(&vs.origin),
+                        host = escape_html(host),
+                        color = color,
+                        initial = escape_html(&initial),
+                        label = escape_html(&cap_label),
+                    ));
+                }
             }
         }
 
@@ -2100,12 +2240,19 @@ impl InternalPagesRenderer {
             if news_items.is_empty() {
                 r#"<div class="nt-news-empty">Nessuna notizia caricata al momento. Premi <strong>Aggiorna</strong> oppure verifica la connessione di rete.</div>"#.to_string()
             } else {
+                let mut ranked_news = news_items.to_vec();
+                if let Some(prof) = workspace.active_profile() {
+                    ilpanda_core::news::rank_news_for_interests(
+                        &mut ranked_news,
+                        &prof.news_interest_scores,
+                    );
+                }
                 let accents = [
                     "#7B8CFF", "#10B981", "#F59E0B", "#38BDF8", "#A855F7", "#EC4899",
                 ];
-                let total_news = news_items.len().min(60);
+                let total_news = ranked_news.len().min(60);
                 let mut cards = String::from(r#"<div class="nt-news-grid" id="newsGrid">"#);
-                for (i, item) in news_items.iter().take(60).enumerate() {
+                for (i, item) in ranked_news.iter().take(60).enumerate() {
                     let is_lazy_batch = i >= 15;
                     let accent = accents[i % accents.len()];
                     let media_html = if let Some(ref img) = item.image_url {
@@ -2229,11 +2376,8 @@ impl InternalPagesRenderer {
       font-variant-numeric: tabular-nums;
     }}
     .nt-tiles {{
-      display: grid; grid-template-columns: repeat(6, 74px); justify-content: center; gap: 12px 10px;
-      padding-top: 2px; max-width: 520px; margin: 0 auto;
-    }}
-    @media (max-width: 780px) {{
-      .nt-tiles {{ grid-template-columns: repeat(auto-fit, minmax(66px, 74px)); max-width: 100%; }}
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 14px 12px;
+      padding-top: 4px; max-width: 560px; margin: 0 auto;
     }}
     .nt-credit-badge {{
       display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
@@ -2290,10 +2434,10 @@ impl InternalPagesRenderer {
     .nt-gear:hover {{ background: rgba(255,255,255,0.20); color: #FFFFFF; }}
 
     .nt-hero-foot {{
-      display: flex; align-items: center; justify-content: space-between;
+      display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
       padding: 12px 26px 18px 26px; gap: 14px;
     }}
-    .nt-credit {{ font-size: 11.5px; color: rgba(255,255,255,0.72); }}
+    .nt-credit {{ font-size: 11.5px; color: rgba(255,255,255,0.72); justify-self: start; }}
     .nt-scroll-hint {{
       display: inline-flex; align-items: center; gap: 8px;
       padding: 8px 16px; border-radius: 999px;
@@ -2992,10 +3136,9 @@ impl InternalPagesRenderer {
               {sw_strip}
             </div>
             <div class="b-row">
-              <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">Lingua</div><div class="desc">Lingua dell'interfaccia e delle pagine interne.</div></div></div>
+              <div class="row-main"><span class="row-ico">{ico_glb}</span><div><div class="label">{lbl_ui_lang}</div><div class="desc">Imposta sia il testo del browser sia la lingua di traduzione locale (11 lingue).</div></div></div>
               <select onchange="applySetting('general.language', this.value)">
-                <option value="it" {l_it}>Italiano</option>
-                <option value="en" {l_en}>English</option>
+                {ui_lang_options}
               </select>
             </div>
             <div class="b-row">
@@ -3155,6 +3298,16 @@ impl InternalPagesRenderer {
           </div>
           <div class="sec-title">Nuova Scheda (Griglia 6&times;4) &amp; Sfondi Gratuiti</div>
           <div class="b-card">
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_home}</span><div><div class="label">Siti frequenti dinamici (max 4)</div><div class="desc">Mostra automaticamente fino a 4 siti visitati pi&ugrave; volte nella Nuova Scheda.</div></div></div>
+              {sw_nt_dyn_sites}
+            </div>
+            <div class="b-row">
+              <div class="row-main"><span class="row-ico">{ico_pal}</span><div><div class="label">Categoria sfondi gratuiti</div><div class="desc">Personalizza il tema delle foto HD (risoluzione finestra, crediti in basso a sinistra).</div></div></div>
+              <select onchange="applySetting('new_tab.wallpaper_category', this.value)">
+                {wp_cat_options}
+              </select>
+            </div>
             <div class="b-row">
               <div class="row-main"><span class="row-ico">{ico_pal}</span><div><div class="label">Rotazione sfondi gratuiti</div><div class="desc">Solo fonti gratuite con attribuzione cliccabile in basso a sinistra.</div></div></div>
               <select onchange="applySetting('new_tab.wallpaper_rotation', this.value)">
@@ -3707,8 +3860,22 @@ impl InternalPagesRenderer {
                 config.performance.hardware_acceleration,
                 "applySetting('performance.hardware_acceleration', this.checked)"
             ),
-            l_it = sel(config.general.language == "it"),
-            l_en = sel(config.general.language == "en"),
+            lbl_ui_lang = escape_html(ilpanda_core::i18n::t(
+                &config.general.language,
+                "settings.lang"
+            )),
+            ui_lang_options = ilpanda_core::i18n::SUPPORTED_UI_LANGUAGES
+                .iter()
+                .map(|(code, label)| {
+                    format!(
+                        r#"<option value="{}" {}>{}</option>"#,
+                        code,
+                        sel(config.general.language.eq_ignore_ascii_case(code)),
+                        escape_html(label)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(""),
             sw_news = Self::toggle_switch(
                 config.general.news_enabled,
                 "applySetting('general.news_enabled', this.checked)"
@@ -3809,6 +3976,33 @@ impl InternalPagesRenderer {
                     .collect::<Vec<_>>()
                     .join(" ")
             },
+            sw_nt_dyn_sites = Self::toggle_switch(
+                config.new_tab.dynamic_top_sites_enabled,
+                "applySetting('new_tab.dynamic_top_sites_enabled', this.checked)"
+            ),
+            wp_cat_options = [
+                ("tutte", "Tutte le categorie"),
+                ("montagne", "Montagne"),
+                ("animali", "Animali"),
+                ("giungla", "Giungla"),
+                ("spazio", "Spazio"),
+                ("citta", "Città"),
+                ("scienza", "Scienza"),
+                ("tecnologia", "Tecnologia"),
+                ("natura", "Natura"),
+                ("dipinti", "Dipinti"),
+            ]
+            .iter()
+            .map(|(k, lbl)| {
+                format!(
+                    r#"<option value="{}" {}>{}</option>"#,
+                    k,
+                    sel(config.new_tab.wallpaper_category.eq_ignore_ascii_case(k)),
+                    lbl
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(""),
             wr_tab = sel(config.new_tab.wallpaper_rotation
                 == ilpanda_core::config::WallpaperRotation::EveryNewTab),
             wr_day =
@@ -4534,59 +4728,87 @@ impl InternalPagesRenderer {
     }
 
     fn render_onboarding(config: &MasterConfig) -> String {
+        let lang = &config.general.language;
+        let tx = |k: &str| escape_html(ilpanda_core::i18n::t(lang, k));
         format!(
             r##"<!DOCTYPE html>
-<html lang="it">
+<html lang="{lang_attr}">
 <head>
   <meta charset="UTF-8">
-  <title>Benvenuto in IlPanda</title>
+  <title>{ob_title} — IlPanda</title>
   {styles}
   <style>
     body {{
-      background: #131418; color: #F3F4F6; min-height: 100vh;
-      display: flex; flex-direction: column; justify-content: space-between;
+      background: radial-gradient(circle at 18% 12%, rgba(123,140,255,0.14), transparent 44%), radial-gradient(circle at 82% 88%, rgba(16,185,129,0.10), transparent 46%), #111318;
+      color: #F3F4F6; min-height: 100vh;
+      display: flex; flex-direction: column; justify-content: center;
     }}
     .ob-wrap {{
       flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      padding: 36px 24px;
-      animation: fadeSlideUp 220ms cubic-bezier(0.16, 1, 0.3, 1);
+      padding: 28px 24px;
     }}
     .ob-card {{
-      width: 100%; max-width: 520px; background: #191A20;
-      border: 1px solid rgba(255,255,255,0.08); border-radius: 14px;
-      padding: 28px 28px 24px 28px;
+      width: 100%; max-width: 920px; background: rgba(24, 26, 34, 0.94);
+      border: 1px solid rgba(255,255,255,0.10); border-radius: 20px;
+      padding: 30px 34px 24px 34px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.45);
     }}
     .ob-head {{
-      display: flex; flex-direction: column; align-items: center; text-align: center;
-      margin-bottom: 24px;
+      display: flex; align-items: center; gap: 16px;
+      margin-bottom: 24px; padding-bottom: 18px;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
     }}
-    .ob-head img {{ width: 56px; height: 56px; border-radius: 14px; margin-bottom: 14px; }}
-    .ob-head h1 {{ margin: 0 0 6px 0; font-size: 1.65em; font-weight: 700; letter-spacing: -0.02em; }}
+    .ob-head img {{ width: 52px; height: 52px; border-radius: 14px; flex-shrink: 0; }}
+    .ob-head h1 {{ margin: 0 0 3px 0; font-size: 1.55em; font-weight: 700; letter-spacing: -0.02em; }}
     .ob-head p {{ margin: 0; font-size: 0.9em; color: #9CA3AF; }}
-    .ob-field {{ margin-bottom: 18px; }}
-    .ob-lbl {{ display: block; font-size: 0.82em; font-weight: 700; color: #D1D5DB; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.04em; }}
-    .ob-choices {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }}
-    .ob-choices-3 {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }}
-    .ob-opt {{
-      display: flex; flex-direction: column; align-items: center; gap: 6px;
-      padding: 10px 8px; border-radius: 9px; background: #15161B;
-      border: 1px solid rgba(255,255,255,0.08); color: #D1D5DB;
-      font-size: 0.82em; font-weight: 600; cursor: pointer;
-      transition: border-color 130ms ease, background-color 130ms ease;
+    .ob-grid {{
+      display: grid; grid-template-columns: 1fr 1fr; gap: 22px 28px; align-items: start;
     }}
-    .ob-opt:hover {{ border-color: rgba(123,140,255,0.5); }}
-    .ob-opt.active {{ border-color: #7B8CFF; background: rgba(123,140,255,0.16); color: #FFFFFF; }}
-    .ob-dot {{ width: 16px; height: 16px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.25); }}
+    @media (max-width: 760px) {{
+      .ob-grid {{ grid-template-columns: 1fr; }}
+    }}
+    .ob-field {{ margin-bottom: 18px; }}
+    .ob-field:last-child {{ margin-bottom: 0; }}
+    .ob-lbl {{
+      display: block; font-size: 0.78em; font-weight: 700; color: #B4BCD0;
+      margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.05em;
+    }}
+    .ob-row-wrap {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+    .ob-themes {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }}
+    @media (max-width: 760px) {{
+      .ob-themes {{ grid-template-columns: repeat(3, 1fr); }}
+    }}
+    .ob-layouts {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }}
+    .ob-searches {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }}
+    .ob-opt {{
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+      padding: 10px 8px; border-radius: 11px; background: #15171F;
+      border: 1px solid rgba(255,255,255,0.09); color: #D1D5DB;
+      font-size: 0.8em; font-weight: 600; cursor: pointer; text-align: center;
+      transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
+    }}
+    .ob-opt:hover {{ border-color: rgba(139,156,255,0.55); transform: translateY(-1px); }}
+    .ob-opt.active {{ border-color: #8B9CFF; background: rgba(123,140,255,0.18); color: #FFFFFF; }}
+    .ob-dot {{ width: 20px; height: 20px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.28); }}
+    .ob-search-pill {{
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+      padding: 9px 8px; border-radius: 11px; background: #15171F;
+      border: 1px solid rgba(255,255,255,0.09); color: #D1D5DB;
+      font-size: 0.81em; font-weight: 600; cursor: pointer;
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }}
+    .ob-search-pill small {{ font-size: 0.72em; color: #9CA3AF; font-weight: 500; }}
+    .ob-search-pill:hover {{ border-color: rgba(139,156,255,0.55); }}
+    .ob-search-pill.active {{ border-color: #8B9CFF; background: rgba(123,140,255,0.18); color: #FFFFFF; }}
     .ob-actions {{
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      margin-top: 22px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.06);
+      margin-top: 22px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.08);
     }}
   </style>
   <script>
     let chosenTheme = 'adaptive';
     let chosenLayout = 'vertical';
     let chosenSearch = 'duckduckgo';
-    let chosenEngine = 'hardened';
     function pickTheme(t, el) {{
       chosenTheme = t;
       document.querySelectorAll('.ob-theme-opt').forEach(b => b.classList.remove('active'));
@@ -4597,111 +4819,110 @@ impl InternalPagesRenderer {
       document.querySelectorAll('.ob-layout-opt').forEach(b => b.classList.remove('active'));
       el.classList.add('active');
     }}
-    function pickEngine(e, el) {{
-      chosenEngine = e;
-      document.querySelectorAll('.ob-engine-opt').forEach(b => b.classList.remove('active'));
+    function pickSearch(s, el) {{
+      chosenSearch = s;
+      document.querySelectorAll('.ob-search-pill').forEach(b => b.classList.remove('active'));
       el.classList.add('active');
     }}
     function finishOnboarding() {{
       const inp = document.getElementById('obName');
       const name = (inp ? inp.value.trim() : '') || 'Personale';
-      const srcEl = document.getElementById('obSearch');
-      chosenSearch = srcEl ? srcEl.value : 'duckduckgo';
       __pandaGo('panda://action/onboarding-complete?name=' + encodeURIComponent(name)
         + '&theme=' + encodeURIComponent(chosenTheme)
         + '&layout=' + encodeURIComponent(chosenLayout)
-        + '&search=' + encodeURIComponent(chosenSearch)
-        + '&engine=' + encodeURIComponent(chosenEngine));
+        + '&search=' + encodeURIComponent(chosenSearch));
     }}
   </script>
 </head>
 <body>
   <div class="ob-wrap">
-    <div class="ob-card" style="max-width:580px;">
+    <div class="ob-card">
       <div class="ob-head">
         <img src="{icon_uri}" alt="IlPanda" />
-        <h1>Benvenuto in IlPanda</h1>
-        <p>Configura il profilo, il layout delle barre, la ricerca e il motore web.</p>
-      </div>
-
-      <div class="ob-field">
-        <label class="ob-lbl" for="obName">Il tuo nome</label>
-        <input id="obName" type="text" placeholder="Es. Personale" style="width:100%;" autofocus onkeydown="if(event.key==='Enter')finishOnboarding()" />
-      </div>
-
-      <div class="ob-field">
-        <span class="ob-lbl">Tema</span>
-        <div class="ob-choices">
-          <button type="button" class="ob-opt ob-theme-opt active" onclick="pickTheme('adaptive', this)"><span class="ob-dot" style="background:linear-gradient(135deg,#7B8CFF,#10B981);"></span>Adattivo</button>
-          <button type="button" class="ob-opt ob-theme-opt" onclick="pickTheme('must_slate', this)"><span class="ob-dot" style="background:#1B1D24;"></span>Slate</button>
-          <button type="button" class="ob-opt ob-theme-opt" onclick="pickTheme('bamboo', this)"><span class="ob-dot" style="background:#2D5A27;"></span>Bamboo</button>
-          <button type="button" class="ob-opt ob-theme-opt" onclick="pickTheme('oled', this)"><span class="ob-dot" style="background:#000000;"></span>OLED</button>
+        <div>
+          <h1>{ob_title}</h1>
+          <p>{ob_subtitle}</p>
         </div>
       </div>
 
-      <div class="ob-field">
-        <span class="ob-lbl">Disposizione barre e schede</span>
-        <div class="ob-choices-3">
-          <button type="button" class="ob-opt ob-layout-opt active" onclick="pickLayout('vertical', this)">Laterale</button>
-          <button type="button" class="ob-opt ob-layout-opt" onclick="pickLayout('compact', this)">Compatta</button>
-          <button type="button" class="ob-opt ob-layout-opt" onclick="pickLayout('horizontal', this)">Orizzontale</button>
+      <div class="ob-grid">
+        <div>
+          <div class="ob-field">
+            <label class="ob-lbl" for="obName">{ob_name}</label>
+            <input id="obName" type="text" placeholder="Es. Personale" style="width:100%;" autofocus onkeydown="if(event.key==='Enter')finishOnboarding()" />
+          </div>
+
+          <div class="ob-field">
+            <span class="ob-lbl">{ob_theme}</span>
+            <div class="ob-themes">
+              <button type="button" class="ob-opt ob-theme-opt active" onclick="pickTheme('adaptive', this)"><span class="ob-dot" style="background:linear-gradient(135deg,#7B8CFF,#10B981);"></span>Adattivo</button>
+              <button type="button" class="ob-opt ob-theme-opt" onclick="pickTheme('must_slate', this)"><span class="ob-dot" style="background:#232734;"></span>Notte Grafite</button>
+              <button type="button" class="ob-opt ob-theme-opt" onclick="pickTheme('bamboo', this)"><span class="ob-dot" style="background:#1F5F43;"></span>Foresta Bamb&ugrave;</button>
+              <button type="button" class="ob-opt ob-theme-opt" onclick="pickTheme('oled', this)"><span class="ob-dot" style="background:#000000;"></span>Nero OLED</button>
+              <button type="button" class="ob-opt ob-theme-opt" onclick="pickTheme('must_coral', this)"><span class="ob-dot" style="background:linear-gradient(135deg,#FFE4E6,#FB7185);"></span>Corallo Chiaro</button>
+            </div>
+          </div>
+
+          <div class="ob-field">
+            <span class="ob-lbl">{ob_layout}</span>
+            <div class="ob-layouts">
+              <button type="button" class="ob-opt ob-layout-opt active" onclick="pickLayout('vertical', this)">{ob_layout_side}</button>
+              <button type="button" class="ob-opt ob-layout-opt" onclick="pickLayout('horizontal', this)">{ob_layout_horiz}</button>
+            </div>
+          </div>
         </div>
-      </div>
 
-      <div class="ob-field">
-        <span class="ob-lbl">Motore Web &amp; Sicurezza</span>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <button type="button" class="ob-opt ob-engine-opt active" onclick="pickEngine('hardened', this)">
-            <span>WebKit Hardened</span>
-            <small style="color:#9CA3AF;font-weight:400;">Bilanciato • Sandbox + Zero-WebRTC</small>
-          </button>
-          <button type="button" class="ob-opt ob-engine-opt" onclick="pickEngine('lockdown', this)">
-            <span>Must Lockdown</span>
-            <small style="color:#9CA3AF;font-weight:400;">No-JIT • Protezione Zero-Exploit</small>
-          </button>
-        </div>
-      </div>
+        <div>
+          <div class="ob-field">
+            <span class="ob-lbl">{ob_search}</span>
+            <div class="ob-searches">
+              <button type="button" class="ob-search-pill active" onclick="pickSearch('duckduckgo', this)"><span>DuckDuckGo</span><small>Privacy</small></button>
+              <button type="button" class="ob-search-pill" onclick="pickSearch('qwant', this)"><span>Qwant</span><small>EU</small></button>
+              <button type="button" class="ob-search-pill" onclick="pickSearch('startpage', this)"><span>Startpage</span><small>EU</small></button>
+              <button type="button" class="ob-search-pill" onclick="pickSearch('ecosia', this)"><span>Ecosia</span><small>Green EU</small></button>
+              <button type="button" class="ob-search-pill" onclick="pickSearch('bravesearch', this)"><span>Brave Search</span><small>Indipendente</small></button>
+              <button type="button" class="ob-search-pill" onclick="pickSearch('google', this)"><span>Google</span><small>Classico</small></button>
+            </div>
+          </div>
 
-      <div class="ob-field">
-        <label class="ob-lbl" for="obSearch">Motore di ricerca</label>
-        <select id="obSearch" style="width:100%;">
-          <option value="duckduckgo" selected>DuckDuckGo (Privacy)</option>
-          <option value="bravesearch">Brave Search</option>
-          <option value="qwant">Qwant (EU)</option>
-          <option value="startpage">Startpage (EU)</option>
-          <option value="ecosia">Ecosia (EU)</option>
-          <option value="google">Google</option>
-        </select>
-      </div>
-
-      <div class="ob-field">
-        <span class="ob-lbl">Importa dati (facoltativo)</span>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <a class="btn" href="panda://action/import-browser?browser=chrome">Chrome</a>
-          <a class="btn" href="panda://action/import-browser?browser=firefox">Firefox</a>
-          <a class="btn" href="panda://action/import-browser?browser=brave">Brave</a>
-          <a class="btn" href="panda://action/import-browser?browser=opera">Opera</a>
-          <a class="btn" href="panda://action/import-browser?browser=edge">Edge</a>
-          <a class="btn" href="panda://action/import-browser?browser=vivaldi">Vivaldi</a>
-          <a class="btn" href="panda://action/import-browser?browser=safari">Safari</a>
-          <a class="btn btn-primary" href="panda://action/import-bookmarks-file">Importa da file (HTML / JSON)</a>
+          <div class="ob-field">
+            <span class="ob-lbl">{ob_import}</span>
+            <div class="ob-row-wrap">
+              <a class="btn" href="panda://action/import-browser?browser=chrome">Chrome</a>
+              <a class="btn" href="panda://action/import-browser?browser=firefox">Firefox</a>
+              <a class="btn" href="panda://action/import-browser?browser=brave">Brave</a>
+              <a class="btn" href="panda://action/import-browser?browser=opera">Opera</a>
+              <a class="btn" href="panda://action/import-browser?browser=edge">Edge</a>
+              <a class="btn" href="panda://action/import-browser?browser=vivaldi">Vivaldi</a>
+              <a class="btn" href="panda://action/import-browser?browser=safari">Safari</a>
+              <a class="btn btn-primary" href="panda://action/import-bookmarks-file">Importa da file (HTML / JSON)</a>
+            </div>
+          </div>
         </div>
       </div>
 
       <div class="ob-actions">
-        <div style="display:flex;gap:14px;align-items:center;">
-          <a href="panda://action/profile-select-start?temp=1" style="color:#9CA3AF;font-size:0.86em;display:inline-flex;align-items:center;gap:6px;">{ico_user} Ospite (Solo RAM)</a>
-          <a href="panda://action/onboarding-skip" style="color:#9CA3AF;font-size:0.86em;">Salta / Configura pi&ugrave; tardi</a>
-        </div>
-        <button type="button" class="btn btn-primary" onclick="finishOnboarding()" style="padding:9px 20px;">Inizia</button>
+        <a href="panda://action/onboarding-skip" style="color:#9CA3AF;font-size:0.9em;font-weight:500;">{ob_later}</a>
+        <button type="button" class="btn btn-primary" onclick="finishOnboarding()" style="padding:10px 26px;font-size:0.92em;">{ob_start}</button>
       </div>
     </div>
   </div>
 </body>
 </html>"##,
+            lang_attr = escape_html(lang),
             styles = Self::base_styles(config),
             icon_uri = Self::browser_icon_data_uri(),
-            ico_user = Self::svg_icon("user"),
+            ob_title = tx("ob.title"),
+            ob_subtitle = tx("ob.subtitle"),
+            ob_name = tx("ob.name"),
+            ob_theme = tx("ob.theme"),
+            ob_layout = tx("ob.layout"),
+            ob_layout_side = tx("ob.layout.side"),
+            ob_layout_horiz = tx("ob.layout.horiz"),
+            ob_search = tx("ob.search"),
+            ob_import = tx("ob.import"),
+            ob_later = tx("ob.later"),
+            ob_start = tx("ob.start"),
         )
     }
 

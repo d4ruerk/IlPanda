@@ -73,6 +73,8 @@ pub struct BrowserProfile {
     pub stats: ShieldStats,
     #[serde(default)]
     pub avatar_path: Option<String>,
+    #[serde(default)]
+    pub news_interest_scores: std::collections::HashMap<String, u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -278,6 +280,7 @@ impl WorkspaceStore {
             pinned_shortcuts: Vec::new(),
             stats: ShieldStats::default(),
             avatar_path: None,
+            news_interest_scores: std::collections::HashMap::new(),
         };
 
         self.profiles.push(profile);

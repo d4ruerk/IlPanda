@@ -620,6 +620,38 @@ pub fn fetch_news_cached(
     items.into_iter().take(max_items).collect()
 }
 
+/// Ranks news items locally (zero cloud) by matching category and title keywords
+/// against the user's on-device interest scores.
+pub fn rank_news_for_interests(
+    items: &mut [NewsItem],
+    scores: &std::collections::HashMap<String, u32>,
+) {
+    if scores.is_empty() {
+        return;
+    }
+    items.sort_by(|a, b| {
+        let sa = scores
+            .get(&a.category.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0)
+            + scores
+                .iter()
+                .filter(|(k, _)| k.len() >= 4 && a.title.to_lowercase().contains(k.as_str()))
+                .map(|(_, v)| *v)
+                .sum::<u32>();
+        let sb = scores
+            .get(&b.category.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0)
+            + scores
+                .iter()
+                .filter(|(k, _)| k.len() >= 4 && b.title.to_lowercase().contains(k.as_str()))
+                .map(|(_, v)| *v)
+                .sum::<u32>();
+        sb.cmp(&sa)
+    });
+}
+
 /// Legacy wrapper kept for callers targeting default international language.
 pub fn fetch_news_sync(category: &str, max_items: usize) -> Vec<NewsItem> {
     fetch_news_cached(category, "int", max_items, false)

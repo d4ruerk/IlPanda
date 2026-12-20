@@ -1,6 +1,6 @@
-# Informativa sulla Privacy e Conformità Legale / Privacy Policy — IlPanda (v1.1.0)
+# Informativa sulla Privacy e Conformità Legale / Privacy Policy — IlPanda (v1.1.8)
 
-*Ultimo aggiornamento / Last updated: 2026-12-15*
+*Ultimo aggiornamento / Last updated: 2026-12-20*
 
 ---
 
@@ -20,7 +20,8 @@
 * **Nuova Scheda (`panda://newtab`) senza traffico esterno di default:** Dalla versione `1.1.0`, `panda://newtab` utilizza uno sfondo atmosferico CSS 100% locale (`remote_newtab_wallpaper = false` per impostazione predefinita). Nessuna richiesta verso CDN esterne viene effettuata all'apertura di una nuova scheda, salvo consenso esplicito (*opt-in*) attivato dall'utente in `panda://settings`.
 * **Motori di ricerca:** L'utente sceglie liberamente in `panda://settings` tra DuckDuckGo (predefinito), Startpage, Qwant, Brave Search, Ecosia, Google o un motore personalizzato.
 * **Connessioni Esterne Esclusivamente su Richiesta (Art. 13 GDPR):**
-  * *Sfondo fotografico opzionale (`panda://newtab`):* solo se esplicitamente attivato dall'utente in `panda://settings` (`remote_newtab_wallpaper = true`), carica una fotografia giornaliera da `images.unsplash.com`.
+  * *Sfondo fotografico opzionale (`panda://newtab`):* solo se esplicitamente attivato dall'utente in `panda://settings` (`remote_newtab_wallpaper = true`), carica una fotografia gratuita per categoria da `images.unsplash.com` con attribuzione autore cliccabile in basso a sinistra.
+  * *Personalizzazione locale delle notizie (`news_interest_scores`):* il punteggio degli interessi per ordinare le notizie RSS avviene esclusivamente in locale nel profilo dell'utente; nessun profilo comportamentale viene mai inviato a server esterni.
   * *Installazione Estensioni (`panda://extensions`):* solo su azione esplicita dell'utente verso Chrome Web Store o Mozilla Add-ons (AMO).
   * *Download HTTP / Magnet (`panda://downloads`):* eseguiti esclusivamente su URL avviati dall'utente.
 

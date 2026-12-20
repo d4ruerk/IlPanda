@@ -155,10 +155,16 @@ fn test_internal_pages_and_kofi_link() {
     assert!(welcome_pop.contains("<div class=\"w-card\""));
     assert!(welcome_pop.contains("<button type=\"button\" class=\"w-card-dots\""));
 
-    let onboarding = InternalPagesRenderer::render_page("panda://onboarding");
+    let mut it_cfg = ilpanda_core::config::MasterConfig::default();
+    it_cfg.general.language = "it".to_string();
+    let onboarding =
+        InternalPagesRenderer::render_page_with_context("panda://onboarding", &it_cfg, &[], 0);
     assert!(onboarding.contains("Benvenuto in IlPanda"));
     assert!(onboarding.contains("onboarding-complete"));
-    assert!(onboarding.contains("Must Lockdown"));
+    assert!(!onboarding.contains("Must Lockdown"));
+    assert!(!onboarding.contains("Compatta"));
+    assert!(!onboarding.contains("Ospite (Solo RAM)"));
+    assert!(onboarding.contains("Più tardi"));
     assert!(onboarding.contains("Orizzontale"));
 
     let webapps_page = InternalPagesRenderer::render_page("panda://webapps");

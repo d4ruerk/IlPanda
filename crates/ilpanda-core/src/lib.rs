@@ -6,6 +6,7 @@ pub mod config;
 pub mod crypto;
 pub mod discord_rpc;
 pub mod downloads;
+pub mod i18n;
 pub mod importer;
 pub mod news;
 pub mod permissions;

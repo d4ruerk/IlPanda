@@ -432,6 +432,10 @@ impl WebKitAdapter {
         self.runtime.current_uri(view)
     }
 
+    pub fn current_title(&self, view: WebViewHandle) -> Option<String> {
+        self.runtime.current_title(view)
+    }
+
     pub fn decision_uri(&self, decision: PolicyDecisionHandle) -> Option<String> {
         self.runtime.decision_uri(decision)
     }

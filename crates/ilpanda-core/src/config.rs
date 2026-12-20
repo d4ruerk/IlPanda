@@ -214,10 +214,11 @@ impl Default for GeneralConfig {
                         .to_string()
                 }
             });
+        let sys_lang = crate::i18n::detect_system_language().to_string();
         Self {
             startup_behavior: StartupBehavior::NewTab,
             homepage_url: "panda://newtab".to_string(),
-            language: "it".to_string(),
+            language: sys_lang.clone(),
             download_dir: dl,
             ask_before_download: false,
             default_browser_check: true,
@@ -228,7 +229,7 @@ impl Default for GeneralConfig {
             news_category: "mondo".to_string(),
             news_language: "int".to_string(),
             translation_auto_detect: true,
-            translation_target_lang: "it".to_string(),
+            translation_target_lang: sys_lang,
             translation_mode: TranslationMode::Auto,
             auto_check_updates: true,
             auto_apply_updates: true,
@@ -540,12 +541,20 @@ impl WallpaperRotation {
     }
 }
 
+fn default_wallpaper_category() -> String {
+    "tutte".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct NewTabConfig {
     pub grid_columns: u8,
     pub grid_max_rows: u8,
+    #[serde(default = "default_true")]
+    pub dynamic_top_sites_enabled: bool,
     pub wallpaper_enabled: bool,
+    #[serde(default = "default_wallpaper_category")]
+    pub wallpaper_category: String,
     pub wallpaper_rotation: WallpaperRotation,
     pub wallpaper_show_credits: bool,
     pub wallpaper_click_opens_source: bool,
@@ -557,7 +566,9 @@ impl Default for NewTabConfig {
         Self {
             grid_columns: 6,
             grid_max_rows: 4,
+            dynamic_top_sites_enabled: true,
             wallpaper_enabled: true,
+            wallpaper_category: default_wallpaper_category(),
             wallpaper_rotation: WallpaperRotation::Daily,
             wallpaper_show_credits: true,
             wallpaper_click_opens_source: true,
@@ -738,9 +749,9 @@ impl MasterConfig {
                 }
             }
             "general.language" => {
-                let clean = val.trim().to_lowercase();
-                if matches!(clean.as_str(), "it" | "en") {
-                    self.general.language = clean;
+                if let Some(code) = crate::i18n::normalize_supported_lang(val) {
+                    self.general.language = code.to_string();
+                    self.general.translation_target_lang = code.to_string();
                     true
                 } else {
                     false
@@ -790,9 +801,8 @@ impl MasterConfig {
                 true
             }
             "general.translation_target_lang" => {
-                let clean = val.trim().to_lowercase();
-                if matches!(clean.as_str(), "it" | "en" | "es" | "fr" | "de" | "pt") {
-                    self.general.translation_target_lang = clean;
+                if let Some(code) = crate::i18n::normalize_supported_lang(val) {
+                    self.general.translation_target_lang = code.to_string();
                     true
                 } else {
                     false
@@ -1208,6 +1218,31 @@ impl MasterConfig {
                 }
             }
             "new_tab.wallpaper_enabled" => set_bool!(self.new_tab.wallpaper_enabled),
+            "new_tab.dynamic_top_sites_enabled" => {
+                self.new_tab.dynamic_top_sites_enabled = parse_bool(val);
+                true
+            }
+            "new_tab.wallpaper_category" => {
+                let c = val.trim().to_ascii_lowercase();
+                if matches!(
+                    c.as_str(),
+                    "tutte"
+                        | "montagne"
+                        | "animali"
+                        | "giungla"
+                        | "spazio"
+                        | "citta"
+                        | "scienza"
+                        | "tecnologia"
+                        | "natura"
+                        | "dipinti"
+                ) {
+                    self.new_tab.wallpaper_category = c;
+                    true
+                } else {
+                    false
+                }
+            }
             "new_tab.wallpaper_rotation" => {
                 self.new_tab.wallpaper_rotation = WallpaperRotation::from_key(val);
                 true

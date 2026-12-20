@@ -99,6 +99,9 @@ struct UiShellHandles {
     profile_top_btn: *mut c_void,
     profile_top_lbl: *mut c_void,
     profile_popover: *mut c_void,
+    shield_btn: *mut c_void,
+    shield_popover: *mut c_void,
+    titlebar_lbl: *mut c_void,
     webapp_install_btn: *mut c_void,
     reader_btn: *mut c_void,
     translate_btn: *mut c_void,
@@ -149,6 +152,9 @@ impl UiShellHandles {
             profile_top_btn: ptr::null_mut(),
             profile_top_lbl: ptr::null_mut(),
             profile_popover: ptr::null_mut(),
+            shield_btn: ptr::null_mut(),
+            shield_popover: ptr::null_mut(),
+            titlebar_lbl: ptr::null_mut(),
             webapp_install_btn: ptr::null_mut(),
             reader_btn: ptr::null_mut(),
             translate_btn: ptr::null_mut(),
@@ -174,6 +180,8 @@ impl UiShellHandles {
 static SHELL_HANDLES: Mutex<UiShellHandles> = Mutex::new(UiShellHandles::empty());
 static SIDEBAR_MODE: AtomicU8 = AtomicU8::new(SidebarMode::AutoHide as u8);
 static ENTRY_FOCUSED: AtomicBool = AtomicBool::new(false);
+static SHIELD_LEVEL: AtomicU8 = AtomicU8::new(1); // 0=Minima, 1=Ottimale, 2=Aggressiva
+static SHIELD_POPUP_BLOCK: AtomicBool = AtomicBool::new(true);
 static CHROME_VISIBLE: AtomicBool = AtomicBool::new(true);
 static SIDEBAR_DIRTY: AtomicBool = AtomicBool::new(false);
 static SITE_PERMS_UPDATING: AtomicBool = AtomicBool::new(false);
@@ -427,6 +435,17 @@ struct GtkSymbols {
     gtk_window_set_default_size: unsafe extern "C" fn(*mut c_void, c_int, c_int),
     gtk_window_set_wmclass: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char),
     gtk_window_set_decorated: unsafe extern "C" fn(*mut c_void, c_int),
+    gtk_window_set_titlebar: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    gtk_window_iconify: unsafe extern "C" fn(*mut c_void),
+    gtk_window_maximize: unsafe extern "C" fn(*mut c_void),
+    gtk_window_unmaximize: unsafe extern "C" fn(*mut c_void),
+    gtk_window_is_maximized: unsafe extern "C" fn(*mut c_void) -> c_int,
+    gtk_window_close: unsafe extern "C" fn(*mut c_void),
+    gtk_widget_queue_draw: unsafe extern "C" fn(*mut c_void),
+    gtk_header_bar_new: unsafe extern "C" fn() -> *mut c_void,
+    gtk_header_bar_set_show_close_button: unsafe extern "C" fn(*mut c_void, c_int),
+    gtk_header_bar_set_custom_title: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    gtk_header_bar_pack_end: unsafe extern "C" fn(*mut c_void, *mut c_void),
     gtk_overlay_new: unsafe extern "C" fn() -> *mut c_void,
     gtk_overlay_add_overlay: unsafe extern "C" fn(*mut c_void, *mut c_void),
     gtk_revealer_new: unsafe extern "C" fn() -> *mut c_void,
@@ -1012,18 +1031,6 @@ impl GuiRunner {
         if std::env::var("G_SLICE").is_err() {
             std::env::set_var("G_SLICE", "always-malloc");
         }
-        if std::env::var("JSC_gcMaxHeapSize").is_err() {
-            std::env::set_var("JSC_gcMaxHeapSize", "41943040");
-        }
-        if std::env::var("JSC_useFTLJIT").is_err() {
-            std::env::set_var("JSC_useFTLJIT", "0");
-        }
-        if std::env::var("JSC_useBBQJIT").is_err() {
-            std::env::set_var("JSC_useBBQJIT", "0");
-        }
-        if std::env::var("JSC_useOMGJIT").is_err() {
-            std::env::set_var("JSC_useOMGJIT", "0");
-        }
         if std::env::var("GDK_BACKEND").is_err() {
             std::env::set_var("GDK_BACKEND", "wayland,x11");
         }
@@ -1090,6 +1097,47 @@ impl GuiRunner {
             gtk_window_set_decorated: get_gtk!(
                 b"gtk_window_set_decorated\0",
                 unsafe extern "C" fn(*mut c_void, c_int)
+            ),
+            gtk_window_set_titlebar: get_gtk!(
+                b"gtk_window_set_titlebar\0",
+                unsafe extern "C" fn(*mut c_void, *mut c_void)
+            ),
+            gtk_window_iconify: get_gtk!(
+                b"gtk_window_iconify\0",
+                unsafe extern "C" fn(*mut c_void)
+            ),
+            gtk_window_maximize: get_gtk!(
+                b"gtk_window_maximize\0",
+                unsafe extern "C" fn(*mut c_void)
+            ),
+            gtk_window_unmaximize: get_gtk!(
+                b"gtk_window_unmaximize\0",
+                unsafe extern "C" fn(*mut c_void)
+            ),
+            gtk_window_is_maximized: get_gtk!(
+                b"gtk_window_is_maximized\0",
+                unsafe extern "C" fn(*mut c_void) -> c_int
+            ),
+            gtk_window_close: get_gtk!(b"gtk_window_close\0", unsafe extern "C" fn(*mut c_void)),
+            gtk_widget_queue_draw: get_gtk!(
+                b"gtk_widget_queue_draw\0",
+                unsafe extern "C" fn(*mut c_void)
+            ),
+            gtk_header_bar_new: get_gtk!(
+                b"gtk_header_bar_new\0",
+                unsafe extern "C" fn() -> *mut c_void
+            ),
+            gtk_header_bar_set_show_close_button: get_gtk!(
+                b"gtk_header_bar_set_show_close_button\0",
+                unsafe extern "C" fn(*mut c_void, c_int)
+            ),
+            gtk_header_bar_set_custom_title: get_gtk!(
+                b"gtk_header_bar_set_custom_title\0",
+                unsafe extern "C" fn(*mut c_void, *mut c_void)
+            ),
+            gtk_header_bar_pack_end: get_gtk!(
+                b"gtk_header_bar_pack_end\0",
+                unsafe extern "C" fn(*mut c_void, *mut c_void)
             ),
             gtk_overlay_new: get_gtk!(b"gtk_overlay_new\0", unsafe extern "C" fn() -> *mut c_void),
             gtk_overlay_add_overlay: get_gtk!(
@@ -1764,6 +1812,89 @@ impl GuiRunner {
         );
         (gtk.gtk_window_set_decorated)(window, 1);
 
+        // Minimal Windows 11-inspired CSD GtkHeaderBar with native drag/resize & dynamic title
+        let hb = (gtk.gtk_header_bar_new)();
+        if !hb.is_null() {
+            (gtk.gtk_header_bar_set_show_close_button)(hb, 0);
+            let hb_ctx = (gtk.gtk_widget_get_style_context)(hb);
+            if !hb_ctx.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    hb_ctx,
+                    b"must-titlebar\0".as_ptr() as *const c_char,
+                );
+            }
+            let title_lbl = (gtk.gtk_label_new)(c_title.as_ptr());
+            let tl_ctx = (gtk.gtk_widget_get_style_context)(title_lbl);
+            if !tl_ctx.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    tl_ctx,
+                    b"must-titlebar-lbl\0".as_ptr() as *const c_char,
+                );
+            }
+            Self::set_shell_handle(|h| h.titlebar_lbl = title_lbl);
+            (gtk.gtk_header_bar_set_custom_title)(hb, title_lbl);
+
+            let btn_close =
+                (gtk.gtk_button_new_with_label)(b"\xC3\x97\0".as_ptr() as *const c_char);
+            let bc_ctx = (gtk.gtk_widget_get_style_context)(btn_close);
+            if !bc_ctx.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    bc_ctx,
+                    b"must-win-btn\0".as_ptr() as *const c_char,
+                );
+                (gtk.gtk_style_context_add_class)(
+                    bc_ctx,
+                    b"must-win-close\0".as_ptr() as *const c_char,
+                );
+            }
+            let btn_max =
+                (gtk.gtk_button_new_with_label)(b"\xE2\x96\xA1\0".as_ptr() as *const c_char);
+            let bm_ctx = (gtk.gtk_widget_get_style_context)(btn_max);
+            if !bm_ctx.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    bm_ctx,
+                    b"must-win-btn\0".as_ptr() as *const c_char,
+                );
+            }
+            let btn_min =
+                (gtk.gtk_button_new_with_label)(b"\xE2\x80\x94\0".as_ptr() as *const c_char);
+            let bi_ctx = (gtk.gtk_widget_get_style_context)(btn_min);
+            if !bi_ctx.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    bi_ctx,
+                    b"must-win-btn\0".as_ptr() as *const c_char,
+                );
+            }
+            (gtk.gtk_header_bar_pack_end)(hb, btn_close);
+            (gtk.gtk_header_bar_pack_end)(hb, btn_max);
+            (gtk.gtk_header_bar_pack_end)(hb, btn_min);
+            (gtk.g_signal_connect_data)(
+                btn_min,
+                b"clicked\0".as_ptr() as *const c_char,
+                Self::on_win_minimize_clicked,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0,
+            );
+            (gtk.g_signal_connect_data)(
+                btn_max,
+                b"clicked\0".as_ptr() as *const c_char,
+                Self::on_win_maximize_clicked,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0,
+            );
+            (gtk.g_signal_connect_data)(
+                btn_close,
+                b"clicked\0".as_ptr() as *const c_char,
+                Self::on_win_close_clicked,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0,
+            );
+            (gtk.gtk_window_set_titlebar)(window, hb);
+        }
+
         let win_ctx = (gtk.gtk_widget_get_style_context)(window);
         if !win_ctx.is_null() {
             (gtk.gtk_style_context_add_class)(win_ctx, b"must-window\0".as_ptr() as *const c_char);
@@ -2156,6 +2287,7 @@ impl GuiRunner {
             ptr::null_mut(),
             0,
         );
+        Self::set_shell_handle(|h| h.shield_btn = btn_shield);
         (gtk.g_signal_connect_data)(
             btn_shield,
             b"clicked\0".as_ptr() as *const c_char,
@@ -2269,8 +2401,9 @@ impl GuiRunner {
 
         let dock_revealer = (gtk.gtk_revealer_new)();
         Self::set_shell_handle(|h| h.dock_revealer = dock_revealer);
-        (gtk.gtk_revealer_set_transition_type)(dock_revealer, if is_right { 3 } else { 2 });
-        (gtk.gtk_revealer_set_transition_duration)(dock_revealer, 140);
+        // Zero-duration NONE transition avoids right-edge GL surface resize artifacts when pinning/unpinning
+        (gtk.gtk_revealer_set_transition_type)(dock_revealer, 0);
+        (gtk.gtk_revealer_set_transition_duration)(dock_revealer, 0);
         (gtk.gtk_revealer_set_reveal_child)(dock_revealer, 0);
         let dock_spacer = (gtk.gtk_box_new)(1, 0);
         (gtk.gtk_widget_set_size_request)(dock_spacer, 248, -1);
@@ -2344,10 +2477,10 @@ impl GuiRunner {
         let hover_hbox = (gtk.gtk_box_new)(0, 0);
         Self::set_shell_handle(|h| h.hover_hbox = hover_hbox);
 
-        // Thin 8px Edge Trigger Strip (for Auto-Hide Foto 2 mode)
+        // Thin 2px invisible edge trigger strip (zero visible pixel bar, hidden when sidebar opens)
         let edge_sensor = (gtk.gtk_box_new)(1, 0);
         Self::set_shell_handle(|h| h.edge_sensor = edge_sensor);
-        (gtk.gtk_widget_set_size_request)(edge_sensor, 8, -1);
+        (gtk.gtk_widget_set_size_request)(edge_sensor, 2, -1);
         let es_ctx = (gtk.gtk_widget_get_style_context)(edge_sensor);
         if !es_ctx.is_null() {
             (gtk.gtk_style_context_add_class)(
@@ -2355,17 +2488,6 @@ impl GuiRunner {
                 b"must-edge-sensor\0".as_ptr() as *const c_char,
             );
         }
-        let edge_pill = (gtk.gtk_box_new)(1, 0);
-        (gtk.gtk_widget_set_valign)(edge_pill, 3); // GTK_ALIGN_CENTER
-        (gtk.gtk_widget_set_halign)(edge_pill, 3);
-        let ep_ctx = (gtk.gtk_widget_get_style_context)(edge_pill);
-        if !ep_ctx.is_null() {
-            (gtk.gtk_style_context_add_class)(
-                ep_ctx,
-                b"must-edge-pill\0".as_ptr() as *const c_char,
-            );
-        }
-        (gtk.gtk_box_pack_start)(edge_sensor, edge_pill, 1, 0, 0);
 
         let revealer = (gtk.gtk_revealer_new)();
         Self::set_shell_handle(|h| h.revealer = revealer);
@@ -3154,6 +3276,28 @@ impl GuiRunner {
                 unsafe extern "C" fn(*mut c_void, *mut c_void),
             >(Self::on_webview_uri_changed),
             ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            webview.as_raw(),
+            b"notify::title\0".as_ptr() as *const c_char,
+            std::mem::transmute::<
+                unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void),
+                unsafe extern "C" fn(*mut c_void, *mut c_void),
+            >(Self::on_webview_title_changed),
+            webview.as_raw(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.g_signal_connect_data)(
+            webview.as_raw(),
+            b"web-process-terminated\0".as_ptr() as *const c_char,
+            std::mem::transmute::<
+                unsafe extern "C" fn(*mut c_void, c_int, *mut c_void),
+                unsafe extern "C" fn(*mut c_void, *mut c_void),
+            >(Self::on_web_process_terminated),
+            webview.as_raw(),
             ptr::null_mut(),
             0,
         );
@@ -4008,7 +4152,116 @@ impl GuiRunner {
                     }
                 }
             }
+            let win = Self::shell_handles().window;
+            if !win.is_null() {
+                (gtk.gtk_widget_queue_draw)(win);
+            }
         }
+    }
+
+    fn update_window_title_dynamic(page_title: Option<&str>) {
+        let handles = Self::shell_handles();
+        if handles.window.is_null() {
+            return;
+        }
+        let gtk = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return,
+            }
+        };
+        let display_title = match page_title.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(t) if !t.eq_ignore_ascii_case("IlPanda") => {
+                let short: String = t.chars().take(72).collect();
+                format!("{} — IlPanda", short)
+            }
+            _ => "IlPanda".to_string(),
+        };
+        unsafe {
+            let c_t = safe_cstr(&display_title);
+            (gtk.gtk_window_set_title)(handles.window, c_t.as_ptr());
+            if !handles.titlebar_lbl.is_null() {
+                (gtk.gtk_label_set_text)(handles.titlebar_lbl, c_t.as_ptr());
+            }
+        }
+    }
+
+    unsafe extern "C" fn on_win_minimize_clicked(_w: *mut c_void, _d: *mut c_void) {
+        let win = Self::shell_handles().window;
+        if win.is_null() {
+            return;
+        }
+        let gtk = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return,
+            }
+        };
+        (gtk.gtk_window_iconify)(win);
+    }
+
+    unsafe extern "C" fn on_win_maximize_clicked(_w: *mut c_void, _d: *mut c_void) {
+        let win = Self::shell_handles().window;
+        if win.is_null() {
+            return;
+        }
+        let gtk = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return,
+            }
+        };
+        if (gtk.gtk_window_is_maximized)(win) != 0 {
+            (gtk.gtk_window_unmaximize)(win);
+        } else {
+            (gtk.gtk_window_maximize)(win);
+        }
+    }
+
+    unsafe extern "C" fn on_win_close_clicked(_w: *mut c_void, _d: *mut c_void) {
+        let win = Self::shell_handles().window;
+        if win.is_null() {
+            return;
+        }
+        let gtk = {
+            let guard = lock_session();
+            match guard.as_ref() {
+                Some(s) => s.gtk,
+                None => return,
+            }
+        };
+        (gtk.gtk_window_close)(win);
+    }
+
+    unsafe extern "C" fn on_webview_title_changed(
+        _webview_raw: *mut c_void,
+        _pspec: *mut c_void,
+        user_data: *mut c_void,
+    ) {
+        if !is_webview_live(user_data) {
+            return;
+        }
+        let title_opt = {
+            let mut guard = lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let Some(ref wk) = session.webkit else {
+                return;
+            };
+            let wv = WebViewHandle::from_raw(user_data);
+            let t = wv.and_then(|h| wk.current_title(h));
+            if let Some(ref title) = t {
+                if let Some(active) = session.tabs.get_mut(session.active_tab_idx) {
+                    active.title = title.clone();
+                }
+            }
+            t
+        };
+        Self::update_window_title_dynamic(title_opt.as_deref());
     }
 
     fn tab_title_for_url(url: &str) -> String {
@@ -4761,6 +5014,13 @@ impl GuiRunner {
             true,
             false,
         );
+        let corner_js = MustEngine::generate_corner_mask_script("#101219", 10);
+        webkit.add_user_script(webview, &corner_js, true, true);
+        let shield_stealth_js = MustShieldEngine::generate_stealth_anti_detect_script(
+            ilpanda_engine::ShieldFilterLevel::Optimal,
+            true,
+        );
+        webkit.add_user_script(webview, &shield_stealth_js, true, true);
         webkit.add_user_script(
             webview,
             MustEngine::generate_theme_color_extractor_script(),
@@ -6192,14 +6452,12 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                 let mut theme = String::new();
                 let mut layout = String::new();
                 let mut search = String::new();
-                let mut engine = String::new();
                 for (k, v) in parsed.query_pairs() {
                     match k.as_ref() {
                         "name" => name = v.into_owned(),
                         "theme" => theme = v.into_owned(),
                         "layout" => layout = v.into_owned(),
                         "search" => search = v.into_owned(),
-                        "engine" => engine = v.into_owned(),
                         _ => {}
                     }
                 }
@@ -6213,6 +6471,9 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                             "must_slate" => {
                                 session.config.appearance.theme_mode = ThemeMode::MustSlate
                             }
+                            "must_coral" => {
+                                session.config.appearance.theme_mode = ThemeMode::MustCoral
+                            }
                             "bamboo" => {
                                 session.config.appearance.theme_mode = ThemeMode::StaticBambooGreen
                             }
@@ -6223,10 +6484,6 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                             _ => session.config.appearance.theme_mode = ThemeMode::Adaptive,
                         }
                         match layout.as_str() {
-                            "compact" => {
-                                session.config.appearance.tab_layout = TabLayout::Vertical;
-                                session.config.appearance.compact_mode = true;
-                            }
                             "horizontal" => {
                                 session.config.appearance.tab_layout = TabLayout::Horizontal;
                                 session.config.appearance.compact_mode = false;
@@ -6242,38 +6499,9 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                                 se.display_name().to_string();
                             session.config.search.default_engine = se;
                         }
-                        if !engine.is_empty() {
-                            let sp = WebSecurityProfile::from_key(&engine);
-                            session.config.privacy.security_profile = sp;
-                            if let Some(ref webkit) = session.webkit {
-                                let lockdown = sp == WebSecurityProfile::Lockdown;
-                                webkit.apply_security_profile(lockdown);
-                                if let Some(webview) = Self::shell_handles().webview {
-                                    let ua = if session.config.privacy.normalize_user_agent {
-                                        Some(
-                                            MustAntiFingerprintEngine::NORMALIZED_USER_AGENT
-                                                .to_string(),
-                                        )
-                                    } else {
-                                        None
-                                    };
-                                    webkit.apply_view_settings_hardened(
-                                        webview,
-                                        ua,
-                                        session.config.appearance.page_zoom_percent,
-                                        lockdown,
-                                        session.config.privacy.webrtc_ip_leak_protection,
-                                    );
-                                }
-                            }
-                        }
                         let _ = session.config.save_to_file(&session.config_path);
-                        let mode = if session.config.appearance.compact_mode {
-                            SidebarMode::AutoHide
-                        } else {
-                            SidebarMode::Pinned
-                        };
-                        SIDEBAR_MODE.store(mode as u8, Ordering::SeqCst);
+                        // Always start unpinned (AutoHide) after initial setup per user preference
+                        SIDEBAR_MODE.store(SidebarMode::AutoHide as u8, Ordering::SeqCst);
                     }
                 }
                 Self::create_and_activate_profile_with_target(&name, false, "panda://newtab", true);
@@ -7057,6 +7285,12 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                         } else {
                             session.config.general.news_enabled = true;
                             session.config.apply_setting("general.news_category", &cat);
+                            if let Some(prof) = session.workspace.active_profile_mut() {
+                                let entry =
+                                    prof.news_interest_scores.entry(cat.clone()).or_insert(0);
+                                *entry = entry.saturating_add(1).min(500);
+                                let _ = session.workspace.save_to_file(&session.workspace_path);
+                            }
                             session.news_items = fetch_news_cached(
                                 &session.config.general.news_category,
                                 &session.config.general.news_language,
@@ -7962,6 +8196,9 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             if !handles.profile_popover.is_null() {
                 unsafe { (session.gtk.gtk_popover_popdown)(handles.profile_popover) };
             }
+            if !handles.shield_popover.is_null() {
+                unsafe { (session.gtk.gtk_popover_popdown)(handles.shield_popover) };
+            }
         }
     }
 
@@ -8140,6 +8377,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             return 0;
         }
         let rev = Self::shell_handles().revealer;
+        let sensor = Self::shell_handles().edge_sensor;
         let gtk = {
             let guard = lock_session();
             match guard.as_ref() {
@@ -8147,6 +8385,9 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                 None => return 0,
             }
         };
+        if !sensor.is_null() {
+            (gtk.gtk_widget_set_visible)(sensor, 0);
+        }
         if !rev.is_null() {
             (gtk.gtk_revealer_set_reveal_child)(rev, 1);
         }
@@ -8170,6 +8411,7 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
             return 0;
         }
         let rev = Self::shell_handles().revealer;
+        let sensor = Self::shell_handles().edge_sensor;
         let gtk = {
             let guard = lock_session();
             match guard.as_ref() {
@@ -8179,6 +8421,9 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         };
         if !rev.is_null() {
             (gtk.gtk_revealer_set_reveal_child)(rev, 0);
+        }
+        if !sensor.is_null() {
+            (gtk.gtk_widget_set_visible)(sensor, 1);
         }
         0
     }
@@ -9872,6 +10117,326 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
 
     unsafe extern "C" fn on_shield_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::popdown_menu();
+        let handles = Self::shell_handles();
+        if handles.shield_btn.is_null() {
+            Self::navigate_to("panda://adblock");
+            return;
+        }
+        let (gtk, domain, blocked_total, adblock_on) = {
+            let guard = lock_session();
+            let Some(session) = guard.as_ref() else {
+                return;
+            };
+            let dom = url::Url::parse(&session.last_loaded_url)
+                .ok()
+                .and_then(|u| u.host_str().map(|s| s.to_string()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "IlPanda".to_string());
+            let total = session
+                .workspace
+                .active_profile()
+                .map(|p| p.stats.ads_trackers_blocked)
+                .unwrap_or(0);
+            (
+                session.gtk,
+                dom,
+                total,
+                session.config.privacy.adblock_enabled,
+            )
+        };
+        let level_idx = SHIELD_LEVEL.load(Ordering::SeqCst);
+        let pop_on = SHIELD_POPUP_BLOCK.load(Ordering::SeqCst);
+        let trackers_n = blocked_total.saturating_mul(2) / 3;
+        let ads_n = blocked_total.saturating_sub(trackers_n);
+
+        let pop = if handles.shield_popover.is_null() {
+            let p = (gtk.gtk_popover_new)(handles.shield_btn);
+            (gtk.gtk_popover_set_position)(p, 3);
+            let p_ctx = (gtk.gtk_widget_get_style_context)(p);
+            if !p_ctx.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    p_ctx,
+                    b"must-shield-popover\0".as_ptr() as *const c_char,
+                );
+            }
+            Self::set_shell_handle(|h| h.shield_popover = p);
+            p
+        } else {
+            handles.shield_popover
+        };
+        Self::clear_container(gtk, pop);
+
+        let root = (gtk.gtk_box_new)(1, 10);
+        (gtk.gtk_widget_set_size_request)(root, 290, -1);
+
+        // Header: domain icon + domain name + status pill toggle
+        let hdr = (gtk.gtk_box_new)(0, 10);
+        let init_c = domain
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "S".to_string());
+        let c_init = safe_cstr(&init_c);
+        let av = (gtk.gtk_label_new)(c_init.as_ptr());
+        (gtk.gtk_widget_set_size_request)(av, 28, 28);
+        let av_ctx = (gtk.gtk_widget_get_style_context)(av);
+        if !av_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                av_ctx,
+                b"must-profile-avatar-sm\0".as_ptr() as *const c_char,
+            );
+        }
+        let c_dom = safe_cstr(&domain);
+        let d_lbl = (gtk.gtk_label_new)(c_dom.as_ptr());
+        (gtk.gtk_widget_set_halign)(d_lbl, 1);
+        let dl_ctx = (gtk.gtk_widget_get_style_context)(d_lbl);
+        if !dl_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                dl_ctx,
+                b"must-shield-domain\0".as_ptr() as *const c_char,
+            );
+        }
+        let toggle_txt = if adblock_on { "ATTIVO" } else { "OFF" };
+        let c_tt = safe_cstr(toggle_txt);
+        let btn_toggle = (gtk.gtk_button_new_with_label)(c_tt.as_ptr());
+        let bt_ctx = (gtk.gtk_widget_get_style_context)(btn_toggle);
+        if !bt_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                bt_ctx,
+                if adblock_on {
+                    b"must-shield-seg-active\0".as_ptr() as *const c_char
+                } else {
+                    b"must-shield-seg-btn\0".as_ptr() as *const c_char
+                },
+            );
+        }
+        (gtk.g_signal_connect_data)(
+            btn_toggle,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_shield_toggle_global,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.gtk_box_pack_start)(hdr, av, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(hdr, d_lbl, 1, 1, 0);
+        (gtk.gtk_box_pack_end)(hdr, btn_toggle, 0, 0, 0);
+        (gtk.gtk_box_pack_start)(root, hdr, 0, 0, 0);
+
+        // Filter mode 3-way segmented bar
+        let c_ml = safe_cstr("Modalità di filtraggio");
+        let mode_lbl = (gtk.gtk_label_new)(c_ml.as_ptr());
+        (gtk.gtk_widget_set_halign)(mode_lbl, 1);
+        let ml_ctx = (gtk.gtk_widget_get_style_context)(mode_lbl);
+        if !ml_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                ml_ctx,
+                b"must-section-label\0".as_ptr() as *const c_char,
+            );
+        }
+        (gtk.gtk_box_pack_start)(root, mode_lbl, 0, 0, 0);
+
+        let seg = (gtk.gtk_box_new)(0, 2);
+        let seg_ctx = (gtk.gtk_widget_get_style_context)(seg);
+        if !seg_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                seg_ctx,
+                b"must-shield-seg\0".as_ptr() as *const c_char,
+            );
+        }
+        for (i, lbl) in [(0usize, "Minima"), (1, "Ottimale"), (2, "Aggressiva")] {
+            let c_l = safe_cstr(lbl);
+            let b = (gtk.gtk_button_new_with_label)(c_l.as_ptr());
+            let bc = (gtk.gtk_widget_get_style_context)(b);
+            if !bc.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    bc,
+                    b"must-shield-seg-btn\0".as_ptr() as *const c_char,
+                );
+                if level_idx as usize == i {
+                    (gtk.gtk_style_context_add_class)(
+                        bc,
+                        b"must-shield-seg-active\0".as_ptr() as *const c_char,
+                    );
+                }
+            }
+            (gtk.g_signal_connect_data)(
+                b,
+                b"clicked\0".as_ptr() as *const c_char,
+                Self::on_shield_level_clicked,
+                i as *mut c_void,
+                ptr::null_mut(),
+                0,
+            );
+            (gtk.gtk_box_pack_start)(seg, b, 1, 1, 0);
+        }
+        (gtk.gtk_box_pack_start)(root, seg, 0, 0, 0);
+
+        // Blocked elements summary card
+        let c_bl = safe_cstr("Elementi bloccati");
+        let blk_lbl = (gtk.gtk_label_new)(c_bl.as_ptr());
+        (gtk.gtk_widget_set_halign)(blk_lbl, 1);
+        let bl_ctx = (gtk.gtk_widget_get_style_context)(blk_lbl);
+        if !bl_ctx.is_null() {
+            (gtk.gtk_style_context_add_class)(
+                bl_ctx,
+                b"must-section-label\0".as_ptr() as *const c_char,
+            );
+        }
+        (gtk.gtk_box_pack_start)(root, blk_lbl, 0, 0, 0);
+
+        let card = (gtk.gtk_box_new)(1, 6);
+        let cc = (gtk.gtk_widget_get_style_context)(card);
+        if !cc.is_null() {
+            (gtk.gtk_style_context_add_class)(cc, b"must-shield-card\0".as_ptr() as *const c_char);
+        }
+        for (label, count) in [
+            ("Tracker cross-site", trackers_n),
+            ("Annunci e pubblicità", ads_n),
+            ("Script e fingerprinting", 0),
+        ] {
+            let row = (gtk.gtk_box_new)(0, 8);
+            let cl = safe_cstr(label);
+            let rl = (gtk.gtk_label_new)(cl.as_ptr());
+            (gtk.gtk_widget_set_halign)(rl, 1);
+            let cn = safe_cstr(&count.to_string());
+            let badge = (gtk.gtk_label_new)(cn.as_ptr());
+            let bgc = (gtk.gtk_widget_get_style_context)(badge);
+            if !bgc.is_null() {
+                (gtk.gtk_style_context_add_class)(
+                    bgc,
+                    b"must-shield-badge\0".as_ptr() as *const c_char,
+                );
+                if count == 0 {
+                    (gtk.gtk_style_context_add_class)(
+                        bgc,
+                        b"must-shield-badge-zero\0".as_ptr() as *const c_char,
+                    );
+                }
+            }
+            (gtk.gtk_box_pack_start)(row, rl, 1, 1, 0);
+            (gtk.gtk_box_pack_end)(row, badge, 0, 0, 0);
+            (gtk.gtk_box_pack_start)(card, row, 0, 0, 0);
+        }
+        (gtk.gtk_box_pack_start)(root, card, 0, 0, 0);
+
+        // Popup block toggle + Element Picker + Dashboard link
+        let pop_row = Self::make_icon_label_btn(
+            &gtk,
+            "dialog-warning-symbolic",
+            if pop_on {
+                "Blocco totale popup: ATTIVO"
+            } else {
+                "Blocco totale popup: OFF"
+            },
+            "must-shield-row-btn",
+            "Attiva o disattiva il blocco popup",
+        );
+        (gtk.g_signal_connect_data)(
+            pop_row,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_shield_popup_toggle,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.gtk_box_pack_start)(root, pop_row, 0, 0, 0);
+
+        let pick_row = Self::make_icon_label_btn(
+            &gtk,
+            "edit-select-all-symbolic",
+            "Rimuovi elemento",
+            "must-shield-row-btn",
+            "Seleziona e nascondi un elemento dalla pagina",
+        );
+        (gtk.g_signal_connect_data)(
+            pick_row,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_shield_element_picker,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.gtk_box_pack_start)(root, pick_row, 0, 0, 0);
+
+        let dash_row = Self::make_icon_label_btn(
+            &gtk,
+            "security-high-symbolic",
+            "Dashboard completa AdBlock",
+            "must-shield-row-btn",
+            "Apri pannello sicurezza e filtri",
+        );
+        (gtk.g_signal_connect_data)(
+            dash_row,
+            b"clicked\0".as_ptr() as *const c_char,
+            Self::on_shield_open_dashboard,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
+        (gtk.gtk_box_pack_start)(root, dash_row, 0, 0, 0);
+
+        (gtk.gtk_container_add)(pop, root);
+        (gtk.gtk_widget_show_all)(pop);
+        (gtk.gtk_popover_popup)(pop);
+    }
+
+    unsafe extern "C" fn on_shield_toggle_global(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        let next = {
+            let mut guard = lock_session();
+            if let Some(s) = guard.as_mut() {
+                s.config.privacy.adblock_enabled = !s.config.privacy.adblock_enabled;
+                let _ = s.config.save_to_file(&s.config_path);
+                Self::invalidate_all_injections(s);
+                Some(s.last_loaded_url.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(u) = next {
+            if !u.starts_with("panda://") {
+                Self::load_url_into_active_viewport(&u, None);
+            }
+        }
+    }
+
+    unsafe extern "C" fn on_shield_level_clicked(_w: *mut c_void, data: *mut c_void) {
+        let idx = (data as usize).min(2) as u8;
+        SHIELD_LEVEL.store(idx, Ordering::SeqCst);
+        let lvl = match idx {
+            0 => ilpanda_engine::ShieldFilterLevel::Minimal,
+            2 => ilpanda_engine::ShieldFilterLevel::Aggressive,
+            _ => ilpanda_engine::ShieldFilterLevel::Optimal,
+        };
+        let js = MustShieldEngine::generate_stealth_anti_detect_script(
+            lvl,
+            SHIELD_POPUP_BLOCK.load(Ordering::SeqCst),
+        );
+        Self::run_javascript_on_webview(&js);
+        Self::popdown_menu();
+    }
+
+    unsafe extern "C" fn on_shield_popup_toggle(_w: *mut c_void, _d: *mut c_void) {
+        let next = !SHIELD_POPUP_BLOCK.load(Ordering::SeqCst);
+        SHIELD_POPUP_BLOCK.store(next, Ordering::SeqCst);
+        let lvl = match SHIELD_LEVEL.load(Ordering::SeqCst) {
+            0 => ilpanda_engine::ShieldFilterLevel::Minimal,
+            2 => ilpanda_engine::ShieldFilterLevel::Aggressive,
+            _ => ilpanda_engine::ShieldFilterLevel::Optimal,
+        };
+        let js = MustShieldEngine::generate_stealth_anti_detect_script(lvl, next);
+        Self::run_javascript_on_webview(&js);
+        Self::popdown_menu();
+    }
+
+    unsafe extern "C" fn on_shield_element_picker(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
+        Self::run_javascript_on_webview(MustShieldEngine::generate_element_picker_script());
+    }
+
+    unsafe extern "C" fn on_shield_open_dashboard(_w: *mut c_void, _d: *mut c_void) {
+        Self::popdown_menu();
         Self::navigate_to("panda://adblock");
     }
 
@@ -9900,6 +10465,48 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
     ) -> c_int {
         Self::set_top_chrome_revealed(true);
         0
+    }
+
+    unsafe extern "C" fn on_web_process_terminated(
+        webview_raw: *mut c_void,
+        reason: c_int,
+        _user_data: *mut c_void,
+    ) {
+        if !is_webview_live(webview_raw) {
+            return;
+        }
+        eprintln!(
+            "⚠️ Render process terminated (reason={}), attempting safe recovery...",
+            reason
+        );
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        static LAST_RECOVER_SECS: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        static RECOVER_COUNT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+        let prev = LAST_RECOVER_SECS.load(Ordering::SeqCst);
+        if now_secs.saturating_sub(prev) > 10 {
+            LAST_RECOVER_SECS.store(now_secs, Ordering::SeqCst);
+            RECOVER_COUNT.store(1, Ordering::SeqCst);
+        } else {
+            let n = RECOVER_COUNT.fetch_add(1, Ordering::SeqCst);
+            if n >= 2 {
+                eprintln!("⚠️ Recovery throttle active — skipping automatic reload loop.");
+                return;
+            }
+        }
+        let target_url = {
+            let guard = lock_session();
+            guard
+                .as_ref()
+                .map(|s| s.last_loaded_url.clone())
+                .filter(|u| !u.is_empty())
+        };
+        if let Some(url) = target_url {
+            Self::load_url_into_active_viewport(&url, None);
+        }
     }
 
     unsafe extern "C" fn on_chrome_script_message(

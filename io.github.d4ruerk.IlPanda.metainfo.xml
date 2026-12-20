@@ -10,7 +10,7 @@
       IlPanda is an original web browser engineered in Rust on the Must architecture by d4ruerk, featuring per-site schemeful container isolation (Public Suffix List), adaptive workspace UI, and local zero-telemetry privacy protections.
     </p>
     <p>
-      Rendering status: IlPanda v1.1.7 uses WebKit2GTK as a transitory rendering backend on Linux (and a hardened local loopback bridge on Windows/macOS) while native Must rendering components are phased in via must-render-api and must-compat.
+      Rendering status: IlPanda v1.1.8 uses WebKit2GTK as a transitory rendering backend on Linux (and a hardened local loopback bridge on Windows/macOS) while native Must rendering components are phased in via must-render-api and must-compat.
     </p>
     <ul>
       <li>Must Architecture in Rust: Schemeful eTLD+1 site isolation (PSL ICANN + PRIVATE) and background tab suspension</li>
@@ -32,6 +32,11 @@
     <binary>ilpanda-mcp</binary>
   </provides>
   <releases>
+    <release version="1.1.8" date="2026-12-20">
+      <description>
+        <p>IlPanda v1.1.8: Fixed YouTube black-screen crash (removed overly tight 40MB JS heap cap, recalibrated MustMemoryGovernor budgets, added throttled web-process-terminated auto-recovery), added automatic OS language detection and 11-language UI/translation localization (it/en/es/fr/de/ru/ja/hi/ar/zh/pt, English fallback), redesigned horizontal Onboarding (original IlPanda color styles, clickable search engine pills, removed Compact/RAM guest/WebEngine selector, Later label, starts unpinned), eliminated sidebar left gap/grey strip/right-side pinning artifacts, compacted topbar with anti-flicker auto-hide, added minimal Windows 11-inspired CSD titlebar with dynamic page titles and lightweight rounded viewport corner masks, centered New Tab layout with toggleable dynamic top sites (max 4, visit_count>=2), on-device personalized news ranking, 28+ multi-category free HD wallpapers (w=2560), stealth anti-detect AdBlock with native per-site popover and interactive element picker, and updated GDPR/Italian/EU CRA legal disclosures.</p>
+      </description>
+    </release>
     <release version="1.1.7" date="2026-12-20">
       <description>
         <p>IlPanda v1.1.7: Added MustMemoryGovernor with tight ordered RAM budgets and low-fragmentation glibc allocator defaults (MALLOC_ARENA_MAX=2, MALLOC_MMAP_THRESHOLD_=131072), fixed sidebar opacity/contrast for full legibility, eliminated Settings/NewTab scroll lag by removing per-card backdrop-filter blur and fixed background attachments, redesigned Downloads screen, added native GTK Profile popover, overhauled multi-browser importer (multi-profile, Flatpak/Snap paths, WAL/SHM-safe SQLite copy, file import fallback), expanded offline translator packs to 10 languages with Unicode script detection, upgraded RSS news image quality with 15-item lazy infinite scrolling, and added OS-aware automatic updates (on by default) with optional notification toggle (off by default) in Settings Info.</p>

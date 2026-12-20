@@ -45,6 +45,7 @@ struct WebKitFnTable {
     web_view_go_forward: unsafe extern "C" fn(*mut c_void),
     web_view_reload: unsafe extern "C" fn(*mut c_void),
     web_view_get_uri: unsafe extern "C" fn(*mut c_void) -> *const c_char,
+    web_view_get_title: Option<unsafe extern "C" fn(*mut c_void) -> *const c_char>,
     web_view_set_zoom_level: unsafe extern "C" fn(*mut c_void, c_double),
     web_view_get_settings: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     web_view_get_user_content_manager: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
@@ -542,6 +543,10 @@ impl WebKitRuntime {
                 ),
                 web_view_get_uri: req_fn!(
                     c"webkit_web_view_get_uri",
+                    unsafe extern "C" fn(*mut c_void) -> *const c_char
+                ),
+                web_view_get_title: opt_fn!(
+                    c"webkit_web_view_get_title",
                     unsafe extern "C" fn(*mut c_void) -> *const c_char
                 ),
                 web_view_set_zoom_level: req_fn!(
@@ -1793,6 +1798,24 @@ impl WebKitRuntime {
                 None
             } else {
                 Some(CStr::from_ptr(p).to_string_lossy().to_string())
+            }
+        }
+    }
+
+    pub fn current_title(&self, view: WebViewHandle) -> Option<String> {
+        let f = self.fns.web_view_get_title?;
+        // SAFETY: `view.as_raw()` is a valid `WebKitWebView`; returned pointer is owned by WebKit until title changes.
+        unsafe {
+            let p = f(view.as_raw());
+            if p.is_null() {
+                None
+            } else {
+                let s = CStr::from_ptr(p).to_string_lossy().trim().to_string();
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(s)
+                }
             }
         }
     }
