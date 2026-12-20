@@ -1,6 +1,6 @@
 <div align="center">
   <img src="assets/icons/ilpanda-128x128.png" alt="IlPanda Logo" width="128" height="128" />
-  <h1>🐼 IlPanda Browser (v1.1.3)</h1>
+  <h1>IlPanda</h1>
   <p><strong>Browser web originale in Rust sviluppato da <code>d4ruerk</code> sull'architettura <em>Must</em>, barra laterale adattiva, isolamento per sito schemeful (PSL), player video avanzato, supporto estensioni Chrome &amp; Firefox e sicurezza Zero-Trust.</strong></p>
 
   <p>
