@@ -19,9 +19,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.0</string>
+    <string>1.2.0</string>
     <key>CFBundleVersion</key>
-    <string>1.1.0</string>
+    <string>1.2.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>NSAppTransportSecurity</key>
@@ -42,13 +42,12 @@
             <string>IlPanda Internal Scheme</string>
             <key>CFBundleURLSchemes</key>
             <array>
-                <string>panda</string>
                 <string>http</string>
                 <string>https</string>
             </array>
         </dict>
     </array>
     <key>LSApplicationCategoryType</key>
-    <string>public.app-category.developer-tools</string>
+    <string>public.app-category.productivity</string>
 </dict>
 </plist>

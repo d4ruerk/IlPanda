@@ -774,73 +774,18 @@ impl LocalTranslatorManager {
         serde_json::to_string(&merged_packs).unwrap_or_else(|_| "{}".to_string())
     }
 
-    /// Translates a batch of visible text strings via the free MyMemory HTTPS API (system `curl`,
-    /// no API key, no shell interpolation) for full-page natural translation. Falls back cleanly
-    /// if offline or rate-limited so the caller can use the built-in local dictionary packs.
+    /// Zero-Cloud Privacy Policy (BUG-016): external third-party translation APIs are disabled
+    /// so private page contents never leave the device in cleartext. Callers automatically use
+    /// the built-in local offline translation packs.
     pub fn translate_batch_online(
         texts: &[String],
-        source_lang: &str,
-        target_lang: &str,
+        _source_lang: &str,
+        _target_lang: &str,
     ) -> Result<Vec<String>, String> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        let target = sanitize_lang_code(target_lang).unwrap_or("it").to_string();
-        let src = sanitize_lang_code(source_lang)
-            .unwrap_or("autodetect")
-            .to_string();
-        if src == target {
-            return Ok(texts.to_vec());
-        }
-        // Pack multiple text nodes into one request separated by a unique sentinel
-        let sep = "\n⟦IP⟧\n";
-        let joined = texts.join(sep);
-        let q_encoded: String = joined
-            .bytes()
-            .flat_map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    vec![b as char]
-                }
-                b' ' => vec!['+'],
-                _ => format!("%{:02X}", b).chars().collect(),
-            })
-            .collect();
-        let langpair = format!("{src}|{target}");
-        let url = format!(
-            "https://api.mymemory.translated.net/get?q={q_encoded}&langpair={langpair}&de=ilpanda@noreply.local"
-        );
-        let output = std::process::Command::new("curl")
-            .args([
-                "-fsSL",
-                "--proto",
-                "=https",
-                "--tlsv1.2",
-                "--max-time",
-                "8",
-                "-H",
-                "User-Agent: IlPanda/1.1.4",
-                &url,
-            ])
-            .output()
-            .map_err(|e| format!("curl unavailable: {e}"))?;
-        if !output.status.success() {
-            return Err(format!("HTTP error: {:?}", output.status.code()));
-        }
-        let val: serde_json::Value =
-            serde_json::from_slice(&output.stdout).map_err(|e| format!("invalid JSON: {e}"))?;
-        let translated = val
-            .get("responseData")
-            .and_then(|d| d.get("translatedText"))
-            .and_then(|t| t.as_str())
-            .ok_or_else(|| "missing translatedText".to_string())?;
-        let parts: Vec<String> = translated
-            .split("⟦IP⟧")
-            .map(|s| s.trim().to_string())
-            .collect();
-        if parts.len() != texts.len() {
-            return Err("segment count mismatch".to_string());
-        }
-        Ok(parts)
+        Err("Zero-Cloud policy active: external translation endpoints are disabled; using local offline engine.".to_string())
     }
 
     /// Builds a self-contained, URL-preserving DOM TreeWalker translator script.

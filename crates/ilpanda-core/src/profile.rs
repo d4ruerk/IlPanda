@@ -214,11 +214,17 @@ impl ProfileManager {
             } else {
                 let mut s = vec![0u8; 16];
                 try_generate_random_bytes(&mut s).map_err(|e| anyhow::anyhow!(e))?;
-                fs::write(&salt_file, &s)?;
-                #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&salt_file, fs::Permissions::from_mode(0o600));
+                    use std::io::Write;
+                    let mut opts = fs::OpenOptions::new();
+                    opts.write(true).create(true).truncate(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.mode(0o600);
+                    }
+                    let mut f = opts.open(&salt_file)?;
+                    f.write_all(&s)?;
                 }
                 s
             };
@@ -238,11 +244,17 @@ impl ProfileManager {
                 vblob.extend_from_slice(&salt);
                 vblob.extend_from_slice(&nonce);
                 vblob.extend_from_slice(&ct);
-                fs::write(&verifier_file, &vblob)?;
-                #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&verifier_file, fs::Permissions::from_mode(0o600));
+                    use std::io::Write;
+                    let mut opts = fs::OpenOptions::new();
+                    opts.write(true).create(true).truncate(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.mode(0o600);
+                    }
+                    let mut f = opts.open(&verifier_file)?;
+                    f.write_all(&vblob)?;
                 }
             }
             derived

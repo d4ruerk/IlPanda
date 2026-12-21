@@ -206,14 +206,19 @@ async fn main() -> anyhow::Result<()> {
         i += 1;
     }
 
-    // M-25: Validate --app= URL strictly (only http:// and https:// allowed)
+    // M-25 + BUG-103: Validate --app= URL strictly via url::Url::parse (case-insensitive http/https only)
     let webapp_mode = match app_url {
         Some(u) => {
             let trimmed = u.trim();
-            if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+            let parsed = url::Url::parse(trimmed)
+                .map_err(|_| anyhow::anyhow!("Invalid --app URL: malformed URL"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
                 anyhow::bail!("Invalid --app URL: only http:// and https:// schemes are allowed");
             }
-            Some((MustEngine::normalize_and_route_url(trimmed), app_name))
+            Some((
+                MustEngine::normalize_and_route_url(parsed.as_str()),
+                app_name,
+            ))
         }
         None => None,
     };

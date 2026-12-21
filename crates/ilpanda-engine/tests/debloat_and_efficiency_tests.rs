@@ -17,13 +17,13 @@ fn test_must_architecture_routing_and_isolation() {
     assert!(engine.is_policy_active(&MustPolicy::ZeroPageCache));
     assert!(engine.is_policy_active(&MustPolicy::BlockThirdPartyTrackers));
 
-    // Internal scheme routing
+    // Internal scheme routing (brand-free)
     assert_eq!(
-        MustEngine::normalize_and_route_url("chrome://settings"),
+        MustEngine::normalize_and_route_url("browser://settings"),
         "panda://settings"
     );
     assert_eq!(
-        MustEngine::normalize_and_route_url("brave://wallet"),
+        MustEngine::normalize_and_route_url("internal://wallet"),
         "panda://wallet"
     );
     assert_eq!(

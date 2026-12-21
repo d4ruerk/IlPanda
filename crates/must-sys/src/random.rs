@@ -36,7 +36,7 @@ pub fn fill_os_random(buf: &mut [u8]) -> Result<(), SysError> {
                 }
                 // Fallback to /dev/urandom only if getrandom syscall is ENOSYS (very old kernels)
                 if err.raw_os_error() == Some(libc::ENOSYS) {
-                    return read_dev_urandom(buf);
+                    return read_dev_urandom(&mut buf[offset..]);
                 }
                 return Err(SysError::with_code(
                     "getrandom",
@@ -71,7 +71,11 @@ pub fn fill_os_random(buf: &mut [u8]) -> Result<(), SysError> {
         if status == 0 {
             return Ok(());
         }
-        return read_dev_urandom(buf);
+        return Err(SysError::with_code(
+            "SecRandomCopyBytes",
+            status,
+            "macOS OS CSPRNG returned non-zero status",
+        ));
     }
 
     #[cfg(target_os = "windows")]

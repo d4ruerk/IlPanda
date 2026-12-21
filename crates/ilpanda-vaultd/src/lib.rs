@@ -227,10 +227,11 @@ fn unseal_vault_v2(passphrase: &str, blob: &[u8]) -> anyhow::Result<(Vec<u8>, Va
     let key = derive_vaultd_key(passphrase, &salt, iters);
     must_sys::vault::lock_memory_buffer(&key);
 
-    let mac_key = hmac_sha256_v(&key, b"vaultd-mac-v2");
+    let mut mac_key = hmac_sha256_v(&key, b"vaultd-mac-v2");
     let body = &blob[..blob.len() - 32];
     let tag = &blob[blob.len() - 32..];
     let expected = hmac_sha256_v(&mac_key, body);
+    mac_key.zeroize();
     let mut diff = 0u8;
     for (a, b) in tag.iter().zip(expected.iter()) {
         diff |= std::hint::black_box(*a ^ *b);
@@ -240,7 +241,7 @@ fn unseal_vault_v2(passphrase: &str, blob: &[u8]) -> anyhow::Result<(Vec<u8>, Va
     }
     let iv = &blob[24..40];
     let ct = &blob[40..blob.len() - 32];
-    let enc_key = hmac_sha256_v(&key, b"vaultd-enc-v2");
+    let mut enc_key = hmac_sha256_v(&key, b"vaultd-enc-v2");
     let mut pt = Vec::with_capacity(ct.len());
     for (idx, chunk) in ct.chunks(32).enumerate() {
         let mut h = Sha256::new();
@@ -252,6 +253,7 @@ fn unseal_vault_v2(passphrase: &str, blob: &[u8]) -> anyhow::Result<(Vec<u8>, Va
             pt.push(b ^ p);
         }
     }
+    enc_key.zeroize();
     Ok((pt, VaultSessionKey { key, salt, iters }))
 }
 
@@ -260,7 +262,10 @@ fn write_atomic_private(path: &Path, data: &[u8]) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
+    let mut rand_suf = [0u8; 8];
+    let _ = must_sys::random::fill_os_random(&mut rand_suf);
+    let suf_hex: String = rand_suf.iter().map(|b| format!("{:02x}", b)).collect();
+    let tmp_path = path.with_extension(format!("tmp.{}.{}", std::process::id(), suf_hex));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -665,7 +670,8 @@ impl VaultServer {
                 *failed_attempts.write().await = 0;
 
                 let mut lock = credentials.write().await;
-                let list = lock.entry(credential.domain.clone()).or_default();
+                let norm_domain = credential.domain.trim().to_ascii_lowercase();
+                let list = lock.entry(norm_domain).or_default();
                 list.retain(|c| c.username != credential.username);
                 list.push(credential);
 
@@ -695,13 +701,17 @@ impl VaultServer {
                 *failed_attempts.write().await = 0;
 
                 let lock = credentials.read().await;
-                let cred = lock.get(&domain).and_then(|list| {
-                    if let Some(ref u) = username {
-                        list.iter().find(|c| &c.username == u).cloned()
-                    } else {
-                        list.first().cloned()
-                    }
-                });
+                let norm_domain = domain.trim().to_ascii_lowercase();
+                let cred = lock
+                    .get(&norm_domain)
+                    .or_else(|| lock.get(&domain))
+                    .and_then(|list| {
+                        if let Some(ref u) = username {
+                            list.iter().find(|c| &c.username == u).cloned()
+                        } else {
+                            list.first().cloned()
+                        }
+                    });
                 VaultResponse::CredentialFound(cred)
             }
             VaultRequest::ListDomains { user_action_token } => {
@@ -737,14 +747,16 @@ impl VaultServer {
                 *failed_attempts.write().await = 0;
 
                 let mut lock = credentials.write().await;
+                let norm_domain = domain.trim().to_ascii_lowercase();
                 if let Some(ref u) = username {
-                    if let Some(list) = lock.get_mut(&domain) {
+                    if let Some(list) = lock.get_mut(&norm_domain) {
                         list.retain(|c| &c.username != u);
                         if list.is_empty() {
-                            lock.remove(&domain);
+                            lock.remove(&norm_domain);
                         }
                     }
                 } else {
+                    lock.remove(&norm_domain);
                     lock.remove(&domain);
                 }
                 match serde_json::to_vec(&*lock)
@@ -776,11 +788,11 @@ impl VaultServer {
         let mut lock = tokens.write().await;
         lock.retain(|_, instant| instant.elapsed() < Duration::from_secs(30));
 
+        // BUG-043: Scan all active tokens without early break to avoid timing side-channel
         let mut matched_key: Option<String> = None;
         for existing in lock.keys() {
             if Self::constant_time_compare(existing, token) {
                 matched_key = Some(existing.clone());
-                break;
             }
         }
 

@@ -85,10 +85,8 @@ fn safe_export_href(raw: &str) -> String {
         .filter(|c| !c.is_control() && !c.is_whitespace())
         .collect::<String>()
         .to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("panda://")
-    {
+    // BUG-142: Allow strictly http:// and https:// in exported bookmarks (never panda://action/)
+    if lower.starts_with("http://") || lower.starts_with("https://") {
         html_escape_strict(trimmed)
     } else {
         "#blocked-unsafe-scheme".to_string()
@@ -112,12 +110,17 @@ fn csv_escape_cell(input: &str) -> String {
 /// Only tightens permissions on newly created export directories, never mutating pre-existing
 /// shared parent directories like `~/Downloads` (M-13).
 pub fn export_profile_gdpr(data: &ExportableUserData, export_dir: &Path) -> anyhow::Result<()> {
-    let dir_existed = export_dir.exists();
-    fs::create_dir_all(export_dir)?;
+    // BUG-141: Create export_dir with 0o700 atomically via DirBuilderExt (no TOCTOU window)
     #[cfg(unix)]
-    if !dir_existed {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(export_dir, std::fs::Permissions::from_mode(0o700));
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut b = fs::DirBuilder::new();
+        b.recursive(true).mode(0o700);
+        b.create(export_dir)?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(export_dir)?;
     }
 
     // 1. Export JSON

@@ -356,6 +356,14 @@ impl MustExtensionManager {
             );
         }
 
+        // BUG-066: Check file size metadata before reading into RAM to prevent OOM DoS
+        let meta = fs::metadata(path)?;
+        if meta.len() > MAX_PACKAGE_BYTES as u64 {
+            anyhow::bail!(
+                "Extension package exceeds maximum allowed size ({} MB)",
+                MAX_PACKAGE_BYTES / (1024 * 1024)
+            );
+        }
         let raw_bytes = fs::read(path)?;
         if raw_bytes.len() > MAX_PACKAGE_BYTES {
             anyhow::bail!(
@@ -969,13 +977,23 @@ fn load_locale_messages(
 }
 
 fn resolve_msg_placeholder(input: &str, msgs: &HashMap<String, String>) -> String {
-    let mut out = input.to_string();
-    while let Some(start) = out.find("__MSG_") {
-        let rest = &out[start + 6..];
-        let Some(end_rel) = rest.find("__") else {
-            break;
+    // BUG-065: Cap iterations & advance cursor to prevent infinite-loop DoS on self-referential __MSG_ values
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    let mut steps = 0usize;
+    while cursor < input.len() && steps < 64 {
+        let slice = &input[cursor..];
+        let Some(rel_start) = slice.find("__MSG_") else {
+            out.push_str(slice);
+            return out;
         };
-        let key = &rest[..end_rel];
+        out.push_str(&slice[..rel_start]);
+        let after_prefix = &slice[rel_start + 6..];
+        let Some(end_rel) = after_prefix.find("__") else {
+            out.push_str(&slice[rel_start..]);
+            return out;
+        };
+        let key = &after_prefix[..end_rel];
         let replacement = msgs
             .get(key)
             .cloned()
@@ -985,7 +1003,12 @@ fn resolve_msg_placeholder(input: &str, msgs: &HashMap<String, String>) -> Strin
                     .map(|(_, v)| v.clone())
             })
             .unwrap_or_else(|| key.to_string());
-        out.replace_range(start..start + 6 + end_rel + 2, &replacement);
+        out.push_str(&replacement);
+        cursor += rel_start + 6 + end_rel + 2;
+        steps += 1;
+    }
+    if cursor < input.len() {
+        out.push_str(&input[cursor..]);
     }
     out
 }
@@ -1171,6 +1194,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 }
 
 fn is_version_ge(new_v: &str, old_v: &str) -> bool {
+    // BUG-073: Zero-pad shorter version vector so `1.2` == `1.2.0`
     let parse = |v: &str| -> Option<Vec<u64>> {
         v.trim()
             .trim_start_matches('v')
@@ -1181,7 +1205,12 @@ fn is_version_ge(new_v: &str, old_v: &str) -> bool {
             .collect()
     };
     match (parse(new_v), parse(old_v)) {
-        (Some(n), Some(o)) => n >= o,
+        (Some(mut n), Some(mut o)) => {
+            let max_len = n.len().max(o.len());
+            n.resize(max_len, 0);
+            o.resize(max_len, 0);
+            n >= o
+        }
         _ => false,
     }
 }
@@ -1381,8 +1410,10 @@ fn extract_zip_entries(data: &[u8]) -> anyhow::Result<HashMap<String, Vec<u8>>> 
             data[pos + 45],
         ]) as usize;
 
-        // L-08: Reject Unix symlink entries
-        if (version_made_by >> 8) == 3 && ((external_attrs >> 16) & 0o170000) == 0o120000 {
+        // L-08 + BUG-072: Reject both Linux/Unix (3) and macOS/Darwin (19) symlink entries
+        let made_by_os = version_made_by >> 8;
+        if (made_by_os == 3 || made_by_os == 19) && ((external_attrs >> 16) & 0o170000) == 0o120000
+        {
             anyhow::bail!("Symlink entries are forbidden in extension archives (L-08)");
         }
 
@@ -1551,7 +1582,14 @@ fn inflate_raw(src: &[u8], max_out: usize) -> anyhow::Result<Vec<u8>> {
                 code |= br.read_bits(1)? as i32;
                 let count = self.counts[len] as i32;
                 if code - count < first {
-                    return Ok(self.symbols[(index + (code - first)) as usize]);
+                    // BUG-061: Bounds-check symbol table lookup against malformed/over-subscribed Huffman trees
+                    let sym_idx = index.checked_add(code - first);
+                    if let Some(i) = sym_idx.filter(|&v| v >= 0) {
+                        if let Some(&sym) = self.symbols.get(i as usize) {
+                            return Ok(sym);
+                        }
+                    }
+                    anyhow::bail!("Corrupted Huffman table index in deflate stream");
                 }
                 index += count;
                 first = (first + count) << 1;
@@ -1613,6 +1651,14 @@ fn inflate_raw(src: &[u8], max_out: usize) -> anyhow::Result<Vec<u8>> {
                     let hlit = br.read_bits(5)? as usize + 257;
                     let hdist = br.read_bits(5)? as usize + 1;
                     let hclen = br.read_bits(4)? as usize + 4;
+                    // BUG-063: Validate RFC 1951 hlit/hdist bounds before building dynamic tables
+                    if hlit > 286 || hdist > 30 || hclen > 19 {
+                        anyhow::bail!(
+                            "Invalid dynamic Huffman header bounds (hlit={}, hdist={})",
+                            hlit,
+                            hdist
+                        );
+                    }
                     let mut cl_lens = [0u8; 19];
                     for i in 0..hclen {
                         cl_lens[CL_ORDER[i]] = br.read_bits(3)? as u8;
@@ -1637,6 +1683,13 @@ fn inflate_raw(src: &[u8], max_out: usize) -> anyhow::Result<Vec<u8>> {
                             let rep = br.read_bits(7)? as usize + 11;
                             lengths.extend(std::iter::repeat_n(0, rep));
                         }
+                    }
+                    if lengths.len() > total_codes {
+                        anyhow::bail!(
+                            "Dynamic Huffman code length overshoot ({} > {})",
+                            lengths.len(),
+                            total_codes
+                        );
                     }
                     (
                         HuffTree::build(&lengths[..hlit])?,
@@ -1687,4 +1740,93 @@ fn inflate_raw(src: &[u8], max_out: usize) -> anyhow::Result<Vec<u8>> {
     }
 
     Ok(out)
+}
+
+// ============================================================================
+// 7 Macro-Category Extension Permission Analyzer & Capability Pass (v1.2.0)
+// ============================================================================
+
+/// High-level user-facing permission macro-categories mapped from MV2/MV3 manifests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ExtensionMacroCategory {
+    TabsAndWindows,
+    TabAudioAndMedia,
+    PageReadModify,
+    NetworkAndContentBlocking,
+    LocationAndSensors,
+    HardwareDevices,
+    ClipboardFilesStorage,
+}
+
+impl ExtensionMacroCategory {
+    pub fn label_it(self) -> &'static str {
+        match self {
+            Self::TabsAndWindows => "Visibilità e Gestione Schede",
+            Self::TabAudioAndMedia => "Audio e Media della Scheda",
+            Self::PageReadModify => "Lettura e Modifica Pagine Web",
+            Self::NetworkAndContentBlocking => "Rete, Richieste e Blocco Contenuti",
+            Self::LocationAndSensors => "Posizione e Sensori",
+            Self::HardwareDevices => "Dispositivi Hardware (USB / HID / Serial / BT)",
+            Self::ClipboardFilesStorage => "Appunti, File e Archiviazione",
+        }
+    }
+
+    pub fn default_enabled(self) -> bool {
+        !matches!(self, Self::HardwareDevices | Self::LocationAndSensors)
+    }
+}
+
+/// Analyzes an extension's raw manifest permissions & host permissions into the 7 macro-categories.
+pub fn analyze_extension_macro_categories(
+    permissions: &[String],
+    host_permissions: &[String],
+    has_content_scripts: bool,
+) -> Vec<ExtensionMacroCategory> {
+    let mut cats = Vec::new();
+    let mut add = |c: ExtensionMacroCategory| {
+        if !cats.contains(&c) {
+            cats.push(c);
+        }
+    };
+    if !host_permissions.is_empty() || has_content_scripts {
+        add(ExtensionMacroCategory::PageReadModify);
+    }
+    for raw in permissions {
+        let p = raw.trim().to_ascii_lowercase();
+        match p.as_str() {
+            "tabs" | "activetab" | "tabgroups" | "windows" | "sessions" | "history" => {
+                add(ExtensionMacroCategory::TabsAndWindows);
+            }
+            "tabcapture" | "desktopcapture" | "offscreen" => {
+                add(ExtensionMacroCategory::TabAudioAndMedia);
+            }
+            "scripting" | "<all_urls>" => {
+                add(ExtensionMacroCategory::PageReadModify);
+            }
+            "declarativenetrequest"
+            | "declarativenetrequestwithhostaccess"
+            | "webrequest"
+            | "webrequestblocking"
+            | "proxy"
+            | "cookies"
+            | "dns" => {
+                add(ExtensionMacroCategory::NetworkAndContentBlocking);
+            }
+            "geolocation" | "notifications" => {
+                add(ExtensionMacroCategory::LocationAndSensors);
+            }
+            "nativemessaging" | "usb" | "hid" | "serial" | "bluetooth" => {
+                add(ExtensionMacroCategory::HardwareDevices);
+            }
+            "clipboardread" | "clipboardwrite" | "downloads" | "storage" | "unlimitedstorage" => {
+                add(ExtensionMacroCategory::ClipboardFilesStorage);
+            }
+            _ => {
+                if p.contains("://") || p == "*://*/*" {
+                    add(ExtensionMacroCategory::PageReadModify);
+                }
+            }
+        }
+    }
+    cats
 }

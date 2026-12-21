@@ -154,6 +154,8 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&outer.finalize());
     key_block.zeroize();
+    ipad.zeroize();
+    opad.zeroize();
     out
 }
 

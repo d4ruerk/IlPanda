@@ -186,10 +186,10 @@ impl OriginSiteIsolator {
 pub struct MustAntiFingerprintEngine;
 
 impl MustAntiFingerprintEngine {
-    /// Standardized modern desktop User-Agent preventing OS/GPU/distro tagging while keeping
-    /// full compatibility with YouTube, Netflix, and modern web applications.
+    /// Engine-native Linux x86_64 User-Agent (eliminates Blink/Chromium spoofing on WebKitGTK
+    /// that triggered YouTube MSE/SABR auto-skip, BUG-113).
     pub const NORMALIZED_USER_AGENT: &'static str =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Must/1.2.0";
 
     pub fn build_protection_script(anti_fingerprint: bool, block_webrtc_leak: bool) -> String {
         Self::build_fortress_script(anti_fingerprint, block_webrtc_leak, true, true)
@@ -201,8 +201,24 @@ impl MustAntiFingerprintEngine {
         normalize_ua: bool,
         anti_audio_fp: bool,
     ) -> String {
-        let mut js = String::with_capacity(4096);
-        js.push_str("// Must Engine Fortress Anti-Fingerprinting Shield\n");
+        let mut js = String::with_capacity(6144);
+        js.push_str("// Must Engine Fortress + Aether Audio Shield (v1.2.0)\n");
+
+        // Fail-closed entropy derivation (BUG-145): combine OS CSPRNG with SHA-256 fallback mix
+        let noise_seed = {
+            let mut b = [0u8; 8];
+            if must_sys::random::fill_os_random(&mut b).is_err() {
+                let mut h = Sha256::new();
+                h.update(b"must-aether-fallback-seed");
+                h.update(std::process::id().to_le_bytes());
+                let digest = h.finalize();
+                b.copy_from_slice(&digest[..8]);
+            }
+            u64::from_le_bytes(b)
+        };
+        let audio_seed_u32 = (noise_seed & 0xFFFF_FFFF) as u32 | 1;
+        let canvas_alpha = format!("0.00{:02}", ((noise_seed >> 32) % 89) + 11);
+        let xor_mask = (((noise_seed >> 40) % 7) + 1) as u8;
 
         if normalize_ua {
             js.push_str(&format!(
@@ -212,25 +228,25 @@ impl MustAntiFingerprintEngine {
     Object.defineProperty(navigator, 'userAgent', {{ get: () => ua, configurable: true }});
     Object.defineProperty(navigator, 'appVersion', {{ get: () => ua.replace('Mozilla/', ''), configurable: true }});
     Object.defineProperty(navigator, 'platform', {{ get: () => 'Linux x86_64', configurable: true }});
-    Object.defineProperty(navigator, 'vendor', {{ get: () => 'Google Inc.', configurable: true }});
+    Object.defineProperty(navigator, 'vendor', {{ get: () => '', configurable: true }});
     Object.defineProperty(navigator, 'webdriver', {{ get: () => false, configurable: true }});
-    if ('userAgentData' in navigator || true) {{
-      const fakeUAData = {{
-        brands: [{{ brand: 'Not:A-Brand', version: '24' }}, {{ brand: 'Chromium', version: '134' }}, {{ brand: 'Google Chrome', version: '134' }}],
+    if ('userAgentData' in navigator) {{
+      const nativeUAData = {{
+        brands: [{{ brand: 'Not:A-Brand', version: '24' }}, {{ brand: 'IlPanda Must', version: '1.2' }}],
         mobile: false,
         platform: 'Linux',
-        getHighEntropyValues: async (hints) => ({{
-          brands: [{{ brand: 'Not:A-Brand', version: '24' }}, {{ brand: 'Chromium', version: '134' }}, {{ brand: 'Google Chrome', version: '134' }}],
+        getHighEntropyValues: async () => ({{
+          brands: [{{ brand: 'Not:A-Brand', version: '24' }}, {{ brand: 'IlPanda Must', version: '1.2' }}],
           mobile: false,
           platform: 'Linux',
           architecture: 'x86',
           bitness: '64',
           platformVersion: '6.0.0',
-          uaFullVersion: '134.0.0.0'
+          uaFullVersion: '1.2.0'
         }})
       }};
       try {{
-        Object.defineProperty(navigator, 'userAgentData', {{ get: () => fakeUAData, configurable: true }});
+        Object.defineProperty(navigator, 'userAgentData', {{ get: () => nativeUAData, configurable: true }});
       }} catch(_) {{}}
     }}
   }} catch(e) {{}}
@@ -241,43 +257,112 @@ impl MustAntiFingerprintEngine {
         }
 
         if anti_audio_fp {
-            // Defends against silent AudioContext / OfflineAudioContext fingerprinting (e.g. AliExpress vector)
-            js.push_str(
-                r#"(function(){
-  try {
-    const noiseSeed = (Math.random() - 0.5) * 1e-6;
-    if (window.AudioBuffer && AudioBuffer.prototype.getChannelData) {
-      const origGetChannel = AudioBuffer.prototype.getChannelData;
-      AudioBuffer.prototype.getChannelData = function(channel) {
-        const arr = origGetChannel.apply(this, arguments);
-        if (arr && arr.length > 0 && !arr.__mustProtected) {
-          arr[0] = arr[0] + noiseSeed;
-          if (arr.length > 17) arr[17] = arr[17] - noiseSeed;
-          try { Object.defineProperty(arr, '__mustProtected', { value: true }); } catch(_){}
-        }
-        return arr;
-      };
-    }
-    if (window.AnalyserNode && AnalyserNode.prototype.getFloatFrequencyData) {
-      const origFreq = AnalyserNode.prototype.getFloatFrequencyData;
-      AnalyserNode.prototype.getFloatFrequencyData = function(array) {
-        origFreq.apply(this, arguments);
-        if (array && array.length > 0) array[0] += noiseSeed * 10;
-      };
-    }
-  } catch(e) {}
-})();
-"#,
-            );
-        }
+            // Aether Audio Shield (BUG-135, BUG-136): deterministic session/origin farbling across
+            // AudioBuffer, OfflineAudioContext, AnalyserNode, DynamicsCompressorNode & audio metadata
+            // without exposing any detectable __mustProtected sentinel property.
+            js.push_str(&format!(
+                r#"(function(){{
+  try {{
+    const baseSeed = {audio_seed} >>> 0;
+    const hostStr = (location && location.hostname) ? location.hostname : 'local';
+    let originHash = baseSeed;
+    for (let i = 0; i < hostStr.length; i++) {{
+      originHash = Math.imul(originHash ^ hostStr.charCodeAt(i), 2654435761) >>> 0;
+    }}
+    const detNoise = (idx) => {{
+      let x = (originHash ^ Math.imul((idx + 1) >>> 0, 2246822519)) >>> 0;
+      x = Math.imul(x ^ (x >>> 15), 3266489917) >>> 0;
+      return (((x ^ (x >>> 16)) >>> 0) / 4294967296.0 - 0.5) * 2e-6;
+    }};
+    const protectedBuffers = new WeakSet();
 
-        let noise_seed = {
-            let mut b = [0u8; 4];
-            let _ = must_sys::random::fill_os_random(&mut b);
-            u32::from_le_bytes(b)
-        };
-        let canvas_alpha = format!("0.00{}", (noise_seed % 7) + 1);
-        let xor_mask = ((noise_seed >> 8) % 3 + 1) as u8;
+    if (window.AudioBuffer) {{
+      if (AudioBuffer.prototype.getChannelData) {{
+        const origGetChannel = AudioBuffer.prototype.getChannelData;
+        AudioBuffer.prototype.getChannelData = function(channel) {{
+          const arr = origGetChannel.apply(this, arguments);
+          if (arr && arr.length > 0 && !protectedBuffers.has(arr)) {{
+            protectedBuffers.add(arr);
+            const step = Math.max(1, Math.floor(arr.length / 32));
+            for (let i = 0; i < arr.length; i += step) {{
+              arr[i] = arr[i] + detNoise(i + (channel | 0) * 97);
+            }}
+          }}
+          return arr;
+        }};
+      }}
+      if (AudioBuffer.prototype.copyFromChannel) {{
+        const origCopyFrom = AudioBuffer.prototype.copyFromChannel;
+        AudioBuffer.prototype.copyFromChannel = function(dest, channel, start) {{
+          origCopyFrom.apply(this, arguments);
+          if (dest && dest.length > 0) {{
+            const step = Math.max(1, Math.floor(dest.length / 32));
+            for (let i = 0; i < dest.length; i += step) {{
+              dest[i] = dest[i] + detNoise(i + (channel | 0) * 97 + (start | 0));
+            }}
+          }}
+        }};
+      }}
+    }}
+
+    if (window.AnalyserNode && AnalyserNode.prototype) {{
+      const wrapFloat = (fnName) => {{
+        if (!AnalyserNode.prototype[fnName]) return;
+        const orig = AnalyserNode.prototype[fnName];
+        AnalyserNode.prototype[fnName] = function(array) {{
+          orig.apply(this, arguments);
+          if (array && array.length > 0) {{
+            const step = Math.max(1, Math.floor(array.length / 16));
+            for (let i = 0; i < array.length; i += step) {{
+              array[i] += detNoise(i) * 10;
+            }}
+          }}
+        }};
+      }};
+      const wrapByte = (fnName) => {{
+        if (!AnalyserNode.prototype[fnName]) return;
+        const orig = AnalyserNode.prototype[fnName];
+        AnalyserNode.prototype[fnName] = function(array) {{
+          orig.apply(this, arguments);
+          if (array && array.length > 0) {{
+            const delta = (originHash & 1) ? 1 : -1;
+            const v = array[0] + delta;
+            if (v >= 0 && v <= 255) array[0] = v;
+          }}
+        }};
+      }};
+      wrapFloat('getFloatFrequencyData');
+      wrapFloat('getFloatTimeDomainData');
+      wrapByte('getByteFrequencyData');
+      wrapByte('getByteTimeDomainData');
+    }}
+
+    if (window.DynamicsCompressorNode && DynamicsCompressorNode.prototype) {{
+      const desc = Object.getOwnPropertyDescriptor(DynamicsCompressorNode.prototype, 'reduction');
+      if (desc && desc.get) {{
+        Object.defineProperty(DynamicsCompressorNode.prototype, 'reduction', {{
+          get: function() {{ return desc.get.call(this) + detNoise(7) * 0.01; }},
+          configurable: true
+        }});
+      }}
+    }}
+
+    const normCtxProto = (ctor) => {{
+      if (!ctor || !ctor.prototype) return;
+      try {{ Object.defineProperty(ctor.prototype, 'baseLatency', {{ get: () => 0.01, configurable: true }}); }} catch(_) {{}}
+      try {{ Object.defineProperty(ctor.prototype, 'outputLatency', {{ get: () => 0.01, configurable: true }}); }} catch(_) {{}}
+    }};
+    normCtxProto(window.AudioContext);
+    normCtxProto(window.webkitAudioContext);
+    if (window.AudioDestinationNode && AudioDestinationNode.prototype) {{
+      try {{ Object.defineProperty(AudioDestinationNode.prototype, 'maxChannelCount', {{ get: () => 2, configurable: true }}); }} catch(_) {{}}
+    }}
+  }} catch(e) {{}}
+}})();
+"#,
+                audio_seed = audio_seed_u32
+            ));
+        }
 
         if anti_fingerprint {
             js.push_str(&format!(
@@ -287,7 +372,7 @@ impl MustAntiFingerprintEngine {
     Object.defineProperty(navigator, 'hardwareConcurrency', {{ get: () => 4, configurable: true }});
     Object.defineProperty(navigator, 'maxTouchPoints', {{ get: () => 0, configurable: true }});
 
-    // Preserve native-like Function.prototype.toString for wrapped getters/APIs
+    // Preserve native-like Function.prototype.toString for all wrapped APIs (BUG-137, BUG-150)
     const origToString = Function.prototype.toString;
     const maskedFns = new WeakSet();
     Function.prototype.toString = function() {{
@@ -297,6 +382,7 @@ impl MustAntiFingerprintEngine {
       }}
       return origToString.apply(this, arguments);
     }};
+    maskedFns.add(Function.prototype.toString);
 
     // Canvas 2D per-session CSPRNG subtle noise across toDataURL & getImageData
     const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
@@ -321,45 +407,50 @@ impl MustAntiFingerprintEngine {
       maskedFns.add(CanvasRenderingContext2D.prototype.getImageData);
     }}
 
-    // WebGL unmasked GPU vendor/renderer normalization
+    // WebGL unmasked GPU vendor/renderer normalization (masked in toString)
     const patchGL = (proto) => {{
       if (!proto || !proto.getParameter) return;
       const origGetParam = proto.getParameter;
       proto.getParameter = function(param) {{
         if (param === 37445) return 'Mesa';
-        if (param === 37446) return 'Mesa Intel(R) UHD Graphics';
+        if (param === 37446) return 'Mesa OpenGL Renderer';
         return origGetParam.apply(this, arguments);
       }};
+      maskedFns.add(proto.getParameter);
     }};
     if (window.WebGLRenderingContext) patchGL(WebGLRenderingContext.prototype);
     if (window.WebGL2RenderingContext) patchGL(WebGL2RenderingContext.prototype);
 
     // SpeechSynthesis voices standardization
     if (window.speechSynthesis && window.speechSynthesis.getVoices) {{
-      window.speechSynthesis.getVoices = () => [];
+      window.speechSynthesis.getVoices = function getVoices() {{ return []; }};
+      maskedFns.add(window.speechSynthesis.getVoices);
     }}
 
     // Battery Status API constant neutral profile
     if (navigator.getBattery) {{
-      navigator.getBattery = async () => ({{
-        charging: true, chargingTime: 0, dischargingTime: Infinity, level: 0.85,
-        addEventListener: () => {{}}, removeEventListener: () => {{}}
-      }});
+      navigator.getBattery = async function getBattery() {{
+        return {{
+          charging: true, chargingTime: 0, dischargingTime: Infinity, level: 0.85,
+          addEventListener: () => {{}}, removeEventListener: () => {{}}
+        }};
+      }};
+      maskedFns.add(navigator.getBattery);
     }}
 
     // Performance.now timing quantization (0.1ms) against timing side-channels
     if (window.performance && performance.now) {{
       const origNow = performance.now.bind(performance);
-      performance.now = () => Math.round(origNow() * 10) / 10;
+      performance.now = function now() {{ return Math.round(origNow() * 10) / 10; }};
+      maskedFns.add(performance.now);
     }}
 
-    // MediaDevices label scrubbing
+    // MediaDevices scrubbing (BUG-146: return empty device list until explicit Capability Pass)
     if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {{
-      const origEnum = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
-      navigator.mediaDevices.enumerateDevices = async () => {{
-        const list = await origEnum();
-        return list.map((d, i) => ({{ deviceId: 'must-' + i, groupId: 'must-grp', kind: d.kind, label: '' }}));
+      navigator.mediaDevices.enumerateDevices = async function enumerateDevices() {{
+        return [];
       }};
+      maskedFns.add(navigator.mediaDevices.enumerateDevices);
     }}
   }} catch(e) {{}}
 }})();
@@ -375,11 +466,13 @@ impl MustAntiFingerprintEngine {
   try {
     if (window.RTCPeerConnection) {
       const Orig = window.RTCPeerConnection;
-      window.RTCPeerConnection = function(cfg) {
-        const c = cfg || {};
-        c.iceTransportPolicy = 'relay';
+      const WrappedRTC = function RTCPeerConnection(cfg) {
+        const c = Object.assign({}, cfg || {}, { iceTransportPolicy: 'relay' });
         return new Orig(c);
       };
+      WrappedRTC.prototype = Orig.prototype;
+      Object.setPrototypeOf(WrappedRTC, Orig);
+      window.RTCPeerConnection = WrappedRTC;
     }
   } catch(e) {}
 })();
@@ -881,27 +974,34 @@ impl MustEngine {
         cid
     }
 
-    /// Reroutes legacy schemes (chrome://, brave://, edge://, must://, about:) to IlPanda's panda:// scheme
+    /// Reroutes internal/legacy schemes (case-insensitive) to IlPanda's `panda://` scheme (BUG-087).
     pub fn normalize_and_route_url(input_url: &str) -> String {
         let trimmed = input_url.trim();
-        if let Some(rest) = trimmed.strip_prefix("chrome://") {
-            format!("panda://{}", rest)
-        } else if let Some(rest) = trimmed.strip_prefix("brave://") {
-            format!("panda://{}", rest)
-        } else if let Some(rest) = trimmed.strip_prefix("must://") {
-            format!("panda://{}", rest)
-        } else if trimmed == "about:blank" || trimmed == "about:newtab" {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("must://") {
+            format!("panda://{}", &trimmed[trimmed.len() - rest.len()..])
+        } else if let Some(rest) = lower.strip_prefix("panda://") {
+            format!("panda://{}", &trimmed[trimmed.len() - rest.len()..])
+        } else if lower == "about:blank" || lower == "about:newtab" {
             "panda://newtab".to_string()
-        } else if trimmed == "about:settings" || trimmed == "about:preferences" {
+        } else if lower == "about:settings" || lower == "about:preferences" {
             "panda://settings".to_string()
-        } else if trimmed == "about:addons" {
+        } else if lower == "about:addons" {
             "panda://extensions".to_string()
+        } else if let Some(pos) = lower.find("://") {
+            let scheme = &lower[..pos];
+            if matches!(scheme, "browser" | "internal") {
+                format!("panda://{}", &trimmed[pos + 3..])
+            } else {
+                trimmed.to_string()
+            }
         } else {
             trimmed.to_string()
         }
     }
 
-    /// Upgrades http:// URLs to https:// when HTTPS-Only policy is enabled (excluding loopback, LAN IPs & local domains)
+    /// Upgrades http:// URLs to https:// when HTTPS-Only policy is enabled
+    /// (excluding loopback, RFC1918, CGNAT, link-local, ULA, IPv4-mapped local IPs & local domains, BUG-085).
     pub fn upgrade_https_if_needed(input_url: &str, https_only: bool) -> String {
         if !https_only {
             return input_url.to_string();
@@ -919,15 +1019,29 @@ impl MustEngine {
                     || host.ends_with(".local")
                     || host.ends_with(".internal")
                     || host.ends_with(".lan");
+                let is_v4_non_public = |v4: std::net::Ipv4Addr| {
+                    let o = v4.octets();
+                    let is_cgnat = o[0] == 100 && (o[1] & 0b1100_0000) == 64;
+                    v4.is_loopback()
+                        || v4.is_private()
+                        || v4.is_link_local()
+                        || v4.is_unspecified()
+                        || is_cgnat
+                };
                 let is_local_ip = host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
-                    std::net::IpAddr::V4(v4) => {
-                        v4.is_loopback() || v4.is_private() || v4.is_link_local()
-                    }
+                    std::net::IpAddr::V4(v4) => is_v4_non_public(v4),
                     std::net::IpAddr::V6(v6) => {
-                        v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
+                        v6.is_loopback()
+                            || v6.is_unique_local()
+                            || v6.is_unicast_link_local()
+                            || v6.is_unspecified()
+                            || v6.to_ipv4_mapped().is_some_and(is_v4_non_public)
                     }
                 });
                 if !is_local_name && !is_local_ip {
+                    if parsed.port() == Some(80) {
+                        let _ = parsed.set_port(None);
+                    }
                     let _ = parsed.set_scheme("https");
                     return parsed.to_string();
                 }
@@ -1014,12 +1128,12 @@ impl MustEngine {
 
   function sweepIdle() {
     try {
-      var list = document.querySelectorAll('img, iframe');
+      var list = document.querySelectorAll('img');
       var len = Math.min(list.length, 200);
       for (var i = 0; i < len; i++) {
         var el = list[i];
         if (i >= 3 && !el.hasAttribute('loading')) el.setAttribute('loading', 'lazy');
-        if (el.tagName === 'IMG' && !el.hasAttribute('decoding')) el.setAttribute('decoding', 'async');
+        if (!el.hasAttribute('decoding')) el.setAttribute('decoding', 'async');
       }
     } catch (_) {}
   }
@@ -1063,12 +1177,12 @@ impl MustEngine {
 
   function sweepIdle() {
     try {
-      var list = document.querySelectorAll('img, iframe');
+      var list = document.querySelectorAll('img');
       var len = Math.min(list.length, 200);
       for (var i = 0; i < len; i++) {
         var el = list[i];
         if (i >= 3 && !el.hasAttribute('loading')) el.setAttribute('loading', 'lazy');
-        if (el.tagName === 'IMG' && !el.hasAttribute('decoding')) el.setAttribute('decoding', 'async');
+        if (!el.hasAttribute('decoding')) el.setAttribute('decoding', 'async');
       }
     } catch (_) {}
   }
@@ -1109,6 +1223,8 @@ impl MustEngine {
   }
 
   function hasDarkHints() {
+    var host = (location && location.hostname ? location.hostname : '').toLowerCase();
+    if (/(^|\.)(youtube\.com|youtu\.be|github\.com|reddit\.com)$/.test(host)) return true;
     var root = document.documentElement;
     var body = document.body;
     var meta = document.querySelector('meta[name="color-scheme"]');
@@ -1232,6 +1348,7 @@ impl MustEngine {
     var el = document.createElement('div');
     el.id = ID;
     el.setAttribute('aria-hidden', 'true');
+    if (document.querySelector('video')) return;
     el.style.cssText = 'position:fixed;top:0;left:0;right:0;height:{h}px;pointer-events:none;z-index:2147483640;' +
       'backdrop-filter:blur(22px) saturate(175%);-webkit-backdrop-filter:blur(22px) saturate(175%);' +
       'background:linear-gradient(180deg, rgba(16,18,26,0.34) 0%, rgba(16,18,26,0.16) 72%, rgba(16,18,26,0.0) 100%);' +
@@ -1413,38 +1530,30 @@ impl MustEngine {
 })();"#
     }
 
-    /// Detects Widevine EME CDM support on DRM streaming sites (e.g. Netflix) and surfaces a clear,
-    /// non-blocking Liquid Glass notice if the Linux WebKit2GTK runtime lacks a Widevine CDM.
+    /// Probes EME/CDM readiness without injecting intrusive DOM banners into third-party sites (BUG-123).
+    /// Posts a structured `ilpandaDrm` IPC event so the native shell can display an unobtrusive badge.
     pub fn generate_drm_probe_script() -> &'static str {
         r#"(function() {
   try {
-    var h = (location.hostname || '').toLowerCase();
-    if (!(h.indexOf('netflix.') !== -1 || h.indexOf('primevideo.') !== -1 || h.indexOf('disneyplus.') !== -1 || h.indexOf('max.com') !== -1)) return;
     if (window.__ilpandaDrmChecked) return;
     window.__ilpandaDrmChecked = true;
-    var showNotice = function() {
-      if (document.getElementById('__ilpanda_drm_notice')) return;
-      var box = document.createElement('div');
-      box.id = '__ilpanda_drm_notice';
-      box.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483646;' +
-        'max-width:540px;padding:12px 16px;border-radius:16px;font:13px/1.45 system-ui,-apple-system,sans-serif;' +
-        'color:#f4f6fb;background:rgba(18,20,28,0.86);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);' +
-        'border:1px solid rgba(255,255,255,0.18);box-shadow:0 12px 32px rgba(0,0,0,0.45);display:flex;gap:12px;align-items:center;';
-      var msg = document.createElement('div');
-      msg.textContent = 'Questo sito richiede DRM Widevine. Il runtime WebKit2GTK su Linux non include ancora il modulo Widevine proprietario: alcuni contenuti protetti potrebbero non riprodursi.';
-      var btn = document.createElement('button');
-      btn.textContent = 'OK';
-      btn.style.cssText = 'border:0;border-radius:10px;padding:6px 12px;background:#7B8CFF;color:#fff;font-weight:600;cursor:pointer;flex-shrink:0;';
-      btn.onclick = function() { if (box.parentNode) box.parentNode.removeChild(box); };
-      box.appendChild(msg);
-      box.appendChild(btn);
-      (document.body || document.documentElement).appendChild(box);
+    var notifyShell = function(available, reason) {
+      try {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ilpandaDrm) {
+          window.webkit.messageHandlers.ilpandaDrm.postMessage(JSON.stringify({
+            available: !!available,
+            reason: reason || '',
+            origin: location.origin || ''
+          }));
+        }
+      } catch (_) {}
     };
-    if (!navigator.requestMediaKeySystemAccess) { showNotice(); return; }
+    if (!navigator.requestMediaKeySystemAccess) { notifyShell(false, 'eme-unavailable'); return; }
     navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
       initDataTypes: ['cenc'],
       videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }]
-    }]).catch(showNotice);
+    }]).then(function() { notifyShell(true, 'cdm-ready'); })
+      .catch(function() { notifyShell(false, 'cdm-missing'); });
   } catch (_) {}
 })();"#
     }
@@ -1515,20 +1624,34 @@ impl MustEngine {
 
   var bar = document.createElement('div');
   bar.className = 'r-bar';
-  bar.innerHTML =
-    '<div class="r-brand">📖 Modalità Lettura</div>' +
-    '<div class="r-controls">' +
-      '<button data-act="font" title="Cambia font">Aa</button>' +
-      '<button data-act="dec" title="Testo più piccolo">A-</button>' +
-      '<button data-act="inc" title="Testo più grande">A+</button>' +
-      '<button data-act="width" title="Larghezza colonna">↔</button>' +
-      '<button data-act="theme" data-val="glass">Glass</button>' +
-      '<button data-act="theme" data-val="light">Chiaro</button>' +
-      '<button data-act="theme" data-val="sepia">Seppia</button>' +
-      '<button data-act="theme" data-val="dark">Scuro</button>' +
-      '<button data-act="theme" data-val="oled">OLED</button>' +
-      '<button data-act="close" class="r-close" title="Esci (Esc)">✕</button>' +
-    '</div>';
+  var brandEl = document.createElement('div');
+  brandEl.className = 'r-brand';
+  brandEl.textContent = '📖 Modalità Lettura';
+  var ctrlEl = document.createElement('div');
+  ctrlEl.className = 'r-controls';
+  var readerBtns = [
+    ['font', '', 'Cambia font', 'Aa', ''],
+    ['dec', '', 'Testo più piccolo', 'A-', ''],
+    ['inc', '', 'Testo più grande', 'A+', ''],
+    ['width', '', 'Larghezza colonna', '↔', ''],
+    ['theme', 'glass', '', 'Glass', ''],
+    ['theme', 'light', '', 'Chiaro', ''],
+    ['theme', 'sepia', '', 'Seppia', ''],
+    ['theme', 'dark', '', 'Scuro', ''],
+    ['theme', 'oled', '', 'OLED', ''],
+    ['close', '', 'Esci (Esc)', '✕', 'r-close']
+  ];
+  for (var bi = 0; bi < readerBtns.length; bi++) {
+    var rb = document.createElement('button');
+    rb.setAttribute('data-act', readerBtns[bi][0]);
+    if (readerBtns[bi][1]) rb.setAttribute('data-val', readerBtns[bi][1]);
+    if (readerBtns[bi][2]) rb.title = readerBtns[bi][2];
+    if (readerBtns[bi][4]) rb.className = readerBtns[bi][4];
+    rb.textContent = readerBtns[bi][3];
+    ctrlEl.appendChild(rb);
+  }
+  bar.appendChild(brandEl);
+  bar.appendChild(ctrlEl);
 
   var paper = document.createElement('article');
   paper.className = 'r-paper';
@@ -1691,7 +1814,7 @@ impl MustEngine {
 
       var hdr = document.createElement('div');
       hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:#1B1D26;color:#E5E7EB;font-size:12px;font-weight:600;cursor:move;';
-      hdr.innerHTML = '<span>IlPanda PiP</span>';
+      var pipTitle = document.createElement('span'); pipTitle.textContent = 'IlPanda PiP'; hdr.appendChild(pipTitle);
 
       var ctrls = document.createElement('div');
       ctrls.style.cssText = 'display:flex;gap:6px;';
@@ -1993,7 +2116,7 @@ impl MustEngine {
     style.textContent = [
       ":host{{all:initial;font:600 11px/1.2 system-ui,-apple-system,sans-serif;color:#F3F4F6;}}",
       ".bar{{pointer-events:auto;display:flex;align-items:center;gap:5px;padding:4px 8px;border-radius:10px;",
-      "background:rgba(19,20,27,0.88);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,0.14);",
+      "background:rgba(19,20,27,0.92);border:1px solid rgba(255,255,255,0.14);",
       "box-shadow:0 8px 24px rgba(0,0,0,0.45);user-select:none;}}",
       "button{{all:unset;cursor:pointer;padding:3px 6px;border-radius:6px;background:rgba(255,255,255,0.08);",
       "color:#E5E7EB;font-weight:600;font-size:11px;transition:background 120ms;}}",
@@ -2139,13 +2262,17 @@ impl MustEngine {
     ccPanel.appendChild(ccFile);
     shadow.appendChild(ccPanel);
 
+    let userSetSpeed = Math.abs(globalSpeed - 1.0) > 0.01;
     let lastRateGuard = [];
     let currentVol = 100;
     let lastSrc = video.currentSrc || video.src || "";
+    const ac = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    const sigOpt = ac ? {{ passive: true, signal: ac.signal }} : {{ passive: true }};
 
     function setRate(val) {{
       const clamped = Math.max(CFG.speedMin, Math.min(CFG.speedMax, Number(val) || 1));
       globalSpeed = clamped;
+      userSetSpeed = Math.abs(clamped - 1.0) > 0.01;
       try {{
         video.preservesPitch = true;
         if ("webkitPreservesPitch" in video) video.webkitPreservesPitch = true;
@@ -2209,13 +2336,14 @@ impl MustEngine {
     ccSelect.onchange = () => applySubtitleSelection(video, ccSelect.value, ccStatus);
 
     video.addEventListener("ratechange", () => {{
+      if (!userSetSpeed) return;
       const now = Date.now();
       lastRateGuard = lastRateGuard.filter(t => now - t < 1000);
       if (Math.abs(video.playbackRate - globalSpeed) > 0.01 && lastRateGuard.length < 2) {{
         lastRateGuard.push(now);
         try {{ video.playbackRate = globalSpeed; }} catch (_) {{}}
       }}
-    }});
+    }}, sigOpt);
 
     const resetOnSourceChange = () => {{
       const nextSrc = video.currentSrc || video.src || "";
@@ -2224,7 +2352,7 @@ impl MustEngine {
         currentVol = 100;
         vRange.value = "100";
         btnVol.textContent = "100%";
-        ensureAudioBoost(video, 100);
+        if (audioNodes.has(video)) ensureAudioBoost(video, 100);
         updateDownloadState();
       }}
     }};
@@ -2290,40 +2418,48 @@ impl MustEngine {
     }});
 
     document.documentElement.appendChild(host);
-    attached.set(video, host);
-    setRate(globalSpeed);
+    const cleanup = () => {{
+      if (ac) ac.abort();
+      if (host.parentNode) host.parentNode.removeChild(host);
+      attached.delete(video);
+    }};
+    attached.set(video, {{ host, cleanup }});
+    if (userSetSpeed) setRate(globalSpeed);
     updateDownloadState();
-    window.addEventListener("scroll", schedulePos, {{ passive: true }});
-    window.addEventListener("resize", schedulePos, {{ passive: true }});
+    window.addEventListener("scroll", () => {{
+      if (!video.isConnected) {{ cleanup(); return; }}
+      if (host.style.opacity === "1") schedulePos();
+    }}, sigOpt);
+    window.addEventListener("resize", () => {{
+      if (!video.isConnected) {{ cleanup(); return; }}
+      if (host.style.opacity === "1") schedulePos();
+    }}, sigOpt);
   }}
+
+  const io = (typeof IntersectionObserver !== "undefined")
+    ? new IntersectionObserver((entries) => {{
+        for (let i = 0; i < entries.length; i++) {{
+          const ent = entries[i];
+          if (ent.isIntersecting && ent.target.tagName === "VIDEO") attachController(ent.target);
+        }}
+      }}, {{ threshold: 0.1 }})
+    : null;
 
   function scan() {{
     const vids = document.querySelectorAll("video");
-    for (let i = 0; i < vids.length; i++) attachController(vids[i]);
+    for (let i = 0; i < vids.length; i++) {{
+      if (io) io.observe(vids[i]);
+      else attachController(vids[i]);
+    }}
   }}
   if (document.readyState === "loading") {{
     document.addEventListener("DOMContentLoaded", scan, {{ once: true }});
   }} else {{
     scan();
   }}
-  let moTimer = null;
-  const mo = new MutationObserver((mutations) => {{
-    let foundVideo = false;
-    for (let i = 0; i < mutations.length; i++) {{
-      const added = mutations[i].addedNodes;
-      for (let j = 0; j < added.length; j++) {{
-        const n = added[j];
-        if (n && n.nodeType === 1 && (n.tagName === "VIDEO" || (n.querySelector && n.querySelector("video")))) {{
-          foundVideo = true;
-          break;
-        }}
-      }}
-      if (foundVideo) break;
-    }}
-    if (!foundVideo || moTimer) return;
-    moTimer = setTimeout(() => {{ moTimer = null; scan(); }}, 400);
-  }});
-  if (document.documentElement) mo.observe(document.documentElement, {{ childList: true, subtree: true }});
+  document.addEventListener("play", (ev) => {{
+    if (ev.target && ev.target.tagName === "VIDEO") attachController(ev.target);
+  }}, {{ capture: true, passive: true }});
 }})();"##,
             s_min = s_min,
             s_max = s_max,
@@ -2477,7 +2613,28 @@ impl MustShieldEngine {
             }));
         }
         for path in &self.blocked_path_prefixes {
-            let esc = path.replace('.', "\\.");
+            let mut esc = String::with_capacity(path.len() * 2);
+            for ch in path.chars() {
+                if matches!(
+                    ch,
+                    '.' | '+'
+                        | '*'
+                        | '?'
+                        | '^'
+                        | '$'
+                        | '('
+                        | ')'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
+                        | '|'
+                        | '\\'
+                ) {
+                    esc.push('\\');
+                }
+                esc.push(ch);
+            }
             rules.push(serde_json::json!({
                 "trigger": {
                     "url-filter": format!("^https?://[^/]+.*{}", esc),
@@ -2498,6 +2655,8 @@ impl MustShieldEngine {
                 "action": { "type": "block" }
             }));
         }
+        // Apply extension DNR rules BEFORE streaming media allowlist (BUG-082)
+        rules.extend(extra_rules.iter().cloned());
         // Explicitly allow media/manifest/DRM endpoints on major streaming services
         rules.push(serde_json::json!({
             "trigger": {
@@ -2506,7 +2665,6 @@ impl MustShieldEngine {
             },
             "action": { "type": "ignore-previous-rules" }
         }));
-        rules.extend(extra_rules.iter().cloned());
         serde_json::to_string(&rules).unwrap_or_else(|_| "[]".to_string())
     }
 
@@ -2584,7 +2742,7 @@ impl MustShieldEngine {
             }
             return false;
         }
-        if let Ok(parsed) = Url::parse(request_url) {
+        if let Ok(parsed) = Url::parse(bounded) {
             if let Some(host) = parsed.host_str() {
                 if host_matches_domain_set(host, &self.blocked_domains) {
                     self.total_blocked_requests
@@ -2867,14 +3025,62 @@ impl MustMemoryManager {
         }
     }
 
+    /// Target PSS memory ceiling (MB) with YouTube 1080p60 active.
+    pub const TARGET_PSS_LIMIT_MB: usize = 500;
+
+    /// Reads real Proportional Set Size (`Pss` + `SwapPss`, in KiB) from Linux `/proc/<pid>/smaps_rollup` (BUG-084).
+    pub fn read_process_pss_kb(pid: u32) -> Option<usize> {
+        #[cfg(target_os = "linux")]
+        {
+            let content = std::fs::read_to_string(format!("/proc/{}/smaps_rollup", pid)).ok()?;
+            let mut pss_kb = 0usize;
+            let mut found = false;
+            for line in content.lines() {
+                if let Some(rest) = line
+                    .strip_prefix("Pss:")
+                    .or_else(|| line.strip_prefix("SwapPss:"))
+                {
+                    if let Some(val) = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        pss_kb = pss_kb.saturating_add(val);
+                        found = true;
+                    }
+                }
+            }
+            if found {
+                Some(pss_kb)
+            } else {
+                None
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
+    /// Reads the current browser process PSS in KiB when supported by the OS.
+    pub fn current_process_pss_kb() -> Option<usize> {
+        Self::read_process_pss_kb(std::process::id())
+    }
+
     /// Compacts host allocator heap on Linux using `must_sys::mem::compact_host_heap()`
     pub fn compact_host_heap() {
         must_sys::mem::compact_host_heap();
     }
 
-    /// Performs memory compaction estimate
+    /// Compacts host heap and returns measured PSS delta (or tab-estimate fallback if unavailable).
     pub fn run_ram_compaction(tabs: &[MustTab]) -> usize {
+        let before = Self::current_process_pss_kb();
         Self::compact_host_heap();
+        let after = Self::current_process_pss_kb();
+        if let (Some(b), Some(a)) = (before, after) {
+            return b.saturating_sub(a);
+        }
         let total_kb: usize = tabs.iter().map(|t| t.estimated_memory_kb).sum();
         total_kb / 4
     }
@@ -3088,7 +3294,7 @@ impl MustEngine {
   if (LEVEL >= 4) {{
     try {{
       const s = document.createElement("style");
-      s.textContent = "img,video,body,div,p,span{{-webkit-user-select:text !important;user-select:text !important;}}";
+      s.textContent = "p,article,section{{-webkit-user-select:text !important;user-select:text !important;}}";
       (document.head || document.documentElement).appendChild(s);
       document.addEventListener("contextmenu", function(e) {{
         if (!e.isTrusted) return;
@@ -3187,26 +3393,14 @@ impl MustShieldEngine {
     }}
     if (!window.fuckAdBlock) window.fuckAdBlock = window.blockAdBlock;
   }} catch (_) {{}}
-  if (AGGR) {{
-    try {{
-      var origFetch = window.fetch;
-      if (typeof origFetch === 'function') {{
-        window.fetch = function(input, init) {{
-          var u = typeof input === 'string' ? input : (input && input.url) || '';
-          if (/(^|[./])(pagead|doubleclick|adservice|googlesyndication|taboola|outbrain)\b/i.test(u)) {{
-            return Promise.resolve(new Response('', {{ status: 204 }}));
-          }}
-          return origFetch.call(this, input, init);
-        }};
-      }}
-    }} catch (_) {{}}
-  }}
+  // Network-level ad/tracker blocking is enforced by Must Shield Content Rule Lists (BUG-114: no fetch 204 patch)
+  void AGGR;
   if (BLOCK_POP) {{
     try {{
       var origOpen = window.open;
       window.open = function(url, target, features) {{
-        var ev = window.event;
-        if (!ev || !ev.isTrusted) return null;
+        var ua = navigator.userActivation;
+        if (ua && !ua.isActive) return null;
         return origOpen.call(this, url, target, features);
       }};
     }} catch (_) {{}}

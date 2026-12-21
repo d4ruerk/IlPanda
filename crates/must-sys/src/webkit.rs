@@ -1307,7 +1307,8 @@ impl WebKitRuntime {
                 if let Some(set_gesture) =
                     self.fns.settings_set_media_playback_requires_user_gesture
                 {
-                    set_gesture(settings, 0);
+                    // BUG-015: Require user gesture for audible media playback to prevent silent audio/autoplay abuse
+                    set_gesture(settings, 1);
                 }
                 if let Some(set_rtc) = self.fns.settings_set_enable_webrtc {
                     set_rtc(

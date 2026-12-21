@@ -37,6 +37,10 @@ mkdir -p "${BUILD_DIR}/files/share/icons/hicolor"
 echo "📦 Installing binaries into Flatpak tree..."
 install -m755 "${SOURCE_DIR}/target/release/ilpanda" "${BUILD_DIR}/files/bin/ilpanda"
 install -m755 "${SOURCE_DIR}/target/release/ilpanda-mcp" "${BUILD_DIR}/files/bin/ilpanda-mcp"
+if [[ -f "${SOURCE_DIR}/target/release/ilpanda-vaultd" ]]; then
+    mkdir -p "${BUILD_DIR}/files/libexec"
+    install -m755 "${SOURCE_DIR}/target/release/ilpanda-vaultd" "${BUILD_DIR}/files/libexec/ilpanda-vaultd"
+fi
 
 # 5. Copy Desktop File, MetaInfo and Legal Docs
 install -m644 "${SOURCE_DIR}/io.github.d4ruerk.IlPanda.desktop" "${BUILD_DIR}/files/share/applications/io.github.d4ruerk.IlPanda.desktop"
@@ -94,7 +98,7 @@ flatpak build-finish "${BUILD_DIR}" \
 echo "🏛️ Exporting to OSTree repository..."
 rm -rf "${REPO_DIR}"
 ostree init --mode=archive-z2 --repo="${REPO_DIR}"
-flatpak build-export --disable-sandbox "${REPO_DIR}" "${BUILD_DIR}" master
+flatpak build-export "${REPO_DIR}" "${BUILD_DIR}" master
 
 # 10. Generate installable .flatpak bundle
 echo "📦 Generating standalone .flatpak bundle..."

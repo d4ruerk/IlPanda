@@ -2,6 +2,19 @@
 
 All notable changes to **IlPanda** are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/lang/en/).
 
+## [1.2.0] - 2026-12-21
+
+### Motore Must, YouTube/Shorts, RAM & DRM/EME
+- **Fix definitivo YouTube Auto-Skip & Shorts Lag** (`BUG-113`–`BUG-117`, `BUG-120`, `BUG-125`–`BUG-127`, `BUG-131`): rimosso lo spoofing `Chrome/134` su WebKitGTK e il monkey-patch `window.fetch` HTTP 204; riscritto il Video Controller con `IntersectionObserver` + cleanup `AbortController`; eliminati overlay `backdrop-filter` sopra `<video>` per preservare DMABUF direct-scanout; disattivato `createMediaElementSource` a volume <= 100%; compatibilità Trusted Types (zero `.innerHTML`) in Reader Mode e PiP.
+- **Memory Governor su telemetria PSS reale** (`BUG-084`): lettura reale `/proc/<pid>/smaps_rollup` (`Pss` + `SwapPss`) su Linux per mantenere YouTube sotto i 500 MB PSS.
+- **Nuovo crate `must-eme`** (`BUG-123`): astrazione copyright-free per EME/CDM con rilevamento automatico/opt-in locale su Linux (`ilpanda-cdm-helper`, verifica SHA-256 constant-time) e livello preparatorio per macOS/Windows; rimosso il toast DOM invasivo.
+
+### Privacy, Sicurezza, Sandbox & Estensioni
+- **Aether Audio Shield** (`BUG-135`–`BUG-137`, `BUG-145`, `BUG-146`, `BUG-150`): difesa completa contro tracciamento audio silenzioso/zero-volume (`OfflineAudioContext`, `copyFromChannel`, `AnalyserNode`, `DynamicsCompressorNode.reduction`, normalizzazione latenze/sampleRate, zero sentinella `__mustProtected`, `Function.prototype.toString` mascherato).
+- **Estensioni 7 Macro-Categorie & Deflate Hardening** (`BUG-061`, `BUG-063`, `BUG-065`, `BUG-066`, `BUG-070`, `BUG-072`, `BUG-073`, `BUG-138`): analizzatore manifest con 7 macro-categorie + Graceful Stubs anti-rottura; fix bounds-check Huffman/deflate, loop infinito i18n, symlink ZIP e semver padding.
+- **Fix Auto-Updater Download & Applicazione Automatica** (`BUG-048`, `BUG-049`, `BUG-050`): il pulsante *Aggiorna ora* nel banner ora scarica realmente il pacchetto compatibile con piattaforma/runtime (`.tar.gz`, `.AppImage`, `.flatpak`, macOS/Windows), verifica l'integrità SHA-256 constant-time quando pubblicata nella release, e applica l'aggiornamento atomicamente sul binario corrente con backup `.bak` di rollback (o staging locale sicuro in ambiente Flatpak senza `flatpak-spawn --host`) mostrando stato in tempo reale.
+- **Hardening Sandbox, Vault, Updater, Core, MCP, GUI & Flatpak** (`BUG-002`, `BUG-004`, `BUG-005`, `BUG-008`, `BUG-009`, `BUG-014`–`BUG-016`, `BUG-019`, `BUG-026`, `BUG-028`, `BUG-031`–`BUG-034`, `BUG-036`, `BUG-037`, `BUG-040`, `BUG-043`, `BUG-044`, `BUG-046`, `BUG-048`, `BUG-050`, `BUG-052`–`BUG-055`, `BUG-059`, `BUG-060`, `BUG-080`, `BUG-082`, `BUG-083`, `BUG-085`, `BUG-087`, `BUG-089`, `BUG-091`, `BUG-093`, `BUG-102`–`BUG-104`, `BUG-106`–`BUG-112`, `BUG-121`, `BUG-124`, `BUG-129`, `BUG-132`–`BUG-134`, `BUG-141`–`BUG-144`, `BUG-147`–`BUG-149`): traduzione 100% locale offline (rimosso MyMemory), Landlock RO-exec/RW-noexec fail-closed, `MADV_DONTDUMP`, `SO_PEERCRED` len check, fix XSS `panda://newtab`, Aether Fluid Motion System con `prefers-reduced-motion`, Flatpak hardened + `/app/libexec/ilpanda-vaultd`.
+
 ## [1.1.6] - 2026-12-20
 
 ### New Features & Improvements

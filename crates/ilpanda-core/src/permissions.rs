@@ -1,4 +1,4 @@
-//! Android-Style 4-State Permission Manager for Websites & Extensions
+//! 4-State Capability Permission Manager for Websites & Extensions
 //!
 //! Supports 4 coherent modes so neither websites nor extensions crash when denied:
 //! 1. `AlwaysAllow`      - Consenti sempre
@@ -29,6 +29,15 @@ pub enum PermissionType {
     Geolocation,
     Sensors,
     Midi,
+    // 7 Extension Macro-Category & Hardware Capability Pass variants (BUG-138)
+    Tabs,
+    TabAudio,
+    HostAccess,
+    DomainScopedNetwork,
+    WebUsb,
+    WebHid,
+    WebSerial,
+    WebBluetooth,
 }
 
 impl PermissionType {
@@ -42,6 +51,14 @@ impl PermissionType {
             PermissionType::Sensors,
             PermissionType::FileSystem,
             PermissionType::Midi,
+            PermissionType::Tabs,
+            PermissionType::TabAudio,
+            PermissionType::HostAccess,
+            PermissionType::DomainScopedNetwork,
+            PermissionType::WebUsb,
+            PermissionType::WebHid,
+            PermissionType::WebSerial,
+            PermissionType::WebBluetooth,
         ]
     }
 
@@ -58,6 +75,14 @@ impl PermissionType {
             Self::Geolocation => "geolocation",
             Self::Sensors => "sensors",
             Self::Midi => "midi",
+            Self::Tabs => "tabs",
+            Self::TabAudio => "tab_audio",
+            Self::HostAccess => "host_access",
+            Self::DomainScopedNetwork => "domain_network",
+            Self::WebUsb => "web_usb",
+            Self::WebHid => "web_hid",
+            Self::WebSerial => "web_serial",
+            Self::WebBluetooth => "web_bluetooth",
         }
     }
 
@@ -74,6 +99,14 @@ impl PermissionType {
             "geolocation" => Some(Self::Geolocation),
             "sensors" => Some(Self::Sensors),
             "midi" => Some(Self::Midi),
+            "tabs" => Some(Self::Tabs),
+            "tab_audio" => Some(Self::TabAudio),
+            "host_access" => Some(Self::HostAccess),
+            "domain_network" => Some(Self::DomainScopedNetwork),
+            "web_usb" => Some(Self::WebUsb),
+            "web_hid" => Some(Self::WebHid),
+            "web_serial" => Some(Self::WebSerial),
+            "web_bluetooth" => Some(Self::WebBluetooth),
             _ => None,
         }
     }
@@ -91,6 +124,14 @@ impl PermissionType {
             Self::Geolocation => "Posizione (GPS)",
             Self::Sensors => "Sensori Movimento",
             Self::Midi => "Dispositivi MIDI",
+            Self::Tabs => "Visibilità e Gestione Schede",
+            Self::TabAudio => "Audio e Media della Scheda",
+            Self::HostAccess => "Lettura e Modifica Pagine Web",
+            Self::DomainScopedNetwork => "Pass Rete per Dominio",
+            Self::WebUsb => "Dispositivi USB (WebUSB)",
+            Self::WebHid => "Dispositivi HID (WebHID)",
+            Self::WebSerial => "Porte Seriali (WebSerial)",
+            Self::WebBluetooth => "Bluetooth (WebBluetooth)",
         }
     }
 }
@@ -105,7 +146,7 @@ pub enum SubjectKind {
 pub enum PermissionState {
     /// Consenti sempre
     AlwaysAllow,
-    /// Consenti solo una volta (Android-style one-time grant)
+    /// Consenti solo una volta (Capability Pass one-time grant)
     AllowOnce,
     /// Non consentire
     AlwaysDeny,
@@ -473,10 +514,25 @@ impl PermissionInterceptor {
                 data_type: "network".to_string(),
                 mock_value: "blocked".to_string(),
             },
-            PermissionType::PageReadWrite => MockResponse {
+            PermissionType::PageReadWrite | PermissionType::HostAccess => MockResponse {
                 success: true,
                 data_type: "noop".to_string(),
                 mock_value: "{}".to_string(),
+            },
+            PermissionType::Tabs => MockResponse {
+                success: true,
+                data_type: "array".to_string(),
+                mock_value: "[]".to_string(),
+            },
+            PermissionType::TabAudio
+            | PermissionType::DomainScopedNetwork
+            | PermissionType::WebUsb
+            | PermissionType::WebHid
+            | PermissionType::WebSerial
+            | PermissionType::WebBluetooth => MockResponse {
+                success: false,
+                data_type: "capability_denied".to_string(),
+                mock_value: "PermissionDeniedError".to_string(),
             },
         }
     }

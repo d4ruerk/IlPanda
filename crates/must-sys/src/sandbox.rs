@@ -166,14 +166,8 @@ fn is_executable_file(path: &Path) -> bool {
 
 /// Probes whether `bwrap` (bubblewrap) is installed and executable for WebKitGTK native sandboxing.
 pub fn probe_bwrap_available() -> bool {
-    let mut candidates = Vec::new();
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            candidates.push(dir.join("bwrap"));
-        }
-    }
-    candidates.push(PathBuf::from("/usr/bin/bwrap"));
-    candidates.push(PathBuf::from("/bin/bwrap"));
+    // BUG-005: Never probe untrusted user PATH; allow only verified system absolute paths.
+    let candidates = [PathBuf::from("/usr/bin/bwrap"), PathBuf::from("/bin/bwrap")];
     for candidate in candidates {
         if is_executable_file(&candidate)
             && Command::new(&candidate)
@@ -397,8 +391,10 @@ unsafe fn apply_landlock_fence(
         handled_fs |= ACCESS_FS_TRUNCATE;
     }
 
+    // BUG-002: Strictly separate RO-exec from RW-noexec (never grant EXECUTE, MAKE_SYM, MAKE_CHAR, MAKE_BLOCK on writable dirs).
     let access_fs_read: u64 = ACCESS_FS_EXECUTE | ACCESS_FS_READ_FILE | ACCESS_FS_READ_DIR;
-    let access_fs_rw: u64 = handled_fs;
+    let access_fs_rw: u64 = handled_fs
+        & !(ACCESS_FS_EXECUTE | ACCESS_FS_MAKE_CHAR | ACCESS_FS_MAKE_BLOCK | ACCESS_FS_MAKE_SYM);
 
     let attr = LandlockRulesetAttr {
         handled_access_fs: handled_fs,
@@ -413,36 +409,47 @@ unsafe fn apply_landlock_fence(
         return Err(*libc::__errno_location());
     }
 
-    let allow_path = |c_path: &std::ffi::CStr, access: u64| {
+    // BUG-004: Return explicit Result from allow_path so mandatory rootfs confinement fails closed.
+    let allow_path = |c_path: &std::ffi::CStr, access: u64| -> Result<(), i32> {
         let fd = libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
-        if fd >= 0 {
-            let rule = LandlockPathBeneathAttr {
-                allowed_access: access,
-                parent_fd: fd,
-            };
-            let _ = libc::syscall(
-                SYS_LANDLOCK_ADD_RULE,
-                ruleset_fd,
-                LANDLOCK_RULE_PATH_BENEATH,
-                &rule as *const LandlockPathBeneathAttr,
-                0 as libc::c_uint,
-            );
-            libc::close(fd);
+        if fd < 0 {
+            return Err(*libc::__errno_location());
+        }
+        let rule = LandlockPathBeneathAttr {
+            allowed_access: access,
+            parent_fd: fd,
+        };
+        let r = libc::syscall(
+            SYS_LANDLOCK_ADD_RULE,
+            ruleset_fd,
+            LANDLOCK_RULE_PATH_BENEATH,
+            &rule as *const LandlockPathBeneathAttr,
+            0 as libc::c_uint,
+        );
+        let err = if r < 0 { *libc::__errno_location() } else { 0 };
+        libc::close(fd);
+        if r < 0 {
+            Err(err)
+        } else {
+            Ok(())
         }
     };
 
     if let Some(p) = allow_rw_rootfs {
-        allow_path(p, access_fs_rw);
+        if let Err(e) = allow_path(p, access_fs_rw) {
+            libc::close(ruleset_fd);
+            return Err(e);
+        }
     }
     if allow_tmp {
-        allow_path(c"/tmp", access_fs_rw);
+        let _ = allow_path(c"/tmp", access_fs_rw);
     }
-    allow_path(c"/usr", access_fs_read);
-    allow_path(c"/lib", access_fs_read);
-    allow_path(c"/lib64", access_fs_read);
-    allow_path(c"/etc/ssl", access_fs_read);
-    allow_path(c"/etc/ca-certificates", access_fs_read);
-    allow_path(c"/etc/pki", access_fs_read);
+    let _ = allow_path(c"/usr", access_fs_read);
+    let _ = allow_path(c"/lib", access_fs_read);
+    let _ = allow_path(c"/lib64", access_fs_read);
+    let _ = allow_path(c"/etc/ssl", access_fs_read);
+    let _ = allow_path(c"/etc/ca-certificates", access_fs_read);
+    let _ = allow_path(c"/etc/pki", access_fs_read);
 
     let res = libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0 as libc::c_uint);
     let err = if res < 0 {

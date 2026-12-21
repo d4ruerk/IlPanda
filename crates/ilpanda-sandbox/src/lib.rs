@@ -229,9 +229,10 @@ impl SandboxSupervisor {
         tab_pid: Option<u32>,
     ) -> anyhow::Result<PathBuf> {
         let safe_tab_id = sanitize_tab_id(tab_id)?;
+        let norm_domain = domain.trim().to_ascii_lowercase();
         {
             let blacklist = self.blacklisted_domains.read().await;
-            if blacklist.contains(domain) {
+            if blacklist.contains(&norm_domain) {
                 anyhow::bail!(
                     "Zero-Trust Access Block: Domain '{}' is blacklisted due to a prior sandbox escape attempt",
                     domain
@@ -242,7 +243,17 @@ impl SandboxSupervisor {
         let tab_vfs = self
             .base_vfs_root
             .join(format!("must-container-{}", safe_tab_id));
-        fs::create_dir_all(&tab_vfs)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut b = fs::DirBuilder::new();
+            b.recursive(true).mode(0o700);
+            b.create(&tab_vfs)?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir_all(&tab_vfs)?;
+        }
 
         let canaries = vec![
             tab_vfs.join("Login Data"),
@@ -266,6 +277,7 @@ impl SandboxSupervisor {
         };
 
         let mut lock = self.active_sandboxes.write().await;
+        lock.retain(|s| s.tab_id != safe_tab_id);
         lock.push(sandbox);
 
         Ok(tab_vfs)
@@ -307,7 +319,7 @@ impl SandboxSupervisor {
 
             {
                 let mut bl = self.blacklisted_domains.write().await;
-                bl.insert(domain.clone());
+                bl.insert(domain.trim().to_ascii_lowercase());
             }
 
             let _ = fs::remove_dir_all(&sandbox.vfs_path);
@@ -345,6 +357,9 @@ impl SandboxSupervisor {
             };
 
             let mut log = self.intrusion_log.write().await;
+            if log.len() >= 1024 {
+                log.remove(0);
+            }
             log.push(incident.clone());
 
             Ok(incident)
@@ -395,6 +410,9 @@ impl SandboxSupervisor {
                                 rt.spawn(async move {
                                     let _ = sup_task.trigger_canary_tripwire(&tab_id, &path).await;
                                 });
+                            } else {
+                                // BUG-028: Fail-closed synchronous purge if no Tokio runtime handle was captured
+                                let _ = fs::remove_dir_all(&vfs_path);
                             }
                         }
                     }
@@ -407,7 +425,8 @@ impl SandboxSupervisor {
     }
 
     pub async fn is_domain_blacklisted(&self, domain: &str) -> bool {
-        self.blacklisted_domains.read().await.contains(domain)
+        let norm = domain.trim().to_ascii_lowercase();
+        self.blacklisted_domains.read().await.contains(&norm)
     }
 
     pub async fn get_intrusion_incidents(&self) -> Vec<IntrusionIncident> {

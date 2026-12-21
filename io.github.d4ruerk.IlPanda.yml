@@ -6,8 +6,6 @@ command: ilpanda
 
 finish-args:
   # IPC and display sockets
-  - --share=ipc
-  - --socket=fallback-x11
   - --socket=wayland
   - --socket=pulseaudio
   - --filesystem=xdg-run/pipewire-0:ro
@@ -15,8 +13,7 @@ finish-args:
   - --share=network
   - --device=dri
 
-  # Filesystem permissions (sandboxed ~/.var/app/io.github.d4ruerk.IlPanda for data/config)
-  - --filesystem=xdg-download
+  # Filesystem access mediated strictly via XDG Desktop Portals (Zero host filesystem exposure)
 
   # Freedesktop Portals (DynamicLauncher for WebApps, Update Notifications)
   - --talk-name=org.freedesktop.portal.DynamicLauncher
@@ -32,13 +29,6 @@ build-options:
     CARGO_HOME: /run/build/ilpanda/cargo
 
 modules:
-  - name: zypak
-    buildsystem: cmake-ninja
-    sources:
-      - type: git
-        url: https://github.com/refi64/zypak.git
-        tag: v2024.03
-
   - name: ilpanda
     buildsystem: simple
     build-commands:
@@ -47,6 +37,7 @@ modules:
       # Install executables
       - install -Dm755 target/release/ilpanda /app/bin/ilpanda
       - install -Dm755 target/release/ilpanda-mcp /app/bin/ilpanda-mcp
+      - install -Dm755 target/release/ilpanda-vaultd /app/libexec/ilpanda-vaultd
       # Install desktop file and metainfo
       - install -Dm644 io.github.d4ruerk.IlPanda.desktop /app/share/applications/io.github.d4ruerk.IlPanda.desktop
       - install -Dm644 io.github.d4ruerk.IlPanda.metainfo.xml /app/share/metainfo/io.github.d4ruerk.IlPanda.metainfo.xml

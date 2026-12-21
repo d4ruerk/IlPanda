@@ -6,7 +6,7 @@ SOURCE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DIST_DIR="${SOURCE_DIR}/dist"
 APP_NAME="IlPanda.app"
 APP_DIR="${DIST_DIR}/${APP_NAME}"
-VERSION="1.1.6"
+VERSION="1.2.0"
 
 echo "🐼 ========================================================="
 echo "🐼 Building IlPanda Browser v${VERSION} for macOS (Apple Silicon & Intel)"

@@ -32,6 +32,11 @@
     <binary>ilpanda-mcp</binary>
   </provides>
   <releases>
+    <release version="1.2.0" date="2026-12-21">
+      <description>
+        <p>IlPanda 1.2.0 — Motore Must ottimizzato per YouTube/Shorts, Aether Audio Shield, RAM PSS reale (&lt;500 MB target), Estensioni 7 Macro-Categorie, crate must-eme DRM/EME Linux, Aether Fluid Motion System e hardening di sicurezza completo.</p>
+      </description>
+    </release>
     <release version="1.1.9" date="2026-12-20">
       <description>
         <p>IlPanda v1.1.9: Applied and verified Fase 0 findings from the security/memory/UI audit report — fixed GTK3 UAF widget destruction ordering in viewport/profile/tab teardown, wired WebKitWebContext memory pressure cap directly for WebKitWebProcess alongside NetworkProcess and recalibrated MustMemoryGovernor budgets, initialized startup profile context ID and freed D-Bus node info, hardened Linux child/daemon confinement checks (fail-closed rlimit/PR_SET_NO_NEW_PRIVS/Landlock and peer UID verification), constant-time-guarded vault MAC check, fail-closed OS CSPRNG session token generation, strict Host header and control-char validation on the loopback bridge, removed active-webview fallback on script message handlers, hardened drag-and-drop store URL parsing, streaming SHA-256 hashing and IPv6 Teredo/bracketed curl --resolve and header CRLF checks in downloads, private 0700 temp directories for SQLite import and UI audio cache, canonical path/symlink checks on wallpapers, strict boolean config parsing, HTTPS-only redirect enforcement and removal of unverified auto flatpak install in updater, fixed-stack MCP line draining, fail-closed extension version compare, bounded non-fail-open AdBlock URL matching, removed password query-string fallback and added URL scheme sanitization and JS line-separator escaping in UI, cleaned up Settings Info card (moved update toggles to Sistema, removed unverified static pills, replaced hardcoded muted color with CSS variable), and added PipeWire/glibc allocator env flags to Flatpak build while keeping ilpanda-vaultd excluded from release bundles.</p>

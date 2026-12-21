@@ -638,8 +638,14 @@ impl IlPandaMcpServer {
                     "TemporaryOneHour" => PermissionState::TemporaryOneHour,
                     "TemporarySession" => PermissionState::TemporarySession,
                     "TemporaryActiveTabOnly" => {
-                        PermissionState::TemporaryActiveTabOnly("tab-1".to_string())
+                        let tab = args
+                            .get("tab_id")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("tab-1");
+                        PermissionState::TemporaryActiveTabOnly(tab.to_string())
                     }
+                    "AllowOnce" => PermissionState::AllowOnce,
                     "AlwaysDeny" => PermissionState::AlwaysDeny,
                     "AskEveryTime" => PermissionState::AskEveryTime,
                     "SimulatedFake" => PermissionState::SimulatedFake,
@@ -723,7 +729,7 @@ impl IlPandaMcpServer {
             {
                 "uri": "ilpanda://status",
                 "name": "Browser Health & Zero-Trust Status",
-                "description": "Live status of IlPanda Browser v1.1.3, security metrics, and active theme",
+                "description": format!("Live status of IlPanda Browser v{}, security metrics, and active theme", env!("CARGO_PKG_VERSION")),
                 "mimeType": "application/json"
             },
             {

@@ -268,7 +268,7 @@ impl ResolvedThemePalette {
         };
 
         format!(
-            r#"/* IlPanda Must Browser — v1.1.4 Liquid Glass & Dynamic Adaptive Chrome */
+            r#"/* IlPanda Must Browser — v1.2.0 Aether Fluid & Dynamic Adaptive Chrome */
 window, .must-window {{
     background-color: {frame_bg};
     color: {fg};
@@ -2535,11 +2535,38 @@ impl InternalPagesRenderer {
       border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 12px;
     }}
     .nt-modal h3 {{ margin: 0; font-size: 1.05em; }}
+    /* Aether Fluid Motion System (v1.2.0 — BUG-124, GPL-3.0-or-later) */
+    :root {{
+      --aether-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+      --aether-ease-snappy: cubic-bezier(0.2, 0.85, 0.3, 1);
+      --aether-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+      --aether-dur-micro: 140ms;
+      --aether-dur-panel: 260ms;
+      --aether-dur-page: 300ms;
+    }}
+    @keyframes aether-sheet-in {{
+      from {{ opacity: 0; transform: translateY(10px) scale(0.975); }}
+      to   {{ opacity: 1; transform: translateY(0) scale(1); }}
+    }}
+    @keyframes aether-pill-pulse {{
+      from {{ opacity: 0.72; transform: scale(0.96); }}
+      to   {{ opacity: 1; transform: scale(1); }}
+    }}
+    .nt-modal {{ animation: aether-sheet-in var(--aether-dur-panel) var(--aether-ease-spring) both; will-change: transform, opacity; }}
+    .nt-tile, .nt-gear {{ transition: transform var(--aether-dur-micro) var(--aether-ease-snappy), opacity var(--aether-dur-micro) var(--aether-ease-snappy); }}
+    .nt-tile:active, .nt-gear:active {{ transform: scale(0.965); }}
+    @media (prefers-reduced-motion: reduce) {{
+      *, *::before, *::after {{
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }}
+    }}
   </style>
 </head>
 <body>
   <div class="nt-bg-fixed" aria-hidden="true"></div>
-  <section class="nt-hero" onclick="if(event.target===this && '{wp_src}' && {wp_click}) window.location.href='{wp_src}';">
+  <section class="nt-hero" id="nt-hero" data-wp-src="{wp_src}" data-wp-click="{wp_click}">
     <div class="nt-top">
       <div id="nt-clock" class="nt-clock">--:--</div>
       <div class="nt-tiles">
@@ -2611,6 +2638,17 @@ impl InternalPagesRenderer {
     updateClock();
     setInterval(updateClock, 10000);
 
+    (function() {{
+      var hero = document.getElementById('nt-hero');
+      if (hero) {{
+        hero.addEventListener('click', function(ev) {{
+          if (ev.target !== hero) return;
+          var src = hero.getAttribute('data-wp-src') || '';
+          var allow = hero.getAttribute('data-wp-click') === 'true';
+          if (allow && /^https?:\/\//i.test(src)) window.location.href = src;
+        }});
+      }}
+    }})();
     function scrollToNews() {{
       const sec = document.getElementById('news-section');
       if (sec) sec.scrollIntoView({{ behavior: 'smooth' }});

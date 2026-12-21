@@ -46,7 +46,7 @@ use ilpanda_ui::{
     AdaptiveChromaticEngine, InternalPagesRenderer, RgbColor, RuntimeStatusSnapshot,
     VaultEntryView, WebAppView,
 };
-use ilpanda_updater::{PandaUpdater, UpdateStatus};
+use ilpanda_updater::{AppliedUpdateOutcome, GitHubRelease, PandaUpdater, UpdateStatus};
 use ilpanda_webapp::{WebAppIsolationMode, WebAppManager};
 use must_backend_webkit::{WebKitAdapter, WebKitSandboxReport};
 use must_extensions::MustExtensionManager;
@@ -118,6 +118,7 @@ struct UiShellHandles {
     ctx_banner_lbl: *mut c_void,
     update_banner: *mut c_void,
     update_banner_lbl: *mut c_void,
+    update_banner_btn_now: *mut c_void,
     current_context: Option<WebContextHandle>,
     webapp_mode: bool,
 }
@@ -171,6 +172,7 @@ impl UiShellHandles {
             ctx_banner_lbl: ptr::null_mut(),
             update_banner: ptr::null_mut(),
             update_banner_lbl: ptr::null_mut(),
+            update_banner_btn_now: ptr::null_mut(),
             current_context: None,
             webapp_mode: false,
         }
@@ -193,8 +195,18 @@ static LAST_PERM_PROMPT: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 /// Thread-safe queue of `(webview_raw_ptr, js_code)` produced by background workers (e.g. online translator)
 /// and drained safely on the GTK main loop.
 static PENDING_JS_QUEUE: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+struct UpdateFeedback {
+    message: String,
+    show_action_button: bool,
+    open_fallback_url: Option<String>,
+}
+
+static UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+type PendingUpdateInfo = (String, String, String, bool, Option<GitHubRelease>);
 /// Pending GitHub update notification produced by the background updater thread.
-static PENDING_UPDATE_INFO: Mutex<Option<(String, String, String, bool)>> = Mutex::new(None);
+static PENDING_UPDATE_INFO: Mutex<Option<PendingUpdateInfo>> = Mutex::new(None);
+/// Live progress/completion feedback for interactive update download & apply.
+static PENDING_UPDATE_FEEDBACK: Mutex<Option<UpdateFeedback>> = Mutex::new(None);
 static LIVE_WEBVIEWS: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
 
 fn mark_webview_live(ptr: *mut c_void) {
@@ -227,10 +239,9 @@ fn is_webview_live(ptr: *mut c_void) -> bool {
 }
 
 fn safe_cstr(s: &str) -> CString {
-    CString::new(s).unwrap_or_else(|_| {
-        let cleaned: String = s.chars().filter(|c| *c != '\0').collect();
-        CString::new(cleaned).unwrap_or_default()
-    })
+    // BUG-134: Truncate at the first NUL byte instead of silently concatenating fragments
+    let truncated = s.split('\0').next().unwrap_or("");
+    CString::new(truncated).unwrap_or_default()
 }
 
 fn lock_session() -> std::sync::MutexGuard<'static, Option<BrowserSession>> {
@@ -426,6 +437,7 @@ struct BrowserSession {
     live_site_color: Option<RgbColor>,
     pending_update_version: Option<String>,
     pending_update_url: Option<String>,
+    pending_update_release: Option<GitHubRelease>,
 }
 
 #[derive(Clone, Copy)]
@@ -1795,6 +1807,7 @@ impl GuiRunner {
                 live_site_color: None,
                 pending_update_version: None,
                 pending_update_url: None,
+                pending_update_release: None,
             });
         }
 
@@ -2268,6 +2281,7 @@ impl GuiRunner {
         Self::set_shell_handle(|h| {
             h.update_banner = update_banner;
             h.update_banner_lbl = upd_lbl;
+            h.update_banner_btn_now = btn_upd_now;
         });
 
         (gtk.g_signal_connect_data)(
@@ -3128,14 +3142,59 @@ impl GuiRunner {
                 } = status
                 {
                     if latest_version != dismissed {
+                        let mut auto_applied_msg: Option<String> = None;
                         if auto_apply {
                             if let Some(ref rel) = release_opt {
-                                match PandaUpdater::download_and_stage_update(rel, &updates_dir) {
-                                    Ok(p) => {
+                                match PandaUpdater::download_verify_and_apply_update(
+                                    rel,
+                                    &updates_dir,
+                                ) {
+                                    Ok(AppliedUpdateOutcome::AppliedRestartRequired {
+                                        version,
+                                        installed_path,
+                                        sha256_verified,
+                                        ..
+                                    }) => {
+                                        let v_tag = if sha256_verified {
+                                            " (SHA-256 verificato)"
+                                        } else {
+                                            ""
+                                        };
                                         println!(
-                                            "🔄 Aggiornamento {} scaricato in {}",
-                                            latest_version,
-                                            p.display()
+                                            "🔄 Aggiornamento {} applicato in {}{}",
+                                            version,
+                                            installed_path.display(),
+                                            v_tag
+                                        );
+                                        auto_applied_msg = Some(format!(
+                                            "✅ Aggiornamento {} scaricato{} e applicato automaticamente! Riavvia IlPanda per usare la nuova versione.",
+                                            version, v_tag
+                                        ));
+                                    }
+                                    Ok(AppliedUpdateOutcome::StagedForFlatpak {
+                                        version,
+                                        bundle_path,
+                                        command_hint,
+                                        ..
+                                    }) => {
+                                        println!(
+                                            "📦 Pacchetto Flatpak {} scaricato in {} (esegui: {})",
+                                            version,
+                                            bundle_path.display(),
+                                            command_hint
+                                        );
+                                    }
+                                    Ok(AppliedUpdateOutcome::StagedManualInstall {
+                                        version,
+                                        artifact_path,
+                                        reason,
+                                        ..
+                                    }) => {
+                                        println!(
+                                            "📦 Aggiornamento {} scaricato in {} ({})",
+                                            version,
+                                            artifact_path.display(),
+                                            reason
                                         );
                                     }
                                     Err(e) => {
@@ -3144,7 +3203,17 @@ impl GuiRunner {
                                 }
                             }
                         }
-                        if notify_user {
+                        if let Some(msg) = auto_applied_msg {
+                            if notify_user {
+                                if let Ok(mut fb) = PENDING_UPDATE_FEEDBACK.lock() {
+                                    *fb = Some(UpdateFeedback {
+                                        message: msg,
+                                        show_action_button: false,
+                                        open_fallback_url: None,
+                                    });
+                                }
+                            }
+                        } else if notify_user {
                             let target_url = release_opt
                                 .as_ref()
                                 .and_then(PandaUpdater::pick_platform_asset)
@@ -3156,6 +3225,7 @@ impl GuiRunner {
                                     target_url,
                                     instruction_message,
                                     is_flatpak,
+                                    release_opt,
                                 ));
                             }
                         }
@@ -5506,12 +5576,8 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
         js_result: *mut c_void,
         user_data: *mut c_void,
     ) {
-        if !is_webview_live(user_data)
-            && !Self::shell_handles()
-                .webview
-                .map(|w| is_webview_live(w.as_raw()))
-                .unwrap_or(false)
-        {
+        // BUG-129: Validate user_data WebView handle once upfront before acquiring SESSION
+        if !is_webview_live(user_data) {
             return;
         }
         let (webkit, downloads, dl_dir, dl_enabled) = {
@@ -5584,7 +5650,18 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                             || v4.is_link_local()
                             || v4.is_unspecified()
                     }
-                    std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+                    std::net::IpAddr::V6(v6) => {
+                        v6.is_loopback()
+                            || v6.is_unspecified()
+                            || v6.is_unique_local()
+                            || v6.is_unicast_link_local()
+                            || v6.to_ipv4_mapped().is_some_and(|v4| {
+                                v4.is_loopback()
+                                    || v4.is_private()
+                                    || v4.is_link_local()
+                                    || v4.is_unspecified()
+                            })
+                    }
                 })
                 .unwrap_or(false);
             if is_local_name || is_private_ip {
@@ -7432,22 +7509,52 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                 std::thread::spawn(move || {
                     let updater = PandaUpdater::new(&cur_ver);
                     let (status, release_opt) = updater.check_latest_update();
-                    if let UpdateStatus::UpdateAvailable {
-                        latest_version,
-                        release_url,
-                        is_flatpak,
-                        instruction_message,
-                        ..
-                    } = status
-                    {
-                        let target_url = release_opt
-                            .as_ref()
-                            .and_then(PandaUpdater::pick_platform_asset)
-                            .map(|a| a.browser_download_url.clone())
-                            .unwrap_or(release_url);
-                        if let Ok(mut slot) = PENDING_UPDATE_INFO.lock() {
-                            *slot =
-                                Some((latest_version, target_url, instruction_message, is_flatpak));
+                    match status {
+                        UpdateStatus::UpdateAvailable {
+                            latest_version,
+                            release_url,
+                            is_flatpak,
+                            instruction_message,
+                            ..
+                        } => {
+                            let target_url = release_opt
+                                .as_ref()
+                                .and_then(PandaUpdater::pick_platform_asset)
+                                .map(|a| a.browser_download_url.clone())
+                                .unwrap_or(release_url);
+                            if let Ok(mut slot) = PENDING_UPDATE_INFO.lock() {
+                                *slot = Some((
+                                    latest_version,
+                                    target_url,
+                                    instruction_message,
+                                    is_flatpak,
+                                    release_opt,
+                                ));
+                            }
+                        }
+                        UpdateStatus::UpToDate => {
+                            if let Ok(mut fb) = PENDING_UPDATE_FEEDBACK.lock() {
+                                *fb = Some(UpdateFeedback {
+                                    message: format!(
+                                        "✅ IlPanda v{} è già aggiornato all'ultima versione disponibile.",
+                                        cur_ver
+                                    ),
+                                    show_action_button: false,
+                                    open_fallback_url: None,
+                                });
+                            }
+                        }
+                        UpdateStatus::CheckFailed(err) => {
+                            if let Ok(mut fb) = PENDING_UPDATE_FEEDBACK.lock() {
+                                *fb = Some(UpdateFeedback {
+                                    message: format!(
+                                        "⚠️ Controllo aggiornamenti non riuscito: {}",
+                                        err
+                                    ),
+                                    show_action_button: false,
+                                    open_fallback_url: None,
+                                });
+                            }
                         }
                     }
                 });
@@ -10774,12 +10881,13 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
 
         // 2. Display GitHub update banner if background check found a newer release
         let pending_upd = PENDING_UPDATE_INFO.lock().ok().and_then(|mut s| s.take());
-        if let Some((latest_ver, target_url, _msg, is_flatpak)) = pending_upd {
+        if let Some((latest_ver, target_url, _msg, is_flatpak, release_opt)) = pending_upd {
             let gtk_opt = {
                 let mut guard = lock_session();
                 if let Some(s) = guard.as_mut() {
                     s.pending_update_version = Some(latest_ver.clone());
                     s.pending_update_url = Some(target_url);
+                    s.pending_update_release = release_opt;
                     Some(s.gtk)
                 } else {
                     None
@@ -10790,21 +10898,55 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
                 if !handles.update_banner_lbl.is_null() {
                     let text = if is_flatpak {
                         format!(
-                            "🐼 Nuova versione {} disponibile! Clicca Aggiorna ora per scaricare il pacchetto Flatpak o usa 'flatpak update'.",
+                            "🐼 Nuova versione {} disponibile! Clicca Aggiorna ora per scaricare il pacchetto Flatpak verificato.",
                             latest_ver
                         )
                     } else {
                         format!(
-                            "🐼 Nuova versione {} disponibile su GitHub! Vuoi aggiornare IlPanda?",
+                            "🐼 Nuova versione {} disponibile! Clicca Aggiorna ora per scaricarla e applicarla automaticamente.",
                             latest_ver
                         )
                     };
                     let c_txt = safe_cstr(&text);
                     (gtk.gtk_label_set_text)(handles.update_banner_lbl, c_txt.as_ptr());
                 }
+                if !handles.update_banner_btn_now.is_null() {
+                    (gtk.gtk_widget_set_visible)(handles.update_banner_btn_now, 1);
+                }
                 if !handles.update_banner.is_null() {
                     (gtk.gtk_widget_set_visible)(handles.update_banner, 1);
                 }
+            }
+        }
+
+        // 3. Apply interactive update download/verification/apply feedback on the GTK main loop
+        let pending_fb = PENDING_UPDATE_FEEDBACK
+            .lock()
+            .ok()
+            .and_then(|mut s| s.take());
+        if let Some(fb) = pending_fb {
+            let gtk_opt = {
+                let guard = lock_session();
+                guard.as_ref().map(|s| s.gtk)
+            };
+            if let Some(gtk) = gtk_opt {
+                let handles = Self::shell_handles();
+                if !handles.update_banner_lbl.is_null() {
+                    let c_txt = safe_cstr(&fb.message);
+                    (gtk.gtk_label_set_text)(handles.update_banner_lbl, c_txt.as_ptr());
+                }
+                if !handles.update_banner_btn_now.is_null() {
+                    (gtk.gtk_widget_set_visible)(
+                        handles.update_banner_btn_now,
+                        if fb.show_action_button { 1 } else { 0 },
+                    );
+                }
+                if !handles.update_banner.is_null() {
+                    (gtk.gtk_widget_set_visible)(handles.update_banner, 1);
+                }
+            }
+            if let Some(url) = fb.open_fallback_url {
+                Self::open_url_in_new_tab(&url);
             }
         }
         1
@@ -10812,22 +10954,134 @@ setTimeout(function(){{if(navigator.clipboard&&navigator.clipboard.writeText)nav
 
     unsafe extern "C" fn on_update_now_clicked(_w: *mut c_void, _d: *mut c_void) {
         Self::play_ui_sound();
-        let (gtk, url_opt) = {
+        if UPDATE_IN_PROGRESS.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (gtk, release_opt, url_opt, updates_dir_opt) = {
             let guard = lock_session();
             match guard.as_ref() {
-                Some(s) => (Some(s.gtk), s.pending_update_url.clone()),
-                None => (None, None),
+                Some(s) => (
+                    Some(s.gtk),
+                    s.pending_update_release.clone(),
+                    s.pending_update_url.clone(),
+                    Some(s.data_dir.join("updates")),
+                ),
+                None => (None, None, None, None),
             }
         };
+
+        let Some(updates_dir) = updates_dir_opt else {
+            UPDATE_IN_PROGRESS.store(false, Ordering::SeqCst);
+            return;
+        };
+
         if let Some(gtk) = gtk {
-            let b = Self::shell_handles().update_banner;
-            if !b.is_null() {
-                (gtk.gtk_widget_set_visible)(b, 0);
+            let handles = Self::shell_handles();
+            if !handles.update_banner_lbl.is_null() {
+                let c_txt = safe_cstr(
+                    "⏳ Scaricamento, verifica SHA-256 e applicazione aggiornamento in corso...",
+                );
+                (gtk.gtk_label_set_text)(handles.update_banner_lbl, c_txt.as_ptr());
+            }
+            if !handles.update_banner_btn_now.is_null() {
+                (gtk.gtk_widget_set_visible)(handles.update_banner_btn_now, 0);
+            }
+            if !handles.update_banner.is_null() {
+                (gtk.gtk_widget_set_visible)(handles.update_banner, 1);
             }
         }
-        let target = url_opt
+
+        let fallback_url = url_opt
             .unwrap_or_else(|| "https://github.com/d4ruerk/IlPanda/releases/latest".to_string());
-        Self::open_url_in_new_tab(&target);
+
+        std::thread::spawn(move || {
+            let release_res = match release_opt {
+                Some(rel) => Ok(rel),
+                None => PandaUpdater::fetch_latest_release(),
+            };
+            let feedback = match release_res.and_then(|rel| {
+                PandaUpdater::download_verify_and_apply_update(&rel, &updates_dir)
+            }) {
+                Ok(AppliedUpdateOutcome::AppliedRestartRequired {
+                    version,
+                    sha256_verified,
+                    ..
+                }) => {
+                    let v_tag = if sha256_verified {
+                        " (SHA-256 verificato)"
+                    } else {
+                        ""
+                    };
+                    UpdateFeedback {
+                        message: format!(
+                            "✅ Aggiornamento {} scaricato{} e applicato! Riavvia IlPanda per completare l'aggiornamento.",
+                            version, v_tag
+                        ),
+                        show_action_button: false,
+                        open_fallback_url: None,
+                    }
+                }
+                Ok(AppliedUpdateOutcome::StagedForFlatpak {
+                    version,
+                    bundle_path,
+                    sha256_verified,
+                    command_hint,
+                }) => {
+                    let v_tag = if sha256_verified {
+                        " (SHA-256 verificato)"
+                    } else {
+                        ""
+                    };
+                    UpdateFeedback {
+                        message: format!(
+                            "📦 Pacchetto Flatpak {} scaricato{} in {}. Esegui: {}",
+                            version,
+                            v_tag,
+                            bundle_path.display(),
+                            command_hint
+                        ),
+                        show_action_button: false,
+                        open_fallback_url: None,
+                    }
+                }
+                Ok(AppliedUpdateOutcome::StagedManualInstall {
+                    version,
+                    artifact_path,
+                    sha256_verified,
+                    reason,
+                }) => {
+                    let v_tag = if sha256_verified {
+                        " (SHA-256 verificato)"
+                    } else {
+                        ""
+                    };
+                    UpdateFeedback {
+                        message: format!(
+                            "📦 Aggiornamento {} scaricato{} in {} ({}).",
+                            version,
+                            v_tag,
+                            artifact_path.display(),
+                            reason
+                        ),
+                        show_action_button: false,
+                        open_fallback_url: None,
+                    }
+                }
+                Err(err) => UpdateFeedback {
+                    message: format!(
+                        "⚠️ Aggiornamento automatico non riuscito: {}. Aperta la pagina release di GitHub.",
+                        err
+                    ),
+                    show_action_button: true,
+                    open_fallback_url: Some(fallback_url),
+                },
+            };
+
+            if let Ok(mut slot) = PENDING_UPDATE_FEEDBACK.lock() {
+                *slot = Some(feedback);
+            }
+            UPDATE_IN_PROGRESS.store(false, Ordering::SeqCst);
+        });
     }
 
     unsafe extern "C" fn on_update_later_clicked(_w: *mut c_void, _d: *mut c_void) {

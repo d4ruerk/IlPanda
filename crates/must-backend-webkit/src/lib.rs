@@ -33,7 +33,7 @@ impl Default for LegacyCompatHooks {
     fn default() -> Self {
         Self {
             cache_model: 0, // DOCUMENT_VIEWER: lowest baseline RAM footprint
-            dns_prefetching: true,
+            dns_prefetching: false,
             hyperlink_auditing: false,
             force_software_compositing: std::env::var("WEBKIT_DISABLE_COMPOSITING_MODE").as_deref()
                 == Ok("1"),
@@ -364,12 +364,6 @@ impl WebKitAdapter {
 
     pub fn user_content_manager_raw(&self, view: WebViewHandle) -> *mut std::ffi::c_void {
         self.runtime.user_content_manager_raw(view)
-    }
-
-    pub fn extract_js_result_string_ptr(&self, js_result: *mut std::ffi::c_void) -> Option<String> {
-        // Note: `extract_js_result_string` is only called from the GTK signal handler in `gui.rs`.
-        let _ = js_result;
-        None
     }
 
     pub fn compile_and_apply_content_filter(

@@ -1,7 +1,7 @@
 # Maintainer: d4ruerk <https://github.com/d4ruerk>
 # Arch Linux / CachyOS native package recipe for IlPanda Must Browser
 pkgname=ilpanda
-pkgver=1.1.6
+pkgver=1.2.0
 pkgrel=1
 pkgdesc="Privacy-first Rust web browser powered by the Must architecture (adaptive auto-hiding UI, Chrome & Firefox extensions)"
 arch=('x86_64' 'aarch64')

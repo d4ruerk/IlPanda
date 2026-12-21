@@ -32,7 +32,15 @@ pub fn lock_memory_buffer(buffer: &[u8]) {
     #[cfg(unix)]
     // SAFETY: `buffer` is a valid slice in this process's address space for `buffer.len()` bytes.
     unsafe {
-        libc::mlock(buffer.as_ptr() as *const libc::c_void, buffer.len());
+        let _ = libc::mlock(buffer.as_ptr() as *const libc::c_void, buffer.len());
+        #[cfg(target_os = "linux")]
+        {
+            let _ = libc::madvise(
+                buffer.as_ptr() as *mut libc::c_void,
+                buffer.len(),
+                libc::MADV_DONTDUMP,
+            );
+        }
     }
     #[cfg(windows)]
     // SAFETY: `buffer` is a valid slice in this process's address space for `buffer.len()` bytes.
@@ -69,6 +77,7 @@ pub fn verify_unix_peer_uid(raw_fd: i32) -> bool {
             gid: 0,
         };
         let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let expected_len = len;
         let res = libc::getsockopt(
             raw_fd,
             libc::SOL_SOCKET,
@@ -76,7 +85,8 @@ pub fn verify_unix_peer_uid(raw_fd: i32) -> bool {
             &mut ucred as *mut _ as *mut _,
             &mut len,
         );
-        res == 0 && ucred.uid == libc::getuid()
+        // BUG-009: Verify returned socklen_t and valid PID alongside UID
+        res == 0 && len == expected_len && ucred.pid > 0 && ucred.uid == libc::getuid()
     }
 
     #[cfg(target_os = "macos")]
