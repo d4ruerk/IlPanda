@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/icons/ilpanda-128x128.png" alt="IlPanda Logo" width="128" height="128" />
   <h1>IlPanda</h1>
-  <p><strong>Browser web originale in Rust sviluppato da <code>d4ruerk</code> sull'architettura <em>Must</em>, barra laterale adattiva, isolamento per sito schemeful (PSL), player video avanzato, supporto estensioni Chrome &amp; Firefox e sicurezza Zero-Trust.</strong></p>
+  <p><strong>Browser web originale in Rust sull'architettura <em>Must</em>, barra laterale adattiva, isolamento per sito schemeful (PSL), player video avanzato, supporto estensioni Chrome &amp; Firefox e sicurezza Zero-Trust.</strong></p>
 
   <p>
     <a href="https://github.com/d4ruerk/IlPanda/releases"><img src="https://img.shields.io/badge/version-1.1.6-2ecc71?style=flat-square" alt="Version 1.1.6" /></a>
@@ -17,14 +17,6 @@
 * **Autore e Titolare IP:** `d4ruerk`
 * **Repository:** [https://github.com/d4ruerk/IlPanda](https://github.com/d4ruerk/IlPanda)
 * **Supporta lo Sviluppo:** [https://ko-fi.com/d4ruerk](https://ko-fi.com/d4ruerk)
-
----
-
-## ⚠️ Stato Attuale e Limiti Dichiarati (Trasparenza `R4`)
-* **Backend di rendering transitorio:** Su Linux, IlPanda v1.1.6 utilizza **WebKit2GTK 4.1** come backend di rendering transitorio tramite `crates/must-backend-webkit` con schede separate (`WebKitWebView` per tab, distrutte su sospensione), regole `WebKitUserContentFilterStore`, script isolati (`ilpanda_ext`, `ilpanda_ctx`, `ilpanda_media`), interfaccia **Liquid Glass** (sfocatura live con opzione Colore Statico o Dinamico dal sito), **Modalità Lettura** (`F9` / `Ctrl+Alt+R`), traduzione in-place avanzata, Modalità Notte Adattiva potenziata, controllo aggiornamenti GitHub integrato e player video avanzato (`0.25x`–`5.0x`, volume boost `0%`–`500%` con limiter Web Audio, download diretto `http(s)` e sottotitoli locali `.vtt`/`.srt`/CC). Su Windows e macOS è presente un ponte applicativo TCP locale transitorio (`127.0.0.1:0`). Supporto nativo HTTP/1.1, HTTP/2, HTTP/3 (QUIC), IPv4/IPv6 e formati multimediali completi.
-* **Crittografia Vault (`CRY-6`):** La crittografia applicativa (`ChaCha20-Poly1305` + `PBKDF2-HMAC-SHA256`) utilizza il CSPRNG di sistema (`CRY-1`) e supera i vettori ufficiali RFC/NIST (`CRY-2`), ma è un'**implementazione propria non ancora sottoposta ad audit di sicurezza esterno**.
-* **Estensioni WebExtension:** Il runtime `must-extensions` supporta il caricamento `.crx`/`.xpi`, match URL e injection di content script / CSS con shim `chrome.*` / `browser.*` (supporto parziale rispetto alle API complete dei browser monolitici; vedere [docs/extensions-compat.md](docs/extensions-compat.md)).
-* **Confinamento `unsafe` (`R7`):** Tutte le syscall OS e gli accessi WebKit FFI sono confinati in `crates/must-sys`, mentre 12 crate applicativi/engine applicano `#![forbid(unsafe_code)]`; i residui binding widget GTK3 di `ilpanda-app/src/gui.rs` sono inventariati in [docs/UNSAFE_AUDIT.md](docs/UNSAFE_AUDIT.md).
 
 ---
 
